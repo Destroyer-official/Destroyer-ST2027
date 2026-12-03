@@ -46,6 +46,7 @@ To maintain absolute scientific transparency and prevent unearned accreditation 
 > [!WARNING]
 > **STATISTICAL TRAFFIC ANALYSIS RESISTANCE SCOPE:**  
 > Constant-rate traffic shaping (50ms interval) provides statistical masking against localized ISP/packet sniffers. It does not provide mathematical security against a global passive adversary with full autonomous network vantage points.
+> **Implemented Layered Countermeasures & Mathematical Boundary (See [Section 3.12](#312-tor-integration--traffic-shaping)):** To close every solvable metadata leakage vector around single-circuit Tor/constant-rate shaping, the native Rust data plane additionally implements `PacedKexConfig` `496B` Tamaraw handshake pacing from byte 0, `--tor-circuits 2..=4` Conflux-style multipath striping via `TorClient::isolated_client()`, `--min-session-cells` fixed-volume session window cell padding, `STMIX1` `1..=4`-hop Post-Quantum `ML-KEM-1024` layered onion mixing with Stop-and-Go Poisson relays (`mix-keygen`/`mix-seal`/`mix-peel`/`mix-decoy`/`mix-relay`), `BP7AN1` Key-Private sealed-sender `>= 16 KiB` DTN dead-drops (`dtn-seal --anonymous`/`dtn-decoy`), and `2..=8`-server Information-Theoretic XOR-PIR (`pir-query`/`pir-serve`/`pir-recover`). Low-latency bidirectional links still face the information-theoretic Anonymity Trilemma against an omniscient GPA, whereas `STMIX1` and IT-XOR-PIR achieve strong unlinkability when deployed with independent crowd mix volume and >=1 non-colluding hop/mirror.
 
 ---
 
@@ -550,17 +551,21 @@ an external adversary observing packet departure events learns zero statistical 
 - **Constant-Quantum Paced Stream KEX (`PacedKexConfig`):** In `--transport stream` and `--tor` modes, `Noise_XXhfs` (`M1`/`M2`/`M3`) is segmented and Tamaraw-padded with CSPRNG cover cells strictly into fixed `quantum` (`496B`) cells from byte 0 (`in_stream_kex_paced_*`), eliminating the unshaped ~1.6 KB / ~8.9 KB / ~6.0 KB handshake burst fingerprint on the wire and inside the `secure-transmit-tor` IPC boundary (`--quantum` guard).
 - **Session-Edge & Bandwidth Trade-Off Controls:** `--pre-cover-ticks` / `--post-cover-ticks` smear session start/stop transitions, and `--burst-only` switches `TamarawShaper` to finite `L`-cell burst-tail padding (omitting continuous idle ticks). Consistent with the Anonymity Trilemma (Das et al., CCS '18) and statistical disclosure / intersection limits, low-latency point-to-point transport (even over Tor v3 with `Vanguards::Full`) still cannot provide mathematical unlinkability against an omniscient Global Passive Adversary (GPA) observing both endpoints simultaneously.
 - **Relay & Dead-Drop Sealed-Sender Metadata Privacy (`BP7AN1` & `dtn-decoy`):** When latency tolerance allows asynchronous store-and-forward transfer, `dtn-seal --anonymous` wraps the `BP7PQC` 0-RTT bundle (`source_eid`, `destination_eid`, `creation_time`, pinned `sender_mldsa_pub`, and payload) inside a `BP7AN1` outer container using Key-Private (`IK-CCA`, Bellare et al.) `ML-KEM-1024` encapsulation + `HKDF-SHA512` + `AES-256-GCM` padded with CSPRNG bytes to fixed power-of-2 buckets (`>= 16 KiB`), stripping all plaintext routing/sender/size metadata from relays and untrusted storage. `dtn-decoy` generates wire-indistinguishable cover envelopes, and `dtn-open --anonymous` refuses unsealed `BP7PQC` downgrade bundles fail-closed.
+- **Post-Quantum Multi-Hop Sphinx/Outfox Mixnet, Tor Conflux Multipath & `k`-Server IT-XOR-PIR:** To directly address single-circuit flow correlation and dead-drop access leakage:
+  - `--tor-circuits 2..4` ([`tor_transport/src/main.rs`](tor_transport/src/main.rs)) stripes quantum-enforced Tor cells across `N` independent `TorClient::isolated_client()` circuits with bounded out-of-order reassembly, while `--min-session-cells N` equalizes total session wire volume.
+  - `mixnet.rs` (`STMIX1`: `mix-keygen`, `mix-seal`, `mix-peel`, `mix-decoy`, `mix-relay`) implements a fixed-`32 KiB` (`MIX_PACKET_BYTES`) 1..4-hop Post-Quantum Sphinx/Outfox layered onion format (`ML-KEM-1024` + `AES-256-GCM` + Danezis-Goldberg stream filler) with Stop-and-Go exponential delays and per-hop `SHA3-256` replay protection, capable of encapsulating full `16 KiB` `BP7AN1` bundles.
+  - `pir.rs` (`PIRQ1`/`PIRR1`: `pir-query`, `pir-serve`, `pir-recover`) implements `2..=8`-server Information-Theoretic XOR-PIR (Chor et al.) with constant-mask database scanning, providing unconditional index privacy against any strict subset of non-colluding mirrors without downloading full `O(N)` boards.
 
 #### Peer-Reviewed GPA & Traffic-Analysis Boundary (Solved vs. Out-of-Scope / Bounded)
 
 | Threat / Problem Class | Research Status & Citation | ST2027 Status & Code/Spec Mapping |
 | :--- | :--- | :--- |
 | **Clear Handshake Burst & IPC Cell Leakage** | Solved via constant-quantum handshake framing (`Tamaraw`, Cai et al. CCS '14) | **Implemented:** `PacedKexConfig` / `in_stream_kex_paced_{initiator,responder}` (`496B` cells from byte 0 in `stream_transport.rs`) + MILS `--quantum` guard (`tor_transport/src/main.rs`). |
-| **Session-Edge Timing & Idle Bandwidth Bloat** | Solved via memoryless Poisson cover, edge smearing & bounded burst tails (`Shmatikov`/`Tamaraw`) | **Implemented:** `--poisson`, `--pre-cover-ticks`, `--post-cover-ticks`, `--burst-only` (`shaper.rs`), deferred `stream:`/`channel:` `EMIT_MSG` logs, RAM-only UDP KEX (`negotiate_ephemeral_kex_in_memory`). |
-| **Tor Directory / Guard Narrowing & Bridge Spoofing** | Mitigated via Restricted Discovery & Layer 2/3 Vanguards + SHA-384 pinning | **Implemented:** `ArtiEphemeralKeystore`, `ClientAuthV3`, `vanguards = Full`, `--tor-bridge-sha384`, `--pt-sha384` (`tor_transport/src/main.rs`). |
-| **Offline Relay / Dead-Drop Metadata & Size Leakage** | Solved via Key-Private PKE (`IK-CCA`, Bellare et al. ASIACRYPT '01) + Signal Sealed Sender + fixed bucket padding | **Implemented:** `BP7AN1` outer envelope (`to_anonymous_bytes` / `from_anonymous_bytes_pinned` in `dtn_bundle.rs`, `>= 16 KiB` power-of-2 buckets), `dtn-seal --anonymous`, `dtn-open --anonymous`, `dtn-decoy`. |
-| **Continuous Multi-Relay Crowd Mixnets & FHE Blind Retrieval** | Solved in literature via `Loopix` (USENIX '17), `Vuvuzela` (SOSP '15), `Karaoke` (OSDI '18), `OMR` (CRYPTO '22) | **Requires External Multi-Party Infra:** Independent crowd-operated mix relays or FHE OMR retrieval servers cannot be synthesized by two standalone P2P endpoints. |
-| **Omniscient GPA on Low-Latency Flows & Long-Term Intersection (SDA)** | **Mathematically Bounded** by the Anonymity Trilemma ($2^{\ell}(\beta + p') \ge 1$, Das et al. IEEE S&P '18 / PETS '20) and Danezis Statistical Disclosure | **Explicitly Disclosed Non-Claim:** Low-latency P2P cannot achieve strong unlinkability without latency/cover penalties against a GPA watching both endpoints; without FHE OMR servers, shared dead-drop boards require `O(N)` download / trial decapsulation. |
+| **Session-Edge Timing, Session Size & Idle Bloat** | Solved via Poisson cover, edge smearing, fixed windows & burst tails (`Shmatikov`/`Tamaraw`) | **Implemented:** `--poisson`, `--pre-cover-ticks`, `--post-cover-ticks`, `--burst-only`, `--min-session-cells` (`shaper.rs`/`main.rs`), deferred `EMIT_MSG` logs, RAM-only UDP KEX. |
+| **Single-Circuit Flow Correlation & Guard Narrowing** | Mitigated via Conflux multipath splitting (`Tor Prop 329`), Restricted Discovery & Layer 2/3 Vanguards | **Implemented:** `--tor-circuits 1..4` (`TorClient::isolated_client()` + `BTreeMap` reorder in `tor_transport/src/main.rs`), `ClientAuthV3`, `vanguards = Full`, `--tor-bridge-sha384`, `--pt-sha384`. |
+| **Relay / Dead-Drop Metadata, Route Hop & Index Leakage** | Solved via `Outfox`/`Sphinx` (2024/2025), Key-Private `IK-CCA` Sealed Sender, and `k`-Server IT-XOR-PIR (`Chor et al.`) | **Implemented:** `BP7AN1` (`dtn_bundle.rs`), 4-hop `STMIX1` Stop-and-Go onion relays (`mixnet.rs`: `mix-seal`/`mix-relay`/`mix-decoy`), and `2..8`-mirror IT-XOR-PIR (`pir.rs`: `pir-query`/`pir-serve`/`pir-recover`). |
+| **Independent Crowd Traffic & Non-Colluding Mirrors** | Operational prerequisite (`Loopix` USENIX '17, `Chor et al.` FOCS '95, `OMR` CRYPTO '22) | **Deployment Prerequisite:** Defeating an omniscient GPA mathematically requires active independent relays/peers supplying Stop-and-Go mix cover and `>= 2` non-colluding mirrors (or external FHE OMR servers for 1-server boards). |
+| **Omniscient GPA on Low-Latency Flows & Long-Term Intersection (SDA)** | **Mathematically Bounded** by the Anonymity Trilemma ($2^{\ell}(\beta + p') \ge 1$, Das et al. IEEE S&P '18 / PETS '20) and Danezis Statistical Disclosure | **Explicitly Disclosed Non-Claim:** Low-latency point-to-point streams (even multipath Tor `--tor-circuits 4`) cannot defeat an omniscient GPA watching both ends simultaneously; long-term human uptime churn still leaks relationships unless endpoints stay active or use async `STMIX1` + `BP7AN1`. |
 
 ### 3.13 Stateless Anti-DoS Cookie Challenge Gate
 
@@ -1227,7 +1232,7 @@ cargo build --manifest-path rust_data_plane/Cargo.toml --features lab-surfaces -
 
 ### 11.2 Native Data-Plane Command Catalog (`secure-transmit` & `verify-binaries`)
 
-In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmit` dispatches **38 subcommands** (`zeroize` also aliases `purge`), while standalone binary `verify-binaries` ([`rust_data_plane/src/bin/verify_binaries.rs`](rust_data_plane/src/bin/verify_binaries.rs)) performs out-of-process SHA-384 and SHA3-512 verification of `oqs.dll` and `libsodium.dll`. Commands marked `[lab-surfaces only]` are compiled out in release `--no-default-features` builds:
+In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmit` dispatches **46 subcommands** (`zeroize` also aliases `purge`), while standalone binary `verify-binaries` ([`rust_data_plane/src/bin/verify_binaries.rs`](rust_data_plane/src/bin/verify_binaries.rs)) performs out-of-process SHA-384 and SHA3-512 verification of `oqs.dll` and `libsodium.dll`. Commands marked `[lab-surfaces only]` are compiled out in release `--no-default-features` builds:
 
 | Command | Category | Purpose & Security Enforcement |
 | --- | --- | --- |
@@ -1253,6 +1258,14 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | `dtn-seal` | DTN Dead-Drop | Seals RFC 9171 0-RTT bundle (`ML-KEM-1024` + pinned `ML-DSA-87`); `--anonymous` emits `BP7AN1` Key-Private sealed-sender buckets (`>= 16 KiB`). |
 | `dtn-open` | DTN Dead-Drop | Verifies pinned sender `ML-DSA-87` and lifetime, then opens `BP7AN1`/`BP7PQC` (`--anonymous` rejects unsealed `BP7PQC` downgrades). |
 | `dtn-decoy` | DTN Dead-Drop | Generates wire-indistinguishable `BP7AN1` CSPRNG decoy envelopes (`>= 16 KiB` or custom `--bucket-bytes`). |
+| `mix-keygen` | PQ Mixnet | Generates ML-KEM-1024 relay keypair (`0600` seed DK + `1568B` EK) for `STMIX1` onion routing. |
+| `mix-seal` | PQ Mixnet | Wraps payload (including `BP7AN1` bundles) in a fixed `32 KiB` `1..4`-hop PQ Sphinx/Outfox packet with Poisson delays. |
+| `mix-peel` | PQ Mixnet | Decapsulates one `STMIX1` onion layer with `SHA3-256` replay checks (`--replay-db`) and outputs next hop or plaintext. |
+| `mix-decoy` | PQ Mixnet | Generates fixed `32 KiB` `STMIX1` cover decoy packet indistinguishable from live multi-hop traffic. |
+| `mix-relay` | PQ Mixnet | Runs async Stop-and-Go TCP mix relay daemon peeling `STMIX1` hops, sleeping sampled delays, and forwarding. |
+| `pir-query` | IT-XOR-PIR | Splits target record index into `2..=8` uniform CSPRNG XOR-PIR shares (`PIRQ1`). |
+| `pir-serve` | IT-XOR-PIR | Evaluates `PIRQ1` query across fixed-size store using constant-mask scans (`PIRR1`). |
+| `pir-recover` | IT-XOR-PIR | Recovers target record by XORing responses from `>= 2` non-colluding mirrors. |
 | `stream-chaff` | Anti-SIGINT | Emits continuous CSPRNG chaff cells with CBR, Poisson pacing, or tactical profiles (`--poisson`, `--tactical-profile`). |
 | `channel` | Enclave Link | Full-duplex paced link with directional nonces, in-band CER ratchets, and tactical profiles. |
 | `terminal` | Tactical C2 | Interactive tactical operator terminal with FIFO keystroke decoupling and ANSI anti-forensic screen wipe. |
@@ -1538,6 +1551,36 @@ For store-and-forward delivery over untrusted relays, shared buckets, or air-gap
   --in drop/msg_01.bp7 --out recovered.txt --anonymous
 ```
 
+### 11.12 Multi-Hop PQ Mixnet Routing (`STMIX1`), Conflux Tor Multipath & `k`-Server IT-XOR-PIR
+
+```bash
+# Multi-circuit Tor v3 Conflux-style splitting (2 isolated Arti circuits) + fixed session window (128 cells):
+./rust_data_plane/target/release/secure-transmit node --role initiator \
+  --tor --zero-footprint --tor-circuits 2 --min-session-cells 128 \
+  --tor-bridge-sha384 <BRIDGE_SHA384> --to <ONION_ADDR>.onion:443 \
+  --psk-file keys/psk.key --auth-tpm-sealed keys/alpha.tpm.priv \
+  --peer-auth-pk-file keys/bravo_mldsa87.pk --quantum 496 --poisson --headless
+
+# 3-Hop Post-Quantum Outfox/Sphinx Stop-and-Go Mixnet carrying a sealed BP7AN1 bundle (32 KiB uniform wire):
+./rust_data_plane/target/release/secure-transmit mix-seal \
+  --route keys/r0.ek@relay1:9102,keys/r1.ek@relay2:9103,keys/r2.ek@drop.board \
+  --in drop/msg_01.bp7 --out onion.stmix1 --delay-mean-ms 250
+
+# Start a Stop-and-Go mix relay (decapsulates, sleeps Exp delay, forwards 32 KiB next hop or saves final delivery):
+./rust_data_plane/target/release/secure-transmit mix-relay \
+  --dk-file keys/r2.dk --bind 0.0.0.0:9103 --final-dir drop/delivered
+
+# Multi-server Information-Theoretic XOR-PIR fetch from 2 replicated 16 KiB BP7AN1 dead-drop mirrors:
+./rust_data_plane/target/release/secure-transmit pir-query \
+  --records 64 --index 5 --servers 2 --out-prefix pir_fetch
+./rust_data_plane/target/release/secure-transmit pir-serve \
+  --store mirror0_board.bin --record-bytes 16384 --query pir_fetch.0.pirq --out r0.pirr
+./rust_data_plane/target/release/secure-transmit pir-serve \
+  --store mirror1_board.bin --record-bytes 16384 --query pir_fetch.1.pirq --out r1.pirr
+./rust_data_plane/target/release/secure-transmit pir-recover \
+  --in r0.pirr,r1.pirr --out recovered_slot5.bp7
+```
+
 ---
 
 ## 12. Standards & Authorizing Official (AO) Compliance Matrix
@@ -1670,7 +1713,7 @@ In compliance with defense engineering ethics, the following boundaries are expl
 2. **Authorizing Official (AO) Accreditation & CMT Laboratory Evaluation:** Execution of automated tests and generation of OSCAL artifacts does not constitute a formal government Authority to Operate (ATO). Formal accreditation requires evaluation by an accredited testing laboratory and approval by the designated Authorizing Official. To operationalize this transition, the repository provides `scripts/package_cmt_laboratory_submittal.py` which compiles the 12-section Cryptographic Module Security Policy (`docs/FIPS_140_3_SECURITY_POLICY.md`), machine-readable OSCAL SSP/SAR, ACVP test evidence, and signed CBOM/SBOMs into a sealed, ML-DSA-87 signed submittal packet (`compliance_reports/cmt_lab_submission_packet.tar.gz`) for laboratory ingestion.
 3. **Draft Standards & Custom Handshake Governance:** Algorithm bindings strictly follow NIST FIPS 203, FIPS 204, and FIPS 205 final standards (August 2024). Emerging draft standards are intentionally excluded until finalization and inclusion in NSA CNSA guidance. **Custom protocol disclosure:** the Python `Noise_XXhfs_P384_MLKEM1024_MLDSA87_AES256GCM_SHA384` handshake substitutes FIPS 204 ML-DSA-87 signatures for classical Noise static-key DH (`es`/`se`); it has **no formal cryptographic reduction** to the Noise `hfs` draft or Signal PQNoise and has **not undergone independent third-party cryptanalytic review**. Operators requiring strict exclusion of unreviewed custom handshakes can enforce `P2P_STANDARDS_TRACK_ONLY=1` (`--standards-track-only`), which refuses `Noise_XXhfs` fail-closed and restricts transport to **PQ-hybrid TLS 1.3 (`RFC 10024`)** or native Rust **`kex_auth`**.
 4. **Proof Scope Boundary (ProVerif & Kani vs. Runtime Code):** Symbolic ProVerif 2.05 models in [`docs/formal/`](docs/formal/) verify Dolev-Yao properties of the **abstract protocol models** — not the concrete Python or Rust code paths. Similarly, `rust_data_plane` Kani harnesses verify targeted Rust functions within bounded CBMC unwinding limits; neither constitutes a whole-program equivalence proof.
-5. **Global Passive Adversary (GPA) & Long-Term Intersection Boundary:** While `PacedKexConfig` (`496B` cells from byte 0), `--poisson` cover pacing, `Vanguards::Full` + `ClientAuthV3`, and `BP7AN1` Key-Private sealed-sender `>= 16 KiB` dead-drops resolve local burst, cell-alignment, and untrusted relay-metadata leaks, low-latency point-to-point transport remains bound by the Anonymity Trilemma ($2^{\ell}(\beta + p') \ge 1$) against an omniscient GPA watching both ends, human uptime churn remains susceptible to long-term Statistical Disclosure Attacks unless asynchronous (`BP7AN1`) or continuous `Loopix`/`Vuvuzela` crowd mixnets are used, and serverless `BP7AN1` shared boards trade FHE OMR (`CRYPTO '22`) server complexity for `O(N)` download / trial decapsulation.
+5. **Global Passive Adversary (GPA) & Long-Term Intersection Boundary:** While `PacedKexConfig` (`496B` cells from byte 0), `--poisson` cover pacing, `--tor-circuits 2..4` Conflux multipath isolation, `--min-session-cells`, `BP7AN1` Key-Private sealed-sender `>= 16 KiB` dead-drops, `STMIX1` 4-hop Stop-and-Go PQ onion relays, and `k`-server IT-XOR-PIR (`pir-query`/`pir-serve`/`pir-recover`) resolve handshake bursts, single-circuit guard correlation, relay routing leaks, and dead-drop access metadata against non-colluding mirrors, low-latency point-to-point streams remain bound by the Anonymity Trilemma ($2^{\ell}(\beta + p') \ge 1$) against an omniscient GPA watching both ends simultaneously, and mathematical GPA unlinkability in `STMIX1`/IT-PIR still requires active independent mix cover relays and `>= 2` non-colluding mirrors.
 
 ---
 
@@ -1709,6 +1752,8 @@ In compliance with defense engineering ethics, the following boundaries are expl
 7. **Academic & Formal Verification Literature:**
    - Bellare, M., Boldyreva, A., Desai, A., Pointcheval, D.: *Key-Privacy in Public-Key Encryption*, ASIACRYPT 2001 (IK-CCA security formalized for sealed-sender KEM/PKE routing).
    - Blanchet, B.: *Modeling and Verifying Security Protocols with the Applied Pi-Calculus and ProVerif*, Foundations and Trends in Privacy and Security, 2016.
+   - Chor, B., Goldreich, O., Kushilevitz, E., Sudan, M.: *Private Information Retrieval*, IEEE FOCS 1995 / JACM 1998 (`k`-server information-theoretic XOR-PIR).
+   - Danezis, G., Goldberg, I.: *Sphinx: A Compact and Provably Secure Mix Format*, IEEE S&P 2009; Rial, A., Piotrowska, A. M., Halpin, H.: *Outfox: A Post-Quantum Packet Format for Layered Mixnets*, 2024/2025.
    - Das, D., Meiser, S., Mohammadi, E., Kate, A.: *Anonymity Trilemma: Strong Anonymity, Low Bandwidth Overhead, Low Latency — Choose Two*, IEEE S&P 2018 / PoPETS 2020.
    - Klein, G. et al.: *seL4: Formal Verification of an OS Kernel*, Communications of the ACM, 2010.
    - Liu, Z., Tromer, E.: *Oblivious Message Retrieval*, CRYPTO 2022.

@@ -127,6 +127,14 @@ fn usage() -> ! {
          dtn-seal   --src-eid EID --dst-eid EID --recipient-ek-file PATH --out PATH (--msg TEXT | --in PATH) [--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL] [--lifetime-ms MS] [--hop-limit N] [--anonymous [--bucket-bytes BYTES]]\n\
          dtn-open   --dk-file PATH --sender-auth-pk-file PATH --in PATH [--out PATH] [--anonymous]  verify pinned sender ML-DSA-87, check lifetime, and decapsulate 0-RTT DTN bundle\n\
          dtn-decoy  --out PATH [--bucket-bytes BYTES]                                   generate Key-Private ML-KEM-1024 cover decoy indistinguishable from BP7AN1\n\
+         mix-keygen --out-dk PATH --out-ek PATH                                         generate ML-KEM-1024 mix relay keypair (0600 DK seed custody)\n\
+         mix-seal   --route EK@HOP[,...] (--msg TEXT | --in PATH) --out PATH [--delay-mean-ms MS]  wrap 32 KiB 1..4 hop PQ Outfox/Sphinx onion packet\n\
+         mix-peel   --dk-file PATH --in PATH --out PATH [--replay-db PATH]              peel one PQ onion hop (anti-replay + AEAD) and output next hop or plaintext\n\
+         mix-decoy  --out PATH                                                          generate 32 KiB STMIX1 cover decoy packet indistinguishable from live hops\n\
+         mix-relay  --dk-file PATH --bind ADDR [--final-dir DIR] [--min-delay-ms MS] [--max-packets N] [--timeout-ms MS]  Stop-and-Go Poisson TCP mix relay\n\
+         pir-query  --records N --index I [--servers K] --out-prefix PATH               generate k-server IT-XOR-PIR query shares\n\
+         pir-serve  --store PATH --record-bytes B --query PATH --out PATH               evaluate IT-XOR-PIR share in constant-mask scan\n\
+         pir-recover --in PATH1,PATH2[,...] --out PATH                                  XOR-recover fixed-size record from >= 2 mirror replies\n\
          zeroize --target PATH...|--state PATH|--key-file PATH  NIST SP 800-88 3-pass cryptographic media purge\n\
          selftest                        deterministic module self-checks\n\
          \n\
@@ -3498,6 +3506,7 @@ fn cmd_node(args: &[String]) {
         println!("  --tor-port PORT                Virtual Tor onion service port (default: 443)");
         println!("  --tor-bridge-bin PATH          Explicit path to secure-transmit-tor helper binary");
         println!("  --tor-bridge-sha384 HEX        Expected 96-hex SHA-384 pin of secure-transmit-tor (or P2P_TOR_BRIDGE_SHA384)");
+        println!("  --tor-circuits N               Split Tor cells across N isolated circuits (1..=4, default: 1)");
         println!("  --kex-timeout-ms MS            Handshake timeout in ms (default 120000 for Tor circuits; 0=infinite)");
         println!("  --pt-binary PATH               Optional pluggable transport binary (lyrebird) behind firewalls");
         println!("  --pt-sha384 HEX                Expected 96-hex SHA-384 pin of --pt-binary (mandatory in production; or P2P_PT_SHA384)");
@@ -3511,6 +3520,7 @@ fn cmd_node(args: &[String]) {
         println!("  --burst-only                   Pad active bursts to --tamaraw-l multiples without idle chaff");
         println!("  --pre-cover-ticks N            Emit N cover ticks before dequeuing real stream/Tor payloads");
         println!("  --post-cover-ticks N           Emit N trailing cover ticks on graceful shutdown (/quit)");
+        println!("  --min-session-cells N          Pad total stream/Tor cell count to at least N cells before clean exit");
         println!("  --tactical-profile NAME        Tactical profile: high-throughput, satellite, covert");
         println!("  --headless                     Run headless background operational daemon (no TTY)");
         println!("  --callsign TEXT                Tactical station callsign (default: TACTICAL-NODE)");
@@ -3802,6 +3812,15 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --post-cover-ticks")))
         .unwrap_or(0)
         .min(512);
+    let min_session_cells: u64 = get_flag(args, "--min-session-cells")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --min-session-cells")))
+        .unwrap_or(0);
+    let tor_circuits: usize = get_flag(args, "--tor-circuits")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --tor-circuits")))
+        .unwrap_or(1);
+    if !(1..=4).contains(&tor_circuits) {
+        fail("bad --tor-circuits: must be 1..=4");
+    }
     let tamaraw_l: usize = get_flag(args, "--tamaraw-l")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --tamaraw-l")))
         .unwrap_or(DEFAULT_TAMARAW_MOD_L)
@@ -3926,6 +3945,9 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
             cmd.arg("--quantum").arg(quantum.to_string());
+            if tor_circuits > 1 {
+                cmd.arg("--tor-circuits").arg(tor_circuits.to_string());
+            }
             if role == "responder" {
                 let tor_port_str = get_flag(args, "--tor-port").unwrap_or_else(|| "443".to_string());
                 let tor_port: u16 = tor_port_str
@@ -4144,6 +4166,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         let _ = std::io::stdout().flush();
 
         let mut ticks_emitted = 0u64;
+        let mut wire_cells_emitted = 0u64;
         let mut msgs_sent = 0u64;
         let mut msgs_received = 0u64;
         let mut chaff_received = 0u64;
@@ -4199,10 +4222,13 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                 if recv_count > 0 && msgs_received >= recv_count && draining.is_none() {
                     draining = Some(drain_ticks);
                 }
-                let stop_requested = (count > 0 && ticks_emitted >= count) || matches!(draining, Some(0));
+                let stop_requested = (count > 0 && ticks_emitted >= count)
+                    || matches!(draining, Some(0));
                 if stop_requested {
-                    if post_cover_ticks > 0 {
-                        post_cover_remaining = Some(post_cover_ticks);
+                    let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
+                    let trailing = post_cover_ticks.max(need_window);
+                    if trailing > 0 {
+                        post_cover_remaining = Some(trailing);
                         stdin_open = false;
                     } else {
                         break;
@@ -4222,8 +4248,10 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                             zeroized = true;
                             break;
                         } else if trimmed == "/quit" || trimmed == "/exit" {
-                            if post_cover_ticks > 0 {
-                                post_cover_remaining = Some(post_cover_ticks);
+                            let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
+                            let trailing = post_cover_ticks.max(need_window);
+                            if trailing > 0 {
+                                post_cover_remaining = Some(trailing);
                                 stdin_open = false;
                             } else {
                                 break;
@@ -4302,6 +4330,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                             break;
                         }
                         ticks_emitted += 1;
+                        wire_cells_emitted += 1;
                         if *post_rem > 0 {
                             *post_rem -= 1;
                         }
@@ -4381,6 +4410,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         println!("stream: EMIT_MSG seq={seq} bytes={msg_len}");
                     }
                     ticks_emitted += 1;
+                    wire_cells_emitted += 1;
                     if let Some(ref mut rem) = draining {
                         if *rem > 0 {
                             *rem -= 1;
@@ -5833,6 +5863,421 @@ fn cmd_dtn_decoy(args: &[String]) {
     );
 }
 
+fn sample_exp_delay_ms(mean_ms: u64) -> u32 {
+    if mean_ms == 0 {
+        return 0;
+    }
+    let capped = mean_ms.min(60_000) as f64;
+    let mut rnd = [0u8; 8];
+    if getrandom::fill(&mut rnd).is_err() {
+        fail("CSPRNG failure sampling mix delay");
+    }
+    let u = ((u64::from_le_bytes(rnd) >> 11) as f64 + 1.0) / ((1u64 << 53) as f64 + 1.0);
+    (-capped * u.ln()).round().clamp(0.0, 60_000.0) as u32
+}
+
+fn cmd_mix_keygen(args: &[String]) {
+    reject_forbidden_cli(args);
+    let out_dk = get_flag(args, "--out-dk").unwrap_or_else(|| fail("missing --out-dk PATH"));
+    let out_ek = get_flag(args, "--out-ek").unwrap_or_else(|| fail("missing --out-ek PATH"));
+    let kp = destroyer_core::dtn_bundle::DtnMlKemKeypair::generate()
+        .unwrap_or_else(|e| fail(&format!("mix ML-KEM-1024 keygen failed: {e:?}")));
+    let dk_seed = kp.dk_seed_bytes();
+    let dk_hex = Zeroizing::new(hex_of(&dk_seed));
+    keystore::write_secret_hex_file_exclusive(&out_dk, &dk_hex, 128)
+        .unwrap_or_else(|e| fail(&format!("failed writing hardened mix DK '{out_dk}': {e:?}")));
+    let ek_line = format!("{}\n", hex_of(&kp.ek_bytes));
+    write_exclusive_regular_file(&out_ek, ek_line.as_bytes(), "--out-ek");
+    println!("mix-keygen: SUCCESS dk={out_dk} ek={out_ek}");
+}
+
+fn cmd_mix_seal(args: &[String]) {
+    reject_forbidden_cli(args);
+    let route_spec = get_flag(args, "--route").unwrap_or_else(|| fail("missing --route SPEC"));
+    let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
+    let delay_mean_ms: u64 = get_flag(args, "--delay-mean-ms")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --delay-mean-ms")))
+        .unwrap_or(150);
+
+    let payload: Zeroizing<Vec<u8>> = if let Some(in_path) = get_flag(args, "--in") {
+        ensure_non_symlink_regular_input(&in_path, "--in");
+        let meta = std::fs::metadata(&in_path).unwrap_or_else(|e| fail(&format!("stat --in: {e}")));
+        if meta.len() > destroyer_core::mixnet::MIX_MAX_PAYLOAD_BYTES as u64 {
+            fail("--in exceeds STMIX1 max payload size");
+        }
+        Zeroizing::new(std::fs::read(&in_path).unwrap_or_else(|e| fail(&format!("read --in: {e}"))))
+    } else if let Some(msg) = get_flag(args, "--msg") {
+        Zeroizing::new(msg.into_bytes())
+    } else {
+        fail("mix-seal requires either --msg TEXT or --in PATH");
+    };
+
+    let mut hops = Vec::new();
+    for entry in route_spec.split(',') {
+        let Some((ek_path, next_hop)) = entry.trim().split_once('@') else {
+            fail("bad --route entry (expected EK_PATH@NEXT_HOP)");
+        };
+        if ek_path.is_empty()
+            || next_hop.is_empty()
+            || next_hop.len() > destroyer_core::mixnet::MIX_MAX_NEXT_HOP_LEN
+        {
+            fail("bad --route hop path or next_hop length");
+        }
+        ensure_non_symlink_regular_input(ek_path, "--route");
+        let ek_hex = std::fs::read_to_string(ek_path)
+            .unwrap_or_else(|e| fail(&format!("unreadable hop EK '{ek_path}': {e}")));
+        let ek_vec = decode_hex(&ek_hex).unwrap_or_else(|_| fail("invalid hex in hop EK"));
+        let node_ek: [u8; destroyer_core::kem::MLKEM_PK] = ek_vec
+            .try_into()
+            .unwrap_or_else(|_| fail("hop EK must be exact 1568B ML-KEM-1024"));
+        hops.push(destroyer_core::mixnet::MixRouteHop {
+            node_ek,
+            next_hop: next_hop.to_string(),
+            delay_ms: sample_exp_delay_ms(delay_mean_ms),
+        });
+    }
+
+    let wire = destroyer_core::mixnet::mix_seal_onion(&hops, &payload)
+        .unwrap_or_else(|e| fail(&format!("mix-seal failed: {e:?}")));
+    write_exclusive_regular_file(&out_path, &wire, "--out");
+    println!(
+        "mix-seal: SUCCESS hops={} bytes={} out={out_path}",
+        hops.len(),
+        wire.len()
+    );
+}
+
+fn cmd_mix_peel(args: &[String]) {
+    use sha3::{Digest, Sha3_256};
+    reject_forbidden_cli(args);
+    let dk_path = get_flag(args, "--dk-file").unwrap_or_else(|| fail("missing --dk-file PATH"));
+    let in_path = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
+    let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
+    let replay_db_opt = get_flag(args, "--replay-db");
+
+    let dk_seed = keystore::read_secret_hex_file(&dk_path, 64)
+        .unwrap_or_else(|e| fail(&format!("--dk-file custody failure: {e:?}")));
+    let dk = destroyer_core::dtn_bundle::DtnMlKemKeypair::decapsulation_key_from_seed(&dk_seed)
+        .unwrap_or_else(|e| fail(&format!("invalid mix decapsulation seed: {e:?}")));
+
+    ensure_non_symlink_regular_input(&in_path, "--in");
+    let wire = std::fs::read(&in_path).unwrap_or_else(|e| fail(&format!("read --in: {e}")));
+    if wire.len() != destroyer_core::mixnet::MIX_PACKET_BYTES {
+        fail("mix-peel REFUSED: packet length != 32768B");
+    }
+
+    let mut cache = destroyer_core::mixnet::MixReplayCache::new(65_536);
+    if let Some(ref db_path) = replay_db_opt {
+        if let Ok(meta) = std::fs::symlink_metadata(db_path) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                fail("--replay-db must be a regular non-symlink file");
+            }
+            let raw_db = std::fs::read_to_string(db_path)
+                .unwrap_or_else(|e| fail(&format!("read --replay-db: {e}")));
+            for line in raw_db.lines() {
+                let h = line.trim();
+                if h.is_empty() {
+                    continue;
+                }
+                let bytes = decode_hex(h).unwrap_or_else(|_| fail("corrupt entry in --replay-db"));
+                let tag: [u8; 32] = bytes
+                    .try_into()
+                    .unwrap_or_else(|_| fail("bad digest length in --replay-db"));
+                cache.insert(tag);
+            }
+        }
+    }
+
+    let outcome = destroyer_core::mixnet::mix_peel_hop(&wire, &dk, &mut cache)
+        .unwrap_or_else(|e| fail(&format!("mix-peel REFUSED: {e:?}")));
+
+    if let Some(ref db_path) = replay_db_opt {
+        use std::io::Write;
+        let kem_digest: [u8; 32] = Sha3_256::digest(&wire[6..6 + destroyer_core::kem::MLKEM_CT]).into();
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(db_path)
+            .unwrap_or_else(|e| fail(&format!("append --replay-db: {e}")));
+        writeln!(f, "{}", hex_of(&kem_digest))
+            .unwrap_or_else(|e| fail(&format!("write --replay-db: {e}")));
+        let _ = f.sync_all();
+    }
+
+    match outcome {
+        destroyer_core::mixnet::MixPeelOutcome::Forward {
+            delay_ms,
+            next_hop,
+            packet,
+        } => {
+            write_exclusive_regular_file(&out_path, &packet, "--out");
+            println!(
+                "mix-peel: ACTION=forward next_hop={next_hop} delay_ms={delay_ms} bytes={} out={out_path}",
+                packet.len()
+            );
+        }
+        destroyer_core::mixnet::MixPeelOutcome::Final {
+            delay_ms,
+            destination,
+            payload,
+        } => {
+            write_exclusive_regular_file(&out_path, &payload, "--out");
+            println!(
+                "mix-peel: ACTION=final dest={destination} delay_ms={delay_ms} bytes={} out={out_path}",
+                payload.len()
+            );
+        }
+    }
+}
+
+fn cmd_mix_decoy(args: &[String]) {
+    reject_forbidden_cli(args);
+    let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
+    let wire = destroyer_core::mixnet::generate_mix_decoy()
+        .unwrap_or_else(|e| fail(&format!("mix-decoy failed: {e:?}")));
+    write_exclusive_regular_file(&out_path, &wire, "--out");
+    println!("mix-decoy: SUCCESS bytes={} out={out_path}", wire.len());
+}
+
+fn cmd_mix_relay(args: &[String]) {
+    reject_forbidden_cli(args);
+    let dk_path = get_flag(args, "--dk-file").unwrap_or_else(|| fail("missing --dk-file PATH"));
+    let bind_addr = get_flag(args, "--bind").unwrap_or_else(|| fail("missing --bind ADDR"));
+    let final_dir = get_flag(args, "--final-dir");
+    let min_delay_ms: u32 = get_flag(args, "--min-delay-ms")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --min-delay-ms")))
+        .unwrap_or(0)
+        .min(60_000);
+    let max_packets: u64 = get_flag(args, "--max-packets")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --max-packets")))
+        .unwrap_or(0);
+    let timeout_ms: u64 = get_flag(args, "--timeout-ms")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --timeout-ms")))
+        .unwrap_or(0);
+
+    if let Some(ref fd) = final_dir {
+        let p = std::path::Path::new(fd);
+        if let Ok(m) = std::fs::symlink_metadata(p) {
+            if m.file_type().is_symlink() || !m.file_type().is_dir() {
+                fail("--final-dir must be a regular directory");
+            }
+        } else {
+            std::fs::create_dir_all(p)
+                .unwrap_or_else(|e| fail(&format!("create --final-dir: {e}")));
+        }
+    }
+
+    let dk_seed = keystore::read_secret_hex_file(&dk_path, 64)
+        .unwrap_or_else(|e| fail(&format!("--dk-file custody failure: {e:?}")));
+    let dk = std::sync::Arc::new(
+        destroyer_core::dtn_bundle::DtnMlKemKeypair::decapsulation_key_from_seed(&dk_seed)
+            .unwrap_or_else(|e| fail(&format!("invalid mix decapsulation seed: {e:?}"))),
+    );
+    let cache = std::sync::Arc::new(tokio::sync::Mutex::new(
+        destroyer_core::mixnet::MixReplayCache::new(65_536),
+    ));
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|_| fail("tokio runtime unavailable"));
+
+    rt.block_on(async move {
+        use std::io::Write as _;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind(&bind_addr)
+            .await
+            .unwrap_or_else(|e| fail(&format!("mix-relay bind '{bind_addr}' failed: {e}")));
+        let local_addr = listener
+            .local_addr()
+            .unwrap_or_else(|e| fail(&format!("local_addr: {e}")));
+        println!("mix-relay: LISTENING {local_addr}");
+        let _ = std::io::stdout().flush();
+
+        let start = std::time::Instant::now();
+        let mut handled: u64 = 0;
+        let mut tasks = Vec::new();
+
+        loop {
+            if max_packets > 0 && handled >= max_packets {
+                break;
+            }
+            if timeout_ms > 0 && start.elapsed() >= Duration::from_millis(timeout_ms) {
+                break;
+            }
+            tasks.retain(|h: &tokio::task::JoinHandle<()>| !h.is_finished());
+
+            let accept_res = if timeout_ms > 0 {
+                let rem = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
+                if rem.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(rem, listener.accept()).await {
+                    Ok(r) => r,
+                    Err(_) => break,
+                }
+            } else {
+                tokio::select! {
+                    r = listener.accept() => r,
+                    _ = tokio::signal::ctrl_c() => break,
+                }
+            };
+
+            let (mut sock, _) = match accept_res {
+                Ok(pair) => pair,
+                Err(_) => continue,
+            };
+
+            let mut buf = vec![0u8; destroyer_core::mixnet::MIX_PACKET_BYTES];
+            match tokio::time::timeout(Duration::from_secs(5), sock.read_exact(&mut buf)).await {
+                Ok(Ok(_)) => {}
+                _ => continue,
+            }
+            let peel_res = {
+                let mut guard = cache.lock().await;
+                destroyer_core::mixnet::mix_peel_hop(&buf, &dk, &mut guard)
+            };
+            let Ok(outcome) = peel_res else {
+                continue;
+            };
+            handled += 1;
+
+            let fd_clone = final_dir.clone();
+            tasks.push(tokio::spawn(async move {
+                match outcome {
+                    destroyer_core::mixnet::MixPeelOutcome::Forward {
+                        delay_ms,
+                        next_hop,
+                        packet,
+                    } => {
+                        let wait_ms = delay_ms.max(min_delay_ms);
+                        if wait_ms > 0 {
+                            tokio::time::sleep(Duration::from_millis(wait_ms as u64)).await;
+                        }
+                        if let Ok(Ok(mut out_sock)) = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            tokio::net::TcpStream::connect(&next_hop),
+                        )
+                        .await
+                        {
+                            let _ = out_sock.write_all(&packet).await;
+                            let _ = out_sock.flush().await;
+                            let _ = out_sock.shutdown().await;
+                            println!("mix-relay: FORWARD next={next_hop} delay_ms={wait_ms}");
+                        }
+                    }
+                    destroyer_core::mixnet::MixPeelOutcome::Final {
+                        delay_ms,
+                        destination,
+                        payload,
+                    } => {
+                        let wait_ms = delay_ms.max(min_delay_ms);
+                        if wait_ms > 0 {
+                            tokio::time::sleep(Duration::from_millis(wait_ms as u64)).await;
+                        }
+                        if let Some(ref dir) = fd_clone {
+                            let mut rnd = [0u8; 8];
+                            if getrandom::fill(&mut rnd).is_ok() {
+                                let p = std::path::Path::new(dir)
+                                    .join(format!("mix_{}.bin", hex_of(&rnd)));
+                                if let Ok(mut f) = std::fs::OpenOptions::new()
+                                    .write(true)
+                                    .create_new(true)
+                                    .open(&p)
+                                {
+                                    let _ = f.write_all(&payload);
+                                    let _ = f.sync_all();
+                                }
+                            }
+                        }
+                        println!(
+                            "mix-relay: FINAL dest={destination} delay_ms={wait_ms} bytes={}",
+                            payload.len()
+                        );
+                    }
+                }
+            }));
+        }
+
+        for h in tasks {
+            let _ = h.await;
+        }
+    });
+}
+
+fn cmd_pir_query(args: &[String]) {
+    reject_forbidden_cli(args);
+    let num_records: usize = get_flag(args, "--records")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| fail("missing or bad --records N"));
+    let target_index: usize = get_flag(args, "--index")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| fail("missing or bad --index I"));
+    let servers: usize = get_flag(args, "--servers")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --servers")))
+        .unwrap_or(2);
+    let out_prefix =
+        get_flag(args, "--out-prefix").unwrap_or_else(|| fail("missing --out-prefix PATH"));
+
+    let shares = destroyer_core::pir::pir_generate_queries(num_records, target_index, servers)
+        .unwrap_or_else(|e| fail(&format!("pir-query failed: {e:?}")));
+    for (idx, q) in shares.iter().enumerate() {
+        let p = format!("{out_prefix}.{idx}.pirq");
+        write_exclusive_regular_file(&p, q, "--out-prefix");
+    }
+    println!(
+        "pir-query: SUCCESS records={num_records} index={target_index} servers={servers} prefix={out_prefix}"
+    );
+}
+
+fn cmd_pir_serve(args: &[String]) {
+    reject_forbidden_cli(args);
+    let store_path = get_flag(args, "--store").unwrap_or_else(|| fail("missing --store PATH"));
+    let record_bytes: usize = get_flag(args, "--record-bytes")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| fail("missing or bad --record-bytes B"));
+    let query_path = get_flag(args, "--query").unwrap_or_else(|| fail("missing --query PATH"));
+    let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
+
+    ensure_non_symlink_regular_input(&store_path, "--store");
+    ensure_non_symlink_regular_input(&query_path, "--query");
+    let meta = std::fs::metadata(&store_path).unwrap_or_else(|e| fail(&format!("stat --store: {e}")));
+    if meta.len() > 64 * 1024 * 1024 {
+        fail("--store exceeds 64 MiB PIR cap");
+    }
+    let store = std::fs::read(&store_path).unwrap_or_else(|e| fail(&format!("read --store: {e}")));
+    let query = std::fs::read(&query_path).unwrap_or_else(|e| fail(&format!("read --query: {e}")));
+    let reply = destroyer_core::pir::pir_eval_store(&store, record_bytes, &query)
+        .unwrap_or_else(|e| fail(&format!("pir-serve failed: {e:?}")));
+    write_exclusive_regular_file(&out_path, &reply, "--out");
+    println!("pir-serve: SUCCESS record_bytes={record_bytes} out={out_path}");
+}
+
+fn cmd_pir_recover(args: &[String]) {
+    reject_forbidden_cli(args);
+    let in_spec = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH1,PATH2"));
+    let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
+    let mut replies = Vec::new();
+    for raw_p in in_spec.split(',') {
+        let p = raw_p.trim();
+        ensure_non_symlink_regular_input(p, "--in");
+        let meta = std::fs::metadata(p).unwrap_or_else(|e| fail(&format!("stat --in '{p}': {e}")));
+        if meta.len() > 2 * 1024 * 1024 {
+            fail("--in PIR reply exceeds 2 MiB cap");
+        }
+        replies.push(std::fs::read(p).unwrap_or_else(|e| fail(&format!("read --in '{p}': {e}"))));
+    }
+    let rec = destroyer_core::pir::pir_recover(&replies)
+        .unwrap_or_else(|e| fail(&format!("pir-recover failed: {e:?}")));
+    write_exclusive_regular_file(&out_path, &rec, "--out");
+    println!(
+        "pir-recover: SUCCESS servers={} bytes={} out={out_path}",
+        replies.len(),
+        rec.len()
+    );
+}
+
 fn cmd_auth_tpm_seal(args: &[String]) {
     reject_forbidden_cli(args);
     let out_priv = get_flag(args, "--out-priv").unwrap_or_else(|| fail("missing --out-priv PATH"));
@@ -6260,6 +6705,14 @@ fn main() {
         "dtn-seal" => cmd_dtn_seal(&args[2..]),
         "dtn-open" => cmd_dtn_open(&args[2..]),
         "dtn-decoy" => cmd_dtn_decoy(&args[2..]),
+        "mix-keygen" => cmd_mix_keygen(&args[2..]),
+        "mix-seal" => cmd_mix_seal(&args[2..]),
+        "mix-peel" => cmd_mix_peel(&args[2..]),
+        "mix-decoy" => cmd_mix_decoy(&args[2..]),
+        "mix-relay" => cmd_mix_relay(&args[2..]),
+        "pir-query" => cmd_pir_query(&args[2..]),
+        "pir-serve" => cmd_pir_serve(&args[2..]),
+        "pir-recover" => cmd_pir_recover(&args[2..]),
         "zeroize" | "purge" => cmd_zeroize(&args[2..]),
         "selftest" => cmd_selftest(),
         "-h" | "--help" | "help" => usage(),

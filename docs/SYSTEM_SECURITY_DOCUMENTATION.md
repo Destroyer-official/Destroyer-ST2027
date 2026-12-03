@@ -483,10 +483,22 @@ metadata leakage include: constant-quantum Tamaraw-padded in-stream
 1.6 KB / 8.9 KB / 6.0 KB handshake bursts), MILS `--quantum` pipe
 length enforcement inside `secure-transmit-tor`, memoryless
 exponential Poisson pacing (`--poisson`), session-edge cover smear
-(`--pre-cover-ticks` / `--post-cover-ticks`), finite burst-tail
-shaping (`--burst-only`), zero-disk-temp RAM KEX (`LockedKey32`), and
-offline 0-RTT ML-KEM-1024 + pinned ML-DSA-87 RFC 9171 DTN bundles
-(`dtn-keygen`, `dtn-seal [--anonymous]`, `dtn-open [--anonymous]`, `dtn-decoy`) for uptime-decoupled relays and `BP7AN1` Key-Private sealed-sender fixed-bucket dead-drops.
+(`--pre-cover-ticks` / `--post-cover-ticks`), fixed-volume session window
+equalization (`--min-session-cells`), finite burst-tail shaping
+(`--burst-only`), Conflux-style `--tor-circuits 1..=4` multipath circuit
+striping (`TorClient::isolated_client()` + in-bridge `conflux_seq`
+reordering), zero-disk-temp RAM KEX (`LockedKey32`), multi-hop
+Post-Quantum `STMIX1` layered onion mixing with Stop-and-Go Poisson
+delays (`mix-keygen`, `mix-seal`, `mix-peel`, `mix-decoy`, `mix-relay`),
+multi-server Information-Theoretic XOR-PIR (`PIRQ1`/`PIRR1` via
+`pir-query`, `pir-serve`, `pir-recover`), and offline 0-RTT ML-KEM-1024 +
+pinned ML-DSA-87 RFC 9171 DTN bundles (`dtn-keygen`, `dtn-seal
+[--anonymous]`, `dtn-open [--anonymous]`, `dtn-decoy`) for
+uptime-decoupled relays and `BP7AN1` Key-Private sealed-sender
+fixed-bucket dead-drops. Low-latency flows remain bounded by the
+Anonymity Trilemma against an omniscient GPA, while mixnet and
+IT-XOR-PIR privacy require independent crowd cover volume and at least
+one honest non-colluding mix hop or PIR mirror respectively.
 
 ### 6.3 Supply chain (Tier-2 trade controls)
 

@@ -43,9 +43,9 @@ fn usage() -> ! {
          Modes:\n\
            --mode client-auth-keygen [--out-pk PATH] [--out-sk PATH]\n\
            --mode responder [--port 443] [--client-auth-pk KEY|PATH] [--require-restricted-discovery]\n\
-                            [--quantum BYTES] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]\n\
+                            [--quantum BYTES] [--tor-circuits 1..4] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]\n\
            --mode initiator --to <56-char>.onion:<port> [--auth-sk-file PATH | --auth-sk-stdin]\n\
-                            [--quantum BYTES] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]\n"
+                            [--quantum BYTES] [--tor-circuits 1..4] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]\n"
     );
     std::process::exit(2);
 }
@@ -63,6 +63,19 @@ fn parse_enforced_quantum(args: &[String]) -> Result<Option<usize>, String> {
         ));
     }
     Ok(Some(q))
+}
+
+fn parse_tor_circuits(args: &[String]) -> Result<usize, String> {
+    let Some(raw) = get_flag(args, "--tor-circuits") else {
+        return Ok(1);
+    };
+    let n: usize = raw
+        .parse()
+        .map_err(|_| format!("invalid --tor-circuits '{raw}'"))?;
+    if !(1..=4).contains(&n) {
+        return Err(format!("bad --tor-circuits '{n}': must be 1..=4"));
+    }
+    Ok(n)
 }
 
 fn get_flag(args: &[String], name: &str) -> Option<String> {
@@ -403,8 +416,202 @@ async fn pump_pipe_to_tor_stream<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+const MAX_MULTIPATH_OOO: usize = 2048;
+
+async fn write_multipath_frame<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    seq: u32,
+    data: &[u8],
+) -> io::Result<()> {
+    if data.is_empty() || data.len() > MAX_IPC_FRAME_LEN || (data.len() + 4) > u16::MAX as usize {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "multipath frame size out of bounds",
+        ));
+    }
+    w.write_all(&((4 + data.len()) as u16).to_be_bytes())
+        .await?;
+    w.write_all(&seq.to_be_bytes()).await?;
+    w.write_all(data).await?;
+    w.flush().await
+}
+
+async fn read_multipath_frame<R: AsyncRead + Unpin>(
+    r: &mut R,
+    enforced_quantum: Option<usize>,
+) -> io::Result<Option<(u32, Vec<u8>)>> {
+    let mut hdr = [0u8; 2];
+    match r.read_exact(&mut hdr).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let total_len = u16::from_be_bytes(hdr) as usize;
+    if total_len <= 4 || total_len > MAX_IPC_FRAME_LEN + 4 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "malformed multipath frame length",
+        ));
+    }
+    let mut seq_buf = [0u8; 4];
+    r.read_exact(&mut seq_buf).await?;
+    let payload_len = total_len - 4;
+    if enforced_quantum.is_some_and(|q| payload_len != q) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "non-quantum multipath frame rejected by MILS guard",
+        ));
+    }
+    let mut buf = vec![0u8; payload_len];
+    r.read_exact(&mut buf).await?;
+    Ok(Some((u32::from_be_bytes(seq_buf), buf)))
+}
+
+async fn register_multipath_leg<S>(
+    stream: S,
+    writers: &std::sync::Arc<tokio::sync::Mutex<Vec<tokio::io::WriteHalf<S>>>>,
+    down_tx: tokio::sync::mpsc::Sender<Result<(u32, Vec<u8>), io::Error>>,
+    enforced_quantum: Option<usize>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut sr, sw) = tokio::io::split(stream);
+    writers.lock().await.push(sw);
+    tokio::spawn(async move {
+        loop {
+            match read_multipath_frame(&mut sr, enforced_quantum).await {
+                Ok(Some(item)) => {
+                    if down_tx.send(Ok(item)).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    let _ = down_tx.send(Err(e)).await;
+                    break;
+                }
+            }
+        }
+    });
+}
+
+async fn pump_pipe_to_multipath_streams_io<S, R, W>(
+    first_stream: S,
+    mut leg_rx: tokio::sync::mpsc::Receiver<S>,
+    mut pipe_in: R,
+    mut pipe_out: W,
+    enforced_quantum: Option<usize>,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let writers = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<tokio::io::WriteHalf<S>>::new()));
+    let (down_tx, mut down_rx) = tokio::sync::mpsc::channel::<Result<(u32, Vec<u8>), io::Error>>(128);
+
+    register_multipath_leg(first_stream, &writers, down_tx.clone(), enforced_quantum).await;
+    while let Ok(extra) = leg_rx.try_recv() {
+        register_multipath_leg(extra, &writers, down_tx.clone(), enforced_quantum).await;
+    }
+    let accept_writers = writers.clone();
+    let accept_dtx = down_tx.clone();
+    drop(down_tx);
+    let _leg_join = tokio::spawn(async move {
+        while let Some(extra) = leg_rx.recv().await {
+            register_multipath_leg(extra, &accept_writers, accept_dtx.clone(), enforced_quantum).await;
+        }
+    });
+
+    let up = async {
+        let mut next_seq = 0u32;
+        let mut rr_idx = 0usize;
+        while let Some(frame) = read_ipc_frame(&mut pipe_in, enforced_quantum).await? {
+            loop {
+                let mut guard = writers.lock().await;
+                if guard.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "all multipath Tor circuits closed",
+                    ));
+                }
+                let idx = rr_idx % guard.len();
+                rr_idx = rr_idx.wrapping_add(1);
+                if write_multipath_frame(&mut guard[idx], next_seq, &frame)
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+                guard.remove(idx);
+            }
+            next_seq = next_seq.wrapping_add(1);
+        }
+        let mut guard = writers.lock().await;
+        for w in guard.iter_mut() {
+            let _ = w.shutdown().await;
+        }
+        io::Result::<()>::Ok(())
+    };
+
+    let down = async {
+        let mut expected_seq = 0u32;
+        let mut pending = std::collections::BTreeMap::<u32, Vec<u8>>::new();
+        while let Some(item) = down_rx.recv().await {
+            let (seq, frame) = item?;
+            let delta = seq.wrapping_sub(expected_seq);
+            if delta == 0 {
+                write_ipc_frame(&mut pipe_out, &frame).await?;
+                expected_seq = expected_seq.wrapping_add(1);
+                while let Some(ready) = pending.remove(&expected_seq) {
+                    write_ipc_frame(&mut pipe_out, &ready).await?;
+                    expected_seq = expected_seq.wrapping_add(1);
+                }
+            } else if (delta as usize) <= MAX_MULTIPATH_OOO {
+                if pending.len() >= MAX_MULTIPATH_OOO || pending.contains_key(&seq) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "multipath reorder window overflow/duplicate",
+                    ));
+                }
+                pending.insert(seq, frame);
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stale or out-of-window multipath sequence",
+                ));
+            }
+        }
+        let _ = pipe_out.flush().await;
+        io::Result::<()>::Ok(())
+    };
+
+    tokio::select! {
+        res = up => res,
+        res = down => res,
+    }
+}
+
+async fn pump_pipe_to_multipath_streams<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    first_stream: S,
+    leg_rx: tokio::sync::mpsc::Receiver<S>,
+    enforced_quantum: Option<usize>,
+) -> io::Result<()> {
+    tokio::select! {
+        res = pump_pipe_to_multipath_streams_io(
+            first_stream,
+            leg_rx,
+            tokio::io::stdin(),
+            tokio::io::stdout(),
+            enforced_quantum,
+        ) => res,
+        _ = tokio::signal::ctrl_c() => Ok(()),
+    }
+}
+
 async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), String> {
     let enforced_quantum = parse_enforced_quantum(args)?;
+    let tor_circuits = parse_tor_circuits(args)?;
     let port: u16 = get_flag(args, "--port")
         .map(|s| s.parse().map_err(|_| "invalid --port".to_string()))
         .transpose()?
@@ -490,21 +697,52 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
     };
     eprintln!("[CONNECTED]");
 
-    // Reject any concurrent secondary rendezvous attempts while session is active.
-    let reject_extra = async {
-        while let Some(extra) = stream_reqs.next().await {
-            let _ = extra.shutdown_circuit();
-        }
-    };
+    if tor_circuits == 1 {
+        // Reject any concurrent secondary rendezvous attempts when single-circuit mode is selected.
+        let reject_extra = async {
+            while let Some(extra) = stream_reqs.next().await {
+                let _ = extra.shutdown_circuit();
+            }
+        };
 
-    tokio::select! {
-        res = pump_pipe_to_tor_stream(data_stream, enforced_quantum) => res.map_err(|e| format!("stream bridge IO error: {e}")),
-        _ = reject_extra => Ok(()),
+        tokio::select! {
+            res = pump_pipe_to_tor_stream(data_stream, enforced_quantum) => res.map_err(|e| format!("stream bridge IO error: {e}")),
+            _ = reject_extra => Ok(()),
+        }
+    } else {
+        let (leg_tx, leg_rx) = tokio::sync::mpsc::channel(8);
+        let accept_extra = async move {
+            let mut active = 1usize;
+            while let Some(req) = stream_reqs.next().await {
+                if active < tor_circuits {
+                    if let IncomingStreamRequest::Begin(begin) = req.request() {
+                        if begin.port() == port {
+                            if let Ok(ds) = req.accept(Connected::new_empty()).await {
+                                if leg_tx.send(ds).await.is_ok() {
+                                    active += 1;
+                                    continue;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    let _ = req.reject(End::new_misc()).await;
+                    continue;
+                }
+                let _ = req.shutdown_circuit();
+            }
+        };
+
+        tokio::select! {
+            res = pump_pipe_to_multipath_streams(data_stream, leg_rx, enforced_quantum) => res.map_err(|e| format!("multipath stream bridge IO error: {e}")),
+            _ = accept_extra => Ok(()),
+        }
     }
 }
 
 async fn run_initiator(args: &[String], work: &VolatileWorkDir) -> Result<(), String> {
     let enforced_quantum = parse_enforced_quantum(args)?;
+    let tor_circuits = parse_tor_circuits(args)?;
     let target = get_flag(args, "--to")
         .ok_or_else(|| "--to <56-char>.onion:<port> is required in initiator mode".to_string())?;
     let (host, port, hsid) = parse_onion_v3_target(&target)?;
@@ -583,9 +821,33 @@ async fn run_initiator(args: &[String], work: &VolatileWorkDir) -> Result<(), St
     let data_stream = data_stream.ok_or_else(|| "Tor .onion connect exhausted retries".to_string())?;
     eprintln!("[CONNECTED]");
 
-    pump_pipe_to_tor_stream(data_stream, enforced_quantum)
-        .await
-        .map_err(|e| format!("stream bridge IO error: {e}"))
+    if tor_circuits == 1 {
+        pump_pipe_to_tor_stream(data_stream, enforced_quantum)
+            .await
+            .map_err(|e| format!("stream bridge IO error: {e}"))
+    } else {
+        let (leg_tx, leg_rx) = tokio::sync::mpsc::channel(8);
+        for _ in 1..tor_circuits {
+            let leg_client = client.isolated_client();
+            let leg_host = host.clone();
+            let leg_tx_c = leg_tx.clone();
+            tokio::spawn(async move {
+                for _attempt in 1..=6usize {
+                    match leg_client.connect((leg_host.as_str(), port)).await {
+                        Ok(ds) => {
+                            let _ = leg_tx_c.send(ds).await;
+                            break;
+                        }
+                        Err(_) => tokio::time::sleep(std::time::Duration::from_secs(2)).await,
+                    }
+                }
+            });
+        }
+        drop(leg_tx);
+        pump_pipe_to_multipath_streams(data_stream, leg_rx, enforced_quantum)
+            .await
+            .map_err(|e| format!("multipath stream bridge IO error: {e}"))
+    }
 }
 
 #[cfg(windows)]
@@ -759,5 +1021,63 @@ mod tests {
         write_new_file_strict(&target, "deadbeef\n", true).unwrap();
         assert!(ensure_regular_non_symlink(&target, "test").is_ok());
         assert!(write_new_file_strict(&target, "overwrite\n", true).is_err());
+    }
+
+    #[test]
+    fn parse_tor_circuits_enforces_bounds() {
+        assert_eq!(parse_tor_circuits(&[]).unwrap(), 1);
+        assert_eq!(
+            parse_tor_circuits(&["--tor-circuits".into(), "3".into()]).unwrap(),
+            3
+        );
+        assert!(parse_tor_circuits(&["--tor-circuits".into(), "0".into()]).is_err());
+        assert!(parse_tor_circuits(&["--tor-circuits".into(), "5".into()]).is_err());
+    }
+
+    #[tokio::test]
+    async fn multipath_conflux_reorders_out_of_order_cells_and_enforces_quantum() {
+        let (leg0_local, mut leg0_remote) = tokio::io::duplex(8192);
+        let (leg1_local, mut leg1_remote) = tokio::io::duplex(8192);
+        let (mut pipe_in_w, pipe_in_r) = tokio::io::duplex(8192);
+        let (pipe_out_w, mut pipe_out_r) = tokio::io::duplex(8192);
+        let (leg_tx, leg_rx) = tokio::sync::mpsc::channel(4);
+        leg_tx.send(leg1_local).await.unwrap();
+        drop(leg_tx);
+
+        let pump = tokio::spawn(async move {
+            pump_pipe_to_multipath_streams_io(
+                leg0_local,
+                leg_rx,
+                pipe_in_r,
+                pipe_out_w,
+                Some(496),
+            )
+            .await
+        });
+
+        let c0 = [0x10u8; 496];
+        let c1 = [0x20u8; 496];
+        let c2 = [0x30u8; 496];
+        // Deliver out-of-order across two independent legs (seq 2 then 0 then 1)
+        write_multipath_frame(&mut leg1_remote, 2, &c2).await.unwrap();
+        write_multipath_frame(&mut leg0_remote, 0, &c0).await.unwrap();
+        write_multipath_frame(&mut leg1_remote, 1, &c1).await.unwrap();
+
+        let r0 = read_ipc_frame(&mut pipe_out_r, Some(496)).await.unwrap().unwrap();
+        let r1 = read_ipc_frame(&mut pipe_out_r, Some(496)).await.unwrap().unwrap();
+        let r2 = read_ipc_frame(&mut pipe_out_r, Some(496)).await.unwrap().unwrap();
+        assert_eq!((r0.as_slice(), r1.as_slice(), r2.as_slice()), (&c0[..], &c1[..], &c2[..]));
+
+        // Uplink striping over multiple frames
+        write_ipc_frame(&mut pipe_in_w, &c0).await.unwrap();
+        write_ipc_frame(&mut pipe_in_w, &c1).await.unwrap();
+        let (s0, u0) = read_multipath_frame(&mut leg0_remote, Some(496)).await.unwrap().unwrap();
+        let (s1, u1) = read_multipath_frame(&mut leg1_remote, Some(496)).await.unwrap().unwrap();
+        assert_eq!((s0, u0.as_slice(), s1, u1.as_slice()), (0, &c0[..], 1, &c1[..]));
+
+        drop(pipe_in_w);
+        drop(leg0_remote);
+        drop(leg1_remote);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pump).await;
     }
 }

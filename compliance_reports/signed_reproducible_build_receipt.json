@@ -1,5 +1,5 @@
 {
-  "timestamp_utc": "2026-11-28T11:45:20.956170+00:00",
+  "timestamp_utc": "2026-12-03T05:12:24.951668+00:00",
   "verification_standard": "Reproducible Build / NIST SP 800-161 / FIPS 140-3 (SLSA L3 CI target per R28)",
   "binaries": {
     "oqs.dll": {
@@ -66,9 +66,9 @@
   },
   "overall_status": "PASS",
   "source_tree_merkle_root": "a684e2f6faa9fe29f869cc15210b3f84b5dd9475ca9114e69fc30933ce32a76a2c7e6c4cf6ec44cda92880539a303fdf9037248812f6d0bea91ecfd686a17f5d",
-  "full_source_merkle_root": "073214004e8e3f4b64603346e3365b528630418701b267bdb4b0ce52e959b0ecb2403f1d3cec6ac126a8c98df7286149d895e3486753409677e6fc4813ae4bc6",
-  "full_source_file_count": 61,
-  "full_source_scope_description": "Authoritative Sovereign Data Plane (53 pure Rust modules) + Python Core Security Engine + Production Configuration",
+  "full_source_merkle_root": "60e3b9cbb97a01f3e86dcad1a59c944d29e47170bacac4e008b0a29f30bbe46d5a65371efbe599ff1887231b2fc3fcefb90e41845035b6f15807b0efcdeb436e",
+  "full_source_file_count": 63,
+  "full_source_scope_description": "Authoritative Sovereign Data Plane (55 pure Rust modules) + Python Core Security Engine + Production Configuration",
   "critical_modules_manifest": {
     "secure_transmit_2027.py": {
       "expected_sha3_512": "642c68da1594d7e3010aee9bccf6f3c830c07a80b993c7aeaf37b0bf9959a714d95c62aa6d5a31869bea115632c16c1e7ac2b69ff188c3544997024238a9e2a7",
@@ -76,8 +76,8 @@
       "matched": true
     },
     "rust_data_plane/src/main.rs": {
-      "expected_sha3_512": "9440eb222ec251e127433c3167c53692d872f0cb6f051109e76bef96d716c88c445b25df7a11a08b48d9d62f0b258641fe6773d88e0d055ceddcb031bd83144b",
-      "actual_sha3_512": "9440eb222ec251e127433c3167c53692d872f0cb6f051109e76bef96d716c88c445b25df7a11a08b48d9d62f0b258641fe6773d88e0d055ceddcb031bd83144b",
+      "expected_sha3_512": "39725319595c0fd4912ffe302ad969210e8e07ff33d22cf43e1c141b29a32ccd6e68356265053ff539d2b89ee98be5f3c3eb9ed04c7f0df96d76f95ce9be95fa",
+      "actual_sha3_512": "39725319595c0fd4912ffe302ad969210e8e07ff33d22cf43e1c141b29a32ccd6e68356265053ff539d2b89ee98be5f3c3eb9ed04c7f0df96d76f95ce9be95fa",
       "matched": true
     },
     "ts_runtime.py": {
@@ -91,8 +91,8 @@
       "matched": true
     },
     "tor_transport/src/main.rs": {
-      "expected_sha3_512": "78b7e3c99f6d98c989d92f7367eb98bebff4f07a639addef2f06fdab8d33346d228638fc2b221b9275a4439207e9a7c1e71216d274f6a80fb53ef3d5a1cdd6d3",
-      "actual_sha3_512": "78b7e3c99f6d98c989d92f7367eb98bebff4f07a639addef2f06fdab8d33346d228638fc2b221b9275a4439207e9a7c1e71216d274f6a80fb53ef3d5a1cdd6d3",
+      "expected_sha3_512": "e7bb0f2918768c7f875204c00f6bbfb9fa0e626ff1b5612e8ebabbc6d636fc037e0870ca7672949902bc33cc8f2981220b44ca7885e8c89690ed1a72e02601ff",
+      "actual_sha3_512": "e7bb0f2918768c7f875204c00f6bbfb9fa0e626ff1b5612e8ebabbc6d636fc037e0870ca7672949902bc33cc8f2981220b44ca7885e8c89690ed1a72e02601ff",
       "matched": true
     }
   }
