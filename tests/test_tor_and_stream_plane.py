@@ -1185,6 +1185,7 @@ def test_udp_node_ephemeral_kex_writes_zero_temp_key_files(tmp_path: Path):
         out_resp = "".join(resp_lines)
         init_proc.stdin.write("/zeroize\n")
         init_proc.stdin.flush()
+        init_proc.stdin.close()
         init_rc = init_proc.wait(timeout=15)
         t_init.join(timeout=2.0)
         out_init = "".join(init_lines)
