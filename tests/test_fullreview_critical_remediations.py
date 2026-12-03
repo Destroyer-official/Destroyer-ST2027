@@ -1195,40 +1195,59 @@ class TestDestroyerHardening:
 
     def test_missing_psk_refuses_unauthenticated_kex(self, tmp_path, monkeypatch):
         import subprocess
+        import secure_p2p
 
         dtp, node, fake_bin = self._node(tmp_path, lab_mode=False)
         monkeypatch.setattr(dtp, "NATIVE_BIN", fake_bin)
+        monkeypatch.setattr(secure_p2p, "NATIVE_BIN", fake_bin)
         monkeypatch.delenv("P2P_PSK_FILE", raising=False)
         monkeypatch.setattr(dtp, "_production", lambda: False)
+        monkeypatch.setattr(secure_p2p, "_production", lambda: False)
+        orig_popen = subprocess.Popen
 
-        def _boom(*_a, **_k):
-            raise AssertionError("KEX subprocess must not start")
+        def _boom(cmd, *a, **kw):
+            cmd_str = " ".join(map(str, cmd)) if isinstance(cmd, (list, tuple)) else str(cmd)
+            if "kex-listen" in cmd_str or "kex-connect" in cmd_str:
+                raise AssertionError("KEX subprocess must not start")
+            return orig_popen(cmd, *a, **kw)
 
         monkeypatch.setattr(subprocess, "Popen", _boom)
         assert node.negotiate_hybrid_kex(timeout_sec=1) is False
 
     def test_missing_psk_file_path_refuses(self, tmp_path, monkeypatch):
+        import secure_p2p
+
         dtp, node, fake_bin = self._node(
             tmp_path, psk_file=str(tmp_path / "typo.psk"), lab_mode=True)
         monkeypatch.setattr(dtp, "NATIVE_BIN", fake_bin)
+        monkeypatch.setattr(secure_p2p, "NATIVE_BIN", fake_bin)
         assert node.negotiate_hybrid_kex(timeout_sec=1) is False
 
     def test_explicit_lab_mode_sets_backend_optin(self, tmp_path, monkeypatch):
         import types
+        import secure_p2p
 
         dtp, node, fake_bin = self._node(tmp_path, lab_mode=True)
         monkeypatch.setattr(dtp, "NATIVE_BIN", fake_bin)
+        monkeypatch.setattr(secure_p2p, "NATIVE_BIN", fake_bin)
         monkeypatch.setattr(dtp, "_production", lambda: False)
-        captured = {}
+        monkeypatch.setattr(secure_p2p, "_production", lambda: False)
+        orig_popen = dtp.subprocess.Popen
+        captured_envs = []
 
-        def _fake_popen(cmd, env=None, **_k):
-            captured["env"] = env
-            return types.SimpleNamespace(
-                returncode=1, communicate=lambda timeout=None: ("", "stub"))
+        def _fake_popen(cmd, *a, **kw):
+            # Ignore unrelated background OS subprocesses (e.g., AuditLogger Windows icacls flush)
+            cmd_str = " ".join(map(str, cmd)) if isinstance(cmd, (list, tuple)) else str(cmd)
+            if "kex-listen" in cmd_str or "kex-connect" in cmd_str:
+                captured_envs.append(kw.get("env"))
+                return types.SimpleNamespace(
+                    returncode=1, communicate=lambda timeout=None: ("", "stub"))
+            return orig_popen(cmd, *a, **kw)
 
         monkeypatch.setattr(dtp.subprocess, "Popen", _fake_popen)
         assert node.negotiate_hybrid_kex(timeout_sec=1) is False
-        assert captured["env"]["P2P_LAB_MODE"] == "1"
+        assert len(captured_envs) >= 1
+        assert all(env and env.get("P2P_LAB_MODE") == "1" for env in captured_envs)
 
     def test_eam_refused_on_paced_path_in_production(self, tmp_path, monkeypatch):
         import io
