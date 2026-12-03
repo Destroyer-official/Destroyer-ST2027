@@ -417,6 +417,7 @@ async fn pump_pipe_to_tor_stream<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 const MAX_MULTIPATH_OOO: usize = 2048;
+type MultipathRxItem = io::Result<(u32, Vec<u8>)>;
 
 async fn write_multipath_frame<W: AsyncWrite + Unpin>(
     w: &mut W,
@@ -470,7 +471,7 @@ async fn read_multipath_frame<R: AsyncRead + Unpin>(
 async fn register_multipath_leg<S>(
     stream: S,
     writers: &std::sync::Arc<tokio::sync::Mutex<Vec<tokio::io::WriteHalf<S>>>>,
-    down_tx: tokio::sync::mpsc::Sender<Result<(u32, Vec<u8>), io::Error>>,
+    down_tx: tokio::sync::mpsc::Sender<MultipathRxItem>,
     enforced_quantum: Option<usize>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -508,7 +509,7 @@ where
     W: AsyncWrite + Unpin,
 {
     let writers = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<tokio::io::WriteHalf<S>>::new()));
-    let (down_tx, mut down_rx) = tokio::sync::mpsc::channel::<Result<(u32, Vec<u8>), io::Error>>(128);
+    let (down_tx, mut down_rx) = tokio::sync::mpsc::channel::<MultipathRxItem>(128);
 
     register_multipath_leg(first_stream, &writers, down_tx.clone(), enforced_quantum).await;
     while let Ok(extra) = leg_rx.try_recv() {
@@ -517,7 +518,7 @@ where
     let accept_writers = writers.clone();
     let accept_dtx = down_tx.clone();
     drop(down_tx);
-    let _leg_join = tokio::spawn(async move {
+    let leg_join = tokio::spawn(async move {
         while let Some(extra) = leg_rx.recv().await {
             register_multipath_leg(extra, &accept_writers, accept_dtx.clone(), enforced_quantum).await;
         }
@@ -586,10 +587,12 @@ where
         io::Result::<()>::Ok(())
     };
 
-    tokio::select! {
+    let res = tokio::select! {
         res = up => res,
         res = down => res,
-    }
+    };
+    leg_join.abort();
+    res
 }
 
 async fn pump_pipe_to_multipath_streams<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
@@ -714,22 +717,23 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
         let accept_extra = async move {
             let mut active = 1usize;
             while let Some(req) = stream_reqs.next().await {
-                if active < tor_circuits {
-                    if let IncomingStreamRequest::Begin(begin) = req.request() {
-                        if begin.port() == port {
-                            if let Ok(ds) = req.accept(Connected::new_empty()).await {
-                                if leg_tx.send(ds).await.is_ok() {
-                                    active += 1;
-                                    continue;
-                                }
-                            }
-                            continue;
-                        }
-                    }
-                    let _ = req.reject(End::new_misc()).await;
+                if active >= tor_circuits {
+                    let _ = req.shutdown_circuit();
                     continue;
                 }
-                let _ = req.shutdown_circuit();
+                match req.request() {
+                    IncomingStreamRequest::Begin(begin) if begin.port() == port => {
+                        let Ok(ds) = req.accept(Connected::new_empty()).await else {
+                            continue;
+                        };
+                        if leg_tx.send(ds).await.is_ok() {
+                            active += 1;
+                        }
+                    }
+                    _ => {
+                        let _ = req.reject(End::new_misc()).await;
+                    }
+                }
             }
         };
 

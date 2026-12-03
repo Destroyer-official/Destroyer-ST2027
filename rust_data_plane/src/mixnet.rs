@@ -289,7 +289,7 @@ pub fn mix_peel_hop(
 
     let replay_digest: [u8; 32] = Sha3_256::digest(kem_ct_arr).into();
     if replay_cache.contains(&replay_digest) {
-        return Err(CoreError::Replay);
+        return Err(CoreError::Stale);
     }
 
     let ss: SharedKey<MlKem1024> = relay_dk.decapsulate(&kem_ct_arr.into());
@@ -472,7 +472,7 @@ mod tests {
         // Replay of p0 fails closed at hop 0.
         assert_eq!(
             mix_peel_hop(&p0, &keypairs[0].dk, &mut caches[0]),
-            Err(CoreError::Replay)
+            Err(CoreError::Stale)
         );
 
         let MixPeelOutcome::Forward {
