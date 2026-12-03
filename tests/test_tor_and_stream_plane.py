@@ -1719,11 +1719,15 @@ def test_stream_min_session_cells_equalizes_total_wire_cells(tmp_path: Path):
             timeout=20,
         )
         assert init_res.returncode == 0, init_res.stdout + init_res.stderr
-        done_ev.wait(timeout=5.0)
-        resp.wait(timeout=10)
-        assert all(fl == 496 for _d, _t, fl in records)
-        c2s_frames = [fl for d, _t, fl in records if d == "c2s"]
-        assert len(c2s_frames) >= 24 + 3  # KEX cells + >=24 fixed-window post-KEX cells
+        assert done_ev.wait(timeout=5.0)
+        resp_out, _ = resp.communicate(timeout=10)
+        assert resp.returncode == 0, resp_out
+        c2s_lens = [flen for flen, _ in records["c2s"]]
+        s2c_lens = [flen for flen, _ in records["s2c"]]
+        assert all(fl == 496 for fl in c2s_lens)
+        assert all(fl == 496 for fl in s2c_lens)
+        assert len(c2s_lens) >= 24 + 3  # KEX cells + >=24 fixed-window post-KEX cells
+        assert len(s2c_lens) >= 24 + 3
     finally:
         if resp.poll() is None:
             resp.kill()

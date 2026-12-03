@@ -399,6 +399,10 @@ mod tests {
     use crate::auth::{AuthSigner, Mldsa87SigningKey};
     use crate::dtn_bundle::DtnBundle;
 
+    fn ek_arr(kp: &DtnMlKemKeypair) -> [u8; MLKEM_PK] {
+        kp.ek_bytes.as_slice().try_into().unwrap()
+    }
+
     #[test]
     fn four_hop_pq_mixnet_preserves_size_unlinkability_and_nests_bp7an1() {
         let mut keypairs = Vec::new();
@@ -429,22 +433,22 @@ mod tests {
 
         let route = vec![
             MixRouteHop {
-                node_ek: keypairs[0].ek_bytes,
+                node_ek: ek_arr(&keypairs[0]),
                 next_hop: "relay1.onion:9101".to_string(),
                 delay_ms: 120,
             },
             MixRouteHop {
-                node_ek: keypairs[1].ek_bytes,
+                node_ek: ek_arr(&keypairs[1]),
                 next_hop: "relay2.onion:9102".to_string(),
                 delay_ms: 240,
             },
             MixRouteHop {
-                node_ek: keypairs[2].ek_bytes,
+                node_ek: ek_arr(&keypairs[2]),
                 next_hop: "relay3.onion:9103".to_string(),
                 delay_ms: 360,
             },
             MixRouteHop {
-                node_ek: keypairs[3].ek_bytes,
+                node_ek: ek_arr(&keypairs[3]),
                 next_hop: "bravo.drop".to_string(),
                 delay_ms: 480,
             },
@@ -535,12 +539,12 @@ mod tests {
         let mut c1 = MixReplayCache::new(64);
         let route = vec![
             MixRouteHop {
-                node_ek: k0.ek_bytes,
+                node_ek: ek_arr(&k0),
                 next_hop: "hop1".to_string(),
                 delay_ms: 10,
             },
             MixRouteHop {
-                node_ek: k1.ek_bytes,
+                node_ek: ek_arr(&k1),
                 next_hop: "dest".to_string(),
                 delay_ms: 20,
             },
