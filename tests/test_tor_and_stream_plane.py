@@ -1117,10 +1117,29 @@ def test_udp_node_ephemeral_kex_writes_zero_temp_key_files(tmp_path: Path):
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        bufsize=1,
     )
+    init_proc = None
     try:
-        time.sleep(0.35)
-        init_res = subprocess.run(
+        resp_lines: list[str] = []
+        resp_listening = threading.Event()
+        resp_active = threading.Event()
+
+        def _pump_resp():
+            assert resp.stdout is not None
+            for ln in resp.stdout:
+                resp_lines.append(ln)
+                if "[KEX] Listening" in ln:
+                    resp_listening.set()
+                if "channel: ACTIVE" in ln:
+                    resp_active.set()
+
+        t_resp = threading.Thread(target=_pump_resp, daemon=True)
+        t_resp.start()
+        assert resp_listening.wait(timeout=10.0), "".join(resp_lines)
+        time.sleep(0.15)
+
+        init_proc = subprocess.Popen(
             [
                 str(RUST_BIN), "node",
                 "--role", "initiator",
@@ -1132,24 +1151,53 @@ def test_udp_node_ephemeral_kex_writes_zero_temp_key_files(tmp_path: Path):
                 "--peer-auth-pk-file", str(r_pk),
                 "--state", str(tmp_path / "init.state"),
                 "--interval-ms", "20",
-                "--msg", "UDP-RAM-ONLY-KEX-OK",
-                "--count", "12",
                 "--timeout-ms", "15000",
                 "--headless",
+                "--stdin",
             ],
             env=env,
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
-            timeout=20,
+            bufsize=1,
         )
-        assert init_res.returncode == 0, init_res.stdout + init_res.stderr
-        assert "(zero disk key)" in init_res.stdout
-        out_resp, _ = resp.communicate(timeout=15)
-        assert resp.returncode == 0, out_resp
+        init_lines: list[str] = []
+        init_active = threading.Event()
+
+        def _pump_init():
+            assert init_proc.stdout is not None
+            for ln in init_proc.stdout:
+                init_lines.append(ln)
+                if "channel: ACTIVE" in ln:
+                    init_active.set()
+
+        t_init = threading.Thread(target=_pump_init, daemon=True)
+        t_init.start()
+        assert resp_active.wait(timeout=10.0), "".join(resp_lines)
+        assert init_active.wait(timeout=10.0), "".join(init_lines)
+        assert init_proc.stdin is not None
+        init_proc.stdin.write("UDP-RAM-ONLY-KEX-OK\n")
+        init_proc.stdin.flush()
+        out_resp = ""
+        resp_rc = resp.wait(timeout=15)
+        t_resp.join(timeout=2.0)
+        out_resp = "".join(resp_lines)
+        init_proc.stdin.write("/zeroize\n")
+        init_proc.stdin.flush()
+        init_rc = init_proc.wait(timeout=15)
+        t_init.join(timeout=2.0)
+        out_init = "".join(init_lines)
+        assert init_rc == 0, out_init
+        assert "(zero disk key)" in out_init
+        assert resp_rc == 0, out_resp
         assert "UDP-RAM-ONLY-KEX-OK" in out_resp
         assert "(zero disk key)" in out_resp
         assert list(iso_tmp.glob("st2027_ephem_*")) == []
     finally:
+        if init_proc is not None and init_proc.poll() is None:
+            init_proc.kill()
+            init_proc.wait(timeout=5)
         if resp.poll() is None:
             resp.kill()
             resp.wait(timeout=5)

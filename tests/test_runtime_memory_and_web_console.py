@@ -539,14 +539,14 @@ class TestWebConsoleSecurityHeadersAndEndpoints(unittest.TestCase):
             # Responder: listen on free ports (mutual ML-DSA-87 auth)
             import socket as _sock, threading as _thr
             def _free_port():
-                for _ in range(50):
-                    with _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM) as st:
-                        st.bind(("127.0.0.1", 0))
-                        p = st.getsockname()[1]
+                for _ in range(512):
                     try:
                         with _sock.socket(_sock.AF_INET, _sock.SOCK_DGRAM) as su:
-                            su.bind(("127.0.0.1", p))
-                        return p
+                            su.bind(("127.0.0.1", 0))
+                            p = su.getsockname()[1]
+                            with _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM) as st:
+                                st.bind(("127.0.0.1", p))
+                            return p
                     except OSError:
                         continue
                 raise RuntimeError("No free dual TCP/UDP port found")
