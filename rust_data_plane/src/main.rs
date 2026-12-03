@@ -4175,6 +4175,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         let mut post_cover_remaining: Option<u64> = None;
         let mut manual_rekey_queued = false;
         let mut stdin_open = use_stdin;
+        let mut rx_eof = false;
         let mut zeroized = false;
         let start_time = Instant::now();
         let sample_stream_delay = |poisson: bool, mean_ms: u64| -> Duration {
@@ -4417,10 +4418,22 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         }
                     }
                 }
-                recv_opt = rx_rx.recv() => {
+                recv_opt = rx_rx.recv(), if !rx_eof => {
                     let bytes = match recv_opt {
                         Some(Some(b)) => b,
-                        Some(None) | None => break,
+                        Some(None) | None => {
+                            rx_eof = true;
+                            let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
+                            if need_window > 0 && post_cover_remaining.is_none() {
+                                post_cover_remaining = Some(post_cover_ticks.max(need_window));
+                                stdin_open = false;
+                                continue;
+                            }
+                            if post_cover_remaining.is_none() {
+                                break;
+                            }
+                            continue;
+                        }
                     };
                     if bytes.len() != quantum {
                         auth_drops += 1;
@@ -6180,7 +6193,7 @@ fn cmd_mix_relay(args: &[String]) {
                             let mut rnd = [0u8; 8];
                             if getrandom::fill(&mut rnd).is_ok() {
                                 let p = std::path::Path::new(dir)
-                                    .join(format!("mix_{}.bin", hex_of(&rnd)));
+                                    .join(format!("mix_{}.bin", hex_of(&rnd).trim()));
                                 if let Ok(mut f) = std::fs::OpenOptions::new()
                                     .write(true)
                                     .create_new(true)

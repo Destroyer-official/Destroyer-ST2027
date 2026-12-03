@@ -1706,9 +1706,9 @@ def test_stream_min_session_cells_equalizes_total_wire_cells(tmp_path: Path):
                 "--interval-ms", "10",
                 "--tamaraw-l", "4",
                 "--burst-only",
-                "--min-session-cells", "24",
+                "--min-session-cells", "36",
                 "--msg", "WINDOW-PAD-OK",
-                "--count", "4",
+                "--count", "8",
                 "--timeout-ms", "15000",
                 "--headless",
             ],
@@ -1722,6 +1722,7 @@ def test_stream_min_session_cells_equalizes_total_wire_cells(tmp_path: Path):
         assert done_ev.wait(timeout=5.0)
         resp_out, _ = resp.communicate(timeout=10)
         assert resp.returncode == 0, resp_out
+        assert "WINDOW-PAD-OK" in resp_out
         c2s_lens = [flen for flen, _ in records["c2s"]]
         s2c_lens = [flen for flen, _ in records["s2c"]]
         assert all(fl == 496 for fl in c2s_lens)
