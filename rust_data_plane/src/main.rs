@@ -35,8 +35,8 @@ use destroyer_core::ct;
 use destroyer_core::fec::CauchyReedSolomon;
 use destroyer_core::fragment;
 use destroyer_core::frame::{
-    self, FTYPE_ATTESTATION_EVIDENCE, FTYPE_CHAFF, FTYPE_DOC, FTYPE_IN_BAND_EPOCH_REKEY,
-    FTYPE_MSG, FTYPE_REKEY, FTYPE_REVOCATION,
+    self, FTYPE_ATTESTATION_EVIDENCE, FTYPE_CHAFF, FTYPE_DOC, FTYPE_IN_BAND_EPOCH_REKEY, FTYPE_MSG,
+    FTYPE_REKEY, FTYPE_REVOCATION,
 };
 use destroyer_core::handshake::Handshake;
 use destroyer_core::kem::{self, EphemeralKeys, MLKEM_CT, MLKEM_PK, P384_PK};
@@ -47,11 +47,15 @@ use destroyer_core::net::{Endpoint, MAX_DATAGRAM};
 use destroyer_core::os_hardening;
 use destroyer_core::pacing::{self, PacedScheduler, PoissonScheduler, TacticalProfile};
 use destroyer_core::pki::{self, CertSig, Custodian};
-use destroyer_core::policy::{self, DOMAIN_SIG_INITIATOR, DOMAIN_SIG_RESPONDER, MLDSA87_PK, MLDSA87_SIG};
+use destroyer_core::policy::{
+    self, DOMAIN_SIG_INITIATOR, DOMAIN_SIG_RESPONDER, MLDSA87_PK, MLDSA87_SIG,
+};
 use destroyer_core::purge;
 use destroyer_core::ratchet::{self, PcsRatchet};
 use destroyer_core::replay::AntiReplayWindow;
-use destroyer_core::shaper::{self, TamarawAction, TamarawShaper, DEFAULT_TAMARAW_MOD_L, TOR_QUANTUM_SINGLE};
+use destroyer_core::shaper::{
+    self, TamarawAction, TamarawShaper, DEFAULT_TAMARAW_MOD_L, TOR_QUANTUM_SINGLE,
+};
 use destroyer_core::stream_transport;
 use destroyer_core::tpm_nv;
 use destroyer_core::x509;
@@ -244,24 +248,21 @@ fn load_auth_signing_key_from_args(args: &[String]) -> AuthSigner {
     let sk_file = get_flag(args, "--auth-sk-file").or_else(|| get_flag(args, "--sk-file"));
 
     if pkcs11_flag || pkcs11_label.is_some() || pkcs11_id.is_some() {
-        let id_bytes = pkcs11_id.as_deref().map(|h| {
-            decode_hex(h).unwrap_or_else(|_| fail("bad --auth-pkcs11-id HEX"))
-        });
+        let id_bytes = pkcs11_id
+            .as_deref()
+            .map(|h| decode_hex(h).unwrap_or_else(|_| fail("bad --auth-pkcs11-id HEX")));
         let pub_override = get_flag(args, "--auth-pk-file").map(|p| {
             let hex_str = std::fs::read_to_string(&p)
                 .unwrap_or_else(|_| fail("local auth public-key file unreadable"));
-            decode_hex(&hex_str).unwrap_or_else(|_| fail("local auth public-key file is not valid hex"))
+            decode_hex(&hex_str)
+                .unwrap_or_else(|_| fail("local auth public-key file is not valid hex"))
         });
         eprintln!(
             "PKCS#11 HARDWARE SILICON CUSTODY: Binding ML-DSA-87 signing key (label={:?})",
             pkcs11_label
         );
-        return AuthSigner::open_pkcs11(
-            pkcs11_label.as_deref(),
-            id_bytes.as_deref(),
-            pub_override,
-        )
-        .unwrap_or_else(|e| fail(&format!("PKCS#11 hardware signing custody failed: {e}")));
+        return AuthSigner::open_pkcs11(pkcs11_label.as_deref(), id_bytes.as_deref(), pub_override)
+            .unwrap_or_else(|e| fail(&format!("PKCS#11 hardware signing custody failed: {e}")));
     }
 
     if let Some(priv_path) = tpm_sealed {
@@ -735,7 +736,8 @@ fn reserve_send_seq(path: &str, key: &[u8; 32], key_id: &[u8; 16], count: u64) -
     let jpath = seq_journal_path(path);
     let mut f = open_locked_state(path);
     let mut st = read_state_locked(&mut f, key, key_id);
-    tpm_nv::guard_recv(path, key, st.send_seq, st.recv_last, state_fresh).unwrap_or_else(|e| fail(&e));
+    tpm_nv::guard_recv(path, key, st.send_seq, st.recv_last, state_fresh)
+        .unwrap_or_else(|e| fail(&e));
     let journal_hw = seq_journal_high_water(&jpath);
     if st.send_seq < journal_hw {
         fail(
@@ -771,7 +773,8 @@ fn load_recv_window(path: &str, key: &[u8; 32], key_id: &[u8; 16]) -> (File, Ant
     let state_fresh = tpm_nv::state_is_fresh(path);
     let mut f = open_locked_state(path);
     let st = read_state_locked(&mut f, key, key_id);
-    tpm_nv::guard_recv(path, key, st.send_seq, st.recv_last, state_fresh).unwrap_or_else(|e| fail(&e));
+    tpm_nv::guard_recv(path, key, st.send_seq, st.recv_last, state_fresh)
+        .unwrap_or_else(|e| fail(&e));
     let w = AntiReplayWindow::from_parts(st.recv_last, st.recv_bitmap);
     (f, w)
 }
@@ -956,7 +959,9 @@ fn get_role_dirs(args: &[String], is_sender: bool) -> (u8, u8) {
     match role.as_str() {
         "initiator" => (DIR_SEND, DIR_RECV),
         "responder" => (DIR_RECV, DIR_SEND),
-        other => fail(&format!("invalid --role '{other}': must be 'initiator' or 'responder'")),
+        other => fail(&format!(
+            "invalid --role '{other}': must be 'initiator' or 'responder'"
+        )),
     }
 }
 
@@ -1122,7 +1127,10 @@ fn cmd_selftest() {
     assert_eq!(t, FTYPE_MSG);
     assert_eq!(&pt[..], b"selftest-vector");
     // Reflection test (F-01 regression): frame sealed with DIR_SEND MUST fail to open under DIR_RECV
-    assert!(aead::open(&key, DIR_RECV, &f).is_err(), "reflection frame accepted under inverted direction");
+    assert!(
+        aead::open(&key, DIR_RECV, &f).is_err(),
+        "reflection frame accepted under inverted direction"
+    );
     let mut bad = f.clone();
     let n = bad.len();
     bad[n - 1] ^= 0x01;
@@ -1386,10 +1394,7 @@ fn cmd_selftest() {
     let anon = dtn_b
         .to_anonymous_bytes(&dtn_r_kp.ek_bytes, None)
         .expect("bp7an1 seal");
-    assert_eq!(
-        anon.len(),
-        destroyer_core::dtn_bundle::DTN_ANON_MIN_BUCKET
-    );
+    assert_eq!(anon.len(), destroyer_core::dtn_bundle::DTN_ANON_MIN_BUCKET);
     let (_, pt_anon) = destroyer_core::dtn_bundle::DtnBundle::from_anonymous_bytes_pinned(
         &anon,
         &dtn_r_kp.dk,
@@ -2060,7 +2065,9 @@ fn cmd_stream_chaff(args: &[String]) {
     let bind_addr = if to.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
     let use_poisson = has_flag(args, "--poisson")
         || profile.map(|p| p.default_poisson()).unwrap_or(false)
-        || std::env::var("P2P_POISSON_CHAFF").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
+        || std::env::var("P2P_POISSON_CHAFF")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
     let mut paced_scheduler = PacedScheduler::new(Duration::from_millis(interval_ms));
     let mut poisson_scheduler = PoissonScheduler::new(
         1000.0 / interval_ms.max(1) as f64,
@@ -2175,7 +2182,9 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let use_stdin = has_flag(args, "--stdin");
     let use_poisson = has_flag(args, "--poisson")
         || profile.map(|p| p.default_poisson()).unwrap_or(false)
-        || std::env::var("P2P_POISSON_CHAFF").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
+        || std::env::var("P2P_POISSON_CHAFF")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
 
     let mut msgs = Vec::new();
     let mut i = 0;
@@ -2267,8 +2276,14 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let state_fresh = tpm_nv::state_is_fresh(&state);
     let mut state_file = open_locked_state(&state);
     let initial_st = read_state_locked(&mut state_file, &key_bytes, &key_id);
-    tpm_nv::guard_recv(&state, &key_bytes, initial_st.send_seq, initial_st.recv_last, state_fresh)
-        .unwrap_or_else(|e| fail(&e));
+    tpm_nv::guard_recv(
+        &state,
+        &key_bytes,
+        initial_st.send_seq,
+        initial_st.recv_last,
+        state_fresh,
+    )
+    .unwrap_or_else(|e| fail(&e));
     let mut next_send_seq = initial_st.send_seq;
     let mut window = AntiReplayWindow::from_parts(initial_st.recv_last, initial_st.recv_bitmap);
 
@@ -2278,7 +2293,8 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let mut st = read_state_locked(&mut state_file, &key_bytes, &key_id);
     st.send_seq = reserved_limit;
     write_state_locked(&mut state_file, &st, &key_bytes);
-    tpm_nv::checkpoint_recv(&state, &key_bytes, reserved_limit, initial_st.recv_last).unwrap_or_else(|e| fail(&e));
+    tpm_nv::checkpoint_recv(&state, &key_bytes, reserved_limit, initial_st.recv_last)
+        .unwrap_or_else(|e| fail(&e));
 
     let zt_peer_id = format!("{:?}", to);
     let zt_engine = ZeroTrustEngine::new(50);
@@ -2920,8 +2936,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     // Final write gives unused reservations back (send_seq may drop to
     // the consumed value): re-anchor the NV chain so the next guard
     // sees sidecar == state instead of a false rollback.
-    tpm_nv::checkpoint_recv(&state, &key_bytes, next_send_seq, last)
-        .unwrap_or_else(|e| fail(&e));
+    tpm_nv::checkpoint_recv(&state, &key_bytes, next_send_seq, last).unwrap_or_else(|e| fail(&e));
     key_bytes.zeroize();
 
     println!(
@@ -2937,10 +2952,13 @@ fn negotiate_ephemeral_kex_in_memory(args: &[String], role: &str) -> (LockedKey3
     let mut kex_args = Vec::new();
     if role == "responder" {
         kex_args.push("--bind".to_string());
-        kex_args.push(get_flag(args, "--bind").unwrap_or_else(|| fail("--bind required for responder")));
+        kex_args.push(
+            get_flag(args, "--bind").unwrap_or_else(|| fail("--bind required for responder")),
+        );
     } else {
         kex_args.push("--to".to_string());
-        kex_args.push(get_flag(args, "--to").unwrap_or_else(|| fail("--to required for initiator")));
+        kex_args
+            .push(get_flag(args, "--to").unwrap_or_else(|| fail("--to required for initiator")));
     }
     kex_args.push("--psk-file".to_string());
     kex_args.push(psk);
@@ -3066,8 +3084,10 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let mut prev_frame_key: Option<FrameKey> = None;
     let mut prev_key_remaining_ticks = 0u64;
     let mut pending_frame_key: Option<FrameKey> = None;
-    let mut outbound_rekeys: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
-    let mut inbound_rekey_buffers: std::collections::HashMap<[u8; 8], fragment::ReassemblyBuffer> = std::collections::HashMap::new();
+    let mut outbound_rekeys: std::collections::VecDeque<Vec<u8>> =
+        std::collections::VecDeque::new();
+    let mut inbound_rekey_buffers: std::collections::HashMap<[u8; 8], fragment::ReassemblyBuffer> =
+        std::collections::HashMap::new();
     let rekey_chunk_size = quantum.saturating_sub(64).min(512);
 
     if role == "responder" {
@@ -3083,8 +3103,14 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let state_fresh = tpm_nv::state_is_fresh(&state);
     let mut state_file = open_locked_state(&state);
     let initial_st = read_state_locked(&mut state_file, &key_bytes, &key_id);
-    tpm_nv::guard_recv(&state, &key_bytes, initial_st.send_seq, initial_st.recv_last, state_fresh)
-        .unwrap_or_else(|e| fail(&e));
+    tpm_nv::guard_recv(
+        &state,
+        &key_bytes,
+        initial_st.send_seq,
+        initial_st.recv_last,
+        state_fresh,
+    )
+    .unwrap_or_else(|e| fail(&e));
     let mut next_send_seq = initial_st.send_seq;
     let mut window = AntiReplayWindow::from_parts(initial_st.recv_last, initial_st.recv_bitmap);
 
@@ -3095,7 +3121,8 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     st.send_seq = reserved_limit;
     write_state_locked(&mut state_file, &st, &key_bytes);
     let mut term_state_file: Option<std::fs::File> = Some(state_file);
-    tpm_nv::checkpoint_recv(&state, &key_bytes, reserved_limit, initial_st.recv_last).unwrap_or_else(|e| fail(&e));
+    tpm_nv::checkpoint_recv(&state, &key_bytes, reserved_limit, initial_st.recv_last)
+        .unwrap_or_else(|e| fail(&e));
 
     let zt_peer_id = format!("{:?}", to);
     let zt_engine = ZeroTrustEngine::new(50);
@@ -3569,7 +3596,9 @@ fn cmd_node(args: &[String]) {
         println!("Usage: secure-transmit node --role <initiator|responder> [OPTIONS]");
         println!();
         println!("Options:");
-        println!("  --role <initiator|responder>   P2P role (initiator establishes, responder listens)");
+        println!(
+            "  --role <initiator|responder>   P2P role (initiator establishes, responder listens)"
+        );
         println!("  --transport <udp|tor|stream>   Transport plane (default: udp; auto-selects tor on --tor or *.onion)");
         println!("  --tor                          Enable privilege-separated embedded Arti v3 onion bridge");
         println!("  --zero-footprint               RAM-only session keys & anti-replay (refuses static keys & .state disk files)");
@@ -3579,13 +3608,17 @@ fn cmd_node(args: &[String]) {
         println!("  --auth-tpm-sealed PATH         TPM 2.0 PCR-sealed ML-DSA-87 signing key (production custody)");
         println!("  --auth-pkcs11-label LABEL      PKCS#11 HSM signing key label (production silicon custody)");
         println!("  --auth-sk-file PATH            Local ML-DSA-87 signing key seed file (non-production/lab only)");
-        println!("  --peer-auth-pk-file PATH       Pinned peer ML-DSA-87 public key file (2592B hex)");
+        println!(
+            "  --peer-auth-pk-file PATH       Pinned peer ML-DSA-87 public key file (2592B hex)"
+        );
         println!("  --onion-client-auth-pk KEY     Restricted Discovery ClientAuthV3 peer pubkey (string or file)");
         println!("  --onion-auth-sk-file PATH      Initiator ClientAuthV3 descriptor-auth secret key file (64-hex)");
         println!("  --onion-auth-sk-stdin          Read initiator ClientAuthV3 descriptor-auth secret key from stdin");
         println!("  --tamaraw-l CELLS              Tamaraw burst-tail alignment multiple L (default: 32)");
         println!("  --tor-port PORT                Virtual Tor onion service port (default: 443)");
-        println!("  --tor-bridge-bin PATH          Explicit path to secure-transmit-tor helper binary");
+        println!(
+            "  --tor-bridge-bin PATH          Explicit path to secure-transmit-tor helper binary"
+        );
         println!("  --tor-bridge-sha384 HEX        Expected 96-hex SHA-384 pin of secure-transmit-tor (or P2P_TOR_BRIDGE_SHA384)");
         println!("  --tor-circuits N               Split Tor cells across N isolated circuits (1..=4, default: 1)");
         println!("  --kex-timeout-ms MS            Handshake timeout in ms (default 120000 for Tor circuits; 0=infinite)");
@@ -3594,21 +3627,32 @@ fn cmd_node(args: &[String]) {
         println!("  --pt-type TYPE                 Pluggable transport type (webtunnel|obfs4)");
         println!("  --pt-bridge LINE               Bridge line for optional pluggable transport");
         println!("  --key-file PATH                Raw symmetric 32B key file (non-production --lab only; refused with --zero-footprint)");
-        println!("  --state PATH                   Path to sequence state file (default: session.state)");
-        println!("  --quantum BYTES                Wire quantization size (256, 496, 512, 994, or 1232)");
+        println!(
+            "  --state PATH                   Path to sequence state file (default: session.state)"
+        );
+        println!(
+            "  --quantum BYTES                Wire quantization size (256, 496, 512, 994, or 1232)"
+        );
         println!("  --interval-ms MS               Mean wire pacing interval in ms (default: 50 in stream/Tor mode)");
         println!("  --poisson                      Use memoryless exponential Poisson inter-cell scheduling");
         println!("  --burst-only                   Pad active bursts to --tamaraw-l multiples without idle chaff");
         println!("  --pre-cover-ticks N            Emit N cover ticks before dequeuing real stream/Tor payloads");
         println!("  --post-cover-ticks N           Emit N trailing cover ticks on graceful shutdown (/quit)");
         println!("  --min-session-cells N          Pad total stream/Tor cell count to at least N cells before clean exit");
-        println!("  --tactical-profile NAME        Tactical profile: high-throughput, satellite, covert");
-        println!("  --headless                     Run headless background operational daemon (no TTY)");
-        println!("  --callsign TEXT                Tactical station callsign (default: TACTICAL-NODE)");
+        println!(
+            "  --tactical-profile NAME        Tactical profile: high-throughput, satellite, covert"
+        );
+        println!(
+            "  --headless                     Run headless background operational daemon (no TTY)"
+        );
+        println!(
+            "  --callsign TEXT                Tactical station callsign (default: TACTICAL-NODE)"
+        );
         return;
     }
 
-    let role = get_flag(args, "--role").unwrap_or_else(|| fail("--role <initiator|responder> is required"));
+    let role = get_flag(args, "--role")
+        .unwrap_or_else(|| fail("--role <initiator|responder> is required"));
     if role != "initiator" && role != "responder" {
         fail("--role must be either 'initiator' or 'responder'");
     }
@@ -3644,7 +3688,8 @@ fn cmd_node(args: &[String]) {
         forwarded.push("--state".to_string());
         forwarded.push(format!("node_{role}.state"));
     }
-    let is_headless = get_flag(args, "--headless").is_some() || args.iter().any(|a| a == "--headless");
+    let is_headless =
+        get_flag(args, "--headless").is_some() || args.iter().any(|a| a == "--headless");
 
     if get_flag(&forwarded, "--key-file").is_some() || has_flag(&forwarded, "--key-stdin") {
         enforce_raw_symmetric_key_policy(&forwarded, "node");
@@ -3705,15 +3750,20 @@ fn find_tor_bridge_binary(args: &[String]) -> std::path::PathBuf {
 }
 
 fn verify_binary_sha384_pin(path: &std::path::Path, expected_hex: &str, label: &str) {
-    let expected = decode_hex(expected_hex)
-        .unwrap_or_else(|_| fail(&format!("bad {label} SHA-384 hex pin")));
+    let expected =
+        decode_hex(expected_hex).unwrap_or_else(|_| fail(&format!("bad {label} SHA-384 hex pin")));
     if expected.len() != 48 {
-        fail(&format!("{label} SHA-384 pin must be exactly 96 hex chars (48 bytes)"));
+        fail(&format!(
+            "{label} SHA-384 pin must be exactly 96 hex chars (48 bytes)"
+        ));
     }
     let meta = std::fs::symlink_metadata(path)
         .unwrap_or_else(|e| fail(&format!("cannot stat {label} {:?}: {e}", path)));
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        fail(&format!("{label} {:?} must be a regular non-symlink file", path));
+        fail(&format!(
+            "{label} {:?} must be a regular non-symlink file",
+            path
+        ));
     }
     let bin_bytes = std::fs::read(path)
         .unwrap_or_else(|e| fail(&format!("cannot read {label} {:?}: {e}", path)));
@@ -3739,7 +3789,9 @@ fn queue_stream_doc(
     let fs_meta = std::fs::symlink_metadata(p)
         .map_err(|e| format!("cannot stat document {path_str:?}: {e}"))?;
     if fs_meta.file_type().is_symlink() || !fs_meta.file_type().is_file() {
-        return Err(format!("refusing non-regular or symlink document {path_str:?}"));
+        return Err(format!(
+            "refusing non-regular or symlink document {path_str:?}"
+        ));
     }
     if fs_meta.len() > MAX_STREAM_DOC_BYTES as u64 {
         return Err(format!(
@@ -3763,7 +3815,9 @@ fn queue_stream_doc(
     }
     let bytes = std::fs::read(p).map_err(|e| format!("cannot read document {path_str:?}: {e}"))?;
     if bytes.len() > MAX_STREAM_DOC_BYTES {
-        return Err(format!("document exceeds stream cap ({MAX_STREAM_DOC_BYTES} bytes)"));
+        return Err(format!(
+            "document exceeds stream cap ({MAX_STREAM_DOC_BYTES} bytes)"
+        ));
     }
     let (meta, wire) = destroyer_core::doc_transfer::package_document(filename, &bytes);
     let frags = fragment::fragment(&wire, chunk_size)
@@ -3816,7 +3870,10 @@ fn persist_verified_doc(
     let dir_meta = std::fs::symlink_metadata(recv_dir)
         .map_err(|e| format!("cannot stat recv-dir {:?}: {e}", recv_dir))?;
     if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
-        return Err(format!("refusing symlink or non-directory recv-dir {:?}", recv_dir));
+        return Err(format!(
+            "refusing symlink or non-directory recv-dir {:?}",
+            recv_dir
+        ));
     }
     let target = recv_dir.join(filename);
     use std::io::Write;
@@ -3894,7 +3951,10 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         .unwrap_or(0)
         .min(512);
     let min_session_cells: u64 = get_flag(args, "--min-session-cells")
-        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --min-session-cells")))
+        .map(|s| {
+            s.parse()
+                .unwrap_or_else(|_| fail("bad --min-session-cells"))
+        })
         .unwrap_or(0);
     let tor_circuits: usize = get_flag(args, "--tor-circuits")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --tor-circuits")))
@@ -3908,7 +3968,10 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         .max(1);
     let kex_timeout_ms: u64 = get_flag(args, "--kex-timeout-ms")
         .or_else(|| get_flag(args, "--timeout-ms"))
-        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --kex-timeout-ms/--timeout-ms")))
+        .map(|s| {
+            s.parse()
+                .unwrap_or_else(|_| fail("bad --kex-timeout-ms/--timeout-ms"))
+        })
         .unwrap_or(120_000);
     let session_timeout_ms: u64 = get_flag(args, "--timeout-ms")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --timeout-ms")))
@@ -3926,7 +3989,8 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         .and_then(|s| s.parse().ok())
         .unwrap_or(128);
 
-    let recv_dir: Option<std::path::PathBuf> = get_flag(args, "--recv-dir").map(std::path::PathBuf::from);
+    let recv_dir: Option<std::path::PathBuf> =
+        get_flag(args, "--recv-dir").map(std::path::PathBuf::from);
     if let Some(ref rd) = recv_dir {
         if let Ok(m) = std::fs::symlink_metadata(rd) {
             if m.file_type().is_symlink() || !m.file_type().is_dir() {
@@ -3939,7 +4003,9 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
     let mut outbound_docs: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
     let max_chunk = shaper::max_payload_for_quantum(quantum)
         .unwrap_or_else(|| fail("invalid quantum overhead"));
-    let frag_chunk_size = max_chunk.saturating_sub(fragment::FRAGMENT_HEADER_LEN).min(600);
+    let frag_chunk_size = max_chunk
+        .saturating_sub(fragment::FRAGMENT_HEADER_LEN)
+        .min(600);
     let mut idx = 0;
     while idx < args.len() {
         if args[idx] == "--msg" && idx + 1 < args.len() {
@@ -4971,7 +5037,9 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
         let mut key_id = [0u8; 16];
         key_id.copy_from_slice(&digest[..16]);
         raw_key.zeroize();
-        println!("[KEX] SecP384r1MLKEM1024 RAM session key established [SAS: {sas}] (zero disk key)");
+        println!(
+            "[KEX] SecP384r1MLKEM1024 RAM session key established [SAS: {sas}] (zero disk key)"
+        );
         Some((locked, key_id))
     }
 }
@@ -5267,7 +5335,9 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
         let mut key_id = [0u8; 16];
         key_id.copy_from_slice(&digest[..16]);
         raw_key.zeroize();
-        println!("[KEX] SecP384r1MLKEM1024 RAM session key established [SAS: {sas}] (zero disk key)");
+        println!(
+            "[KEX] SecP384r1MLKEM1024 RAM session key established [SAS: {sas}] (zero disk key)"
+        );
         Some((locked, key_id))
     }
 }
@@ -5739,7 +5809,9 @@ fn ensure_non_symlink_regular_input(path: &str, label: &str) {
     let meta = std::fs::symlink_metadata(path)
         .unwrap_or_else(|e| fail(&format!("{label} '{path}' inaccessible: {e}")));
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        fail(&format!("{label} '{path}' must be a regular non-symlink file"));
+        fail(&format!(
+            "{label} '{path}' must be a regular non-symlink file"
+        ));
     }
 }
 
@@ -5772,9 +5844,7 @@ fn cmd_dtn_keygen(args: &[String]) {
         .unwrap_or_else(|e| fail(&format!("failed writing hardened DTN DK '{out_dk}': {e:?}")));
     let ek_line = format!("{}\n", hex_of(&kp.ek_bytes));
     write_exclusive_regular_file(&out_ek, ek_line.as_bytes(), "--out-ek");
-    println!(
-        "dtn-keygen: SUCCESS dk={out_dk} ek={out_ek} (ML-KEM-1024 64B seed / 1568B EK)"
-    );
+    println!("dtn-keygen: SUCCESS dk={out_dk} ek={out_ek} (ML-KEM-1024 64B seed / 1568B EK)");
 }
 
 fn cmd_dtn_seal(args: &[String]) {
@@ -5794,8 +5864,8 @@ fn cmd_dtn_seal(args: &[String]) {
     ensure_non_symlink_regular_input(&ek_path, "--recipient-ek-file");
     let ek_str = std::fs::read_to_string(&ek_path)
         .unwrap_or_else(|e| fail(&format!("unreadable --recipient-ek-file: {e}")));
-    let recipient_ek = decode_hex(&ek_str)
-        .unwrap_or_else(|_| fail("invalid hex in --recipient-ek-file"));
+    let recipient_ek =
+        decode_hex(&ek_str).unwrap_or_else(|_| fail("invalid hex in --recipient-ek-file"));
 
     let signer = load_auth_signing_key_from_args(args);
     let payload: Zeroizing<Vec<u8>> = if let Some(in_path) = get_flag(args, "--in") {
@@ -5951,10 +6021,7 @@ fn cmd_dtn_decoy(args: &[String]) {
     let wire = destroyer_core::dtn_bundle::generate_anonymous_decoy(bucket_bytes)
         .unwrap_or_else(|e| fail(&format!("dtn-decoy failed: {e:?}")));
     write_exclusive_regular_file(&out_path, &wire, "--out");
-    println!(
-        "dtn-decoy: SUCCESS bytes={} out={out_path}",
-        wire.len()
-    );
+    println!("dtn-decoy: SUCCESS bytes={} out={out_path}", wire.len());
 }
 
 fn sample_exp_delay_ms(mean_ms: u64) -> u32 {
@@ -6077,8 +6144,7 @@ fn append_mix_replay_digest(replay_db_opt: Option<&str>, wire: &[u8]) {
             fail("--replay-db must be a regular non-symlink file");
         }
     }
-    let kem_digest: [u8; 32] =
-        Sha3_256::digest(&wire[6..6 + destroyer_core::kem::MLKEM_CT]).into();
+    let kem_digest: [u8; 32] = Sha3_256::digest(&wire[6..6 + destroyer_core::kem::MLKEM_CT]).into();
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -6358,7 +6424,8 @@ fn cmd_pir_serve(args: &[String]) {
 
     ensure_non_symlink_regular_input(&store_path, "--store");
     ensure_non_symlink_regular_input(&query_path, "--query");
-    let meta = std::fs::metadata(&store_path).unwrap_or_else(|e| fail(&format!("stat --store: {e}")));
+    let meta =
+        std::fs::metadata(&store_path).unwrap_or_else(|e| fail(&format!("stat --store: {e}")));
     if meta.len() > 64 * 1024 * 1024 {
         fail("--store exceeds 64 MiB PIR cap");
     }
@@ -6444,7 +6511,8 @@ fn cmd_pir_server(args: &[String]) {
         .unwrap_or(0);
 
     ensure_non_symlink_regular_input(&store_path, "--store");
-    let meta = std::fs::metadata(&store_path).unwrap_or_else(|e| fail(&format!("stat --store: {e}")));
+    let meta =
+        std::fs::metadata(&store_path).unwrap_or_else(|e| fail(&format!("stat --store: {e}")));
     if meta.len() > 64 * 1024 * 1024 {
         fail("--store exceeds 64 MiB PIR cap");
     }
@@ -6572,7 +6640,7 @@ fn cmd_pir_fetch(args: &[String]) {
 
     let replies: Vec<Vec<u8>> = rt.block_on(async move {
         let mut handles = Vec::with_capacity(mirrors.len());
-        for (addr, q) in mirrors.into_iter().zip(queries.into_iter()) {
+        for (addr, q) in mirrors.into_iter().zip(queries) {
             handles.push(tokio::spawn(async move {
                 let mut sock = tokio::time::timeout(
                     Duration::from_secs(10),
@@ -6820,7 +6888,12 @@ fn cmd_eam_auth_hw(args: &[String]) {
     let slot1: usize = get_flag(args, "--token1-slot")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let load_cli_pin = |args: &[String], flag1: &str, flag2: &str, file_flag: &str, stdin_flag: &str| -> Option<Zeroizing<String>> {
+    let load_cli_pin = |args: &[String],
+                        flag1: &str,
+                        flag2: &str,
+                        file_flag: &str,
+                        stdin_flag: &str|
+     -> Option<Zeroizing<String>> {
         if let Some(p) = get_flag(args, file_flag) {
             let raw = std::fs::read_to_string(&p)
                 .unwrap_or_else(|_| fail(&format!("failed to read PIN file for {file_flag}")));
@@ -6828,40 +6901,55 @@ fn cmd_eam_auth_hw(args: &[String]) {
         }
         if has_flag(args, stdin_flag) {
             let mut s = String::new();
-            std::io::stdin()
-                .read_to_string(&mut s)
-                .unwrap_or_else(|_| fail(&format!("failed to read PIN from stdin for {stdin_flag}")));
+            std::io::stdin().read_to_string(&mut s).unwrap_or_else(|_| {
+                fail(&format!("failed to read PIN from stdin for {stdin_flag}"))
+            });
             return Some(Zeroizing::new(s.trim().to_string()));
         }
         get_flag(args, flag1)
             .or_else(|| get_flag(args, flag2))
             .map(Zeroizing::new)
     };
-    let pin1 = load_cli_pin(args, "--pin1", "--token1-pin", "--pin1-file", "--pin1-stdin");
+    let pin1 = load_cli_pin(
+        args,
+        "--pin1",
+        "--token1-pin",
+        "--pin1-file",
+        "--pin1-stdin",
+    );
     let label1 = get_flag(args, "--token1-key-label");
 
     let mod2 = get_flag(args, "--token2-module");
     let slot2: usize = get_flag(args, "--token2-slot")
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
-    let pin2 = load_cli_pin(args, "--pin2", "--token2-pin", "--pin2-file", "--pin2-stdin");
+    let pin2 = load_cli_pin(
+        args,
+        "--pin2",
+        "--token2-pin",
+        "--pin2-file",
+        "--pin2-stdin",
+    );
     let label2 = get_flag(args, "--token2-key-label");
 
-    let mock_skew_ms: Option<u64> = get_flag(args, "--mock-skew-ms")
-        .and_then(|s| s.parse().ok());
+    let mock_skew_ms: Option<u64> = get_flag(args, "--mock-skew-ms").and_then(|s| s.parse().ok());
     let mock_same_slot = has_flag(args, "--mock-same-slot");
     let mock_same_serial = has_flag(args, "--mock-same-serial");
 
-    let is_production = destroyer_core::policy::is_production_env()
-        || has_flag(args, "--production");
+    let is_production =
+        destroyer_core::policy::is_production_env() || has_flag(args, "--production");
 
     if is_mock && is_production {
         fail("SECURITY VIOLATION: Mock dual smartcards prohibited in production. Physical split-knowledge hardware smartcards required under DoD 5210.41M.");
     }
 
     let (wire_hex, hash_hex, skew_ms) = if is_mock {
-        let p1 = pin1.as_deref().unwrap_or_else(|| fail("missing officer 1 PIN (--pin1)"));
-        let p2 = pin2.as_deref().unwrap_or_else(|| fail("missing officer 2 PIN (--pin2)"));
+        let p1 = pin1
+            .as_deref()
+            .unwrap_or_else(|| fail("missing officer 1 PIN (--pin1)"));
+        let p2 = pin2
+            .as_deref()
+            .unwrap_or_else(|| fail("missing officer 2 PIN (--pin2)"));
         let mut sim = destroyer_core::nc3::MockDualSmartcardSimulator::new("123456", "654321")
             .unwrap_or_else(|e| fail(&format!("Mock dual smartcard simulator init failed: {e:?}")));
         if let Some(skew) = mock_skew_ms {
@@ -6881,8 +6969,12 @@ fn cmd_eam_auth_hw(args: &[String]) {
         let skew = pkg.t1_millis.abs_diff(pkg.t2_millis);
         (hex_of(&wire), hash, skew)
     } else {
-        let p1 = pin1.as_deref().unwrap_or_else(|| fail("missing officer 1 PIN (--pin1 or --token1-pin)"));
-        let p2 = pin2.as_deref().unwrap_or_else(|| fail("missing officer 2 PIN (--pin2 or --token2-pin)"));
+        let p1 = pin1
+            .as_deref()
+            .unwrap_or_else(|| fail("missing officer 1 PIN (--pin1 or --token1-pin)"));
+        let p2 = pin2
+            .as_deref()
+            .unwrap_or_else(|| fail("missing officer 2 PIN (--pin2 or --token2-pin)"));
         let mut cfg1 = destroyer_core::auth::HsmConfig::default();
         if let Some(m) = mod1 {
             cfg1.module_path = Some(std::path::PathBuf::from(m));
@@ -6929,24 +7021,21 @@ fn cmd_eam_auth_hw(args: &[String]) {
         let serial2 = hsm2.token_serial();
 
         destroyer_core::nc3::validate_smartcard_separation(
-            slot1,
-            slot2,
-            serial1,
-            serial2,
-            &vk1,
-            &vk2,
-        ).unwrap_or_else(|e| fail(&format!("Physical smartcard separation validation failed: {e:?}")));
+            slot1, slot2, serial1, serial2, &vk1, &vk2,
+        )
+        .unwrap_or_else(|e| {
+            fail(&format!(
+                "Physical smartcard separation validation failed: {e:?}"
+            ))
+        });
 
         let now_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
 
-        let directive_hash = destroyer_core::nc3::compute_directive_hash(
-            now_secs,
-            &target,
-            directive.as_bytes(),
-        );
+        let directive_hash =
+            destroyer_core::nc3::compute_directive_hash(now_secs, &target, directive.as_bytes());
 
         let t1_millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -6969,7 +7058,9 @@ fn cmd_eam_auth_hw(args: &[String]) {
         let skew_ms = t1_millis.abs_diff(t2_millis);
 
         if skew_ms > max_skew_ms {
-            fail(&format!("Hardware temporal skew {skew_ms}ms exceeds maximum allowed {max_skew_ms}ms"));
+            fail(&format!(
+                "Hardware temporal skew {skew_ms}ms exceeds maximum allowed {max_skew_ms}ms"
+            ));
         }
 
         let pkg = destroyer_core::nc3::HardwareEamPackage {
@@ -7028,10 +7119,17 @@ fn cmd_eam_verify_hw(args: &[String]) {
     if let Some(r_path) = roster_path {
         let content = std::fs::read_to_string(&r_path)
             .unwrap_or_else(|e| fail(&format!("failed to read officer roster from {r_path}: {e}")));
-        let roster = destroyer_core::nc3::OfficerRoster::from_json(&content)
-            .unwrap_or_else(|e| fail(&format!("failed to parse officer roster JSON in {r_path}: {e:?}")));
+        let roster = destroyer_core::nc3::OfficerRoster::from_json(&content).unwrap_or_else(|e| {
+            fail(&format!(
+                "failed to parse officer roster JSON in {r_path}: {e:?}"
+            ))
+        });
         pkg.verify_with_roster(&roster, now_millis, max_skew_ms, max_age_secs)
-            .unwrap_or_else(|e| fail(&format!("hardware EAM verification failed against officer roster: {e:?}")));
+            .unwrap_or_else(|e| {
+                fail(&format!(
+                    "hardware EAM verification failed against officer roster: {e:?}"
+                ))
+            });
     } else {
         pkg.verify(now_millis, max_skew_ms, max_age_secs)
             .unwrap_or_else(|e| fail(&format!("hardware EAM verification failed: {e:?}")));
