@@ -125,8 +125,10 @@ jobs:
       - name: Execute Rust Test Suites (data plane, tor_transport, ts_rt, seL4 MILS) + Clippy
         run: |
           cargo clippy --manifest-path rust_data_plane/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path rust_data_plane/Cargo.toml --all-targets --features python-ffi -- -D warnings
           cargo clippy --manifest-path tor_transport/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path rust_data_plane/Cargo.toml --no-default-features
+          cargo test --manifest-path rust_data_plane/Cargo.toml --features python-ffi
           cargo test --manifest-path tor_transport/Cargo.toml
           cargo test --manifest-path ts_rt/Cargo.toml
           cargo test --manifest-path sel4_mils_appliance/Cargo.toml

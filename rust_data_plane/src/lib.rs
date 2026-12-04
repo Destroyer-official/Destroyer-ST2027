@@ -52,6 +52,7 @@ pub mod diode;
 pub mod doc_transfer;
 pub mod dtn_bundle;
 pub mod fec;
+#[cfg(feature = "python-ffi")]
 pub mod ffi;
 pub mod formal_proofs;
 pub mod fragment;
@@ -98,10 +99,13 @@ pub use hardware_enclave::{
     TpmPcrSealAnchor, DEFAULT_MEASURED_BOOT_PCRS, TPM_RC_POLICY_FAIL,
 };
 
-use crate::aead::{FrameKey, DIR_RECV, DIR_SEND};
-use crate::frame::{pad_to_quantum, FTYPE_CHAFF, FTYPE_MSG};
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
+#[cfg(feature = "python-ffi")]
+mod py_bindings {
+    use super::*;
+    use crate::aead::{FrameKey, DIR_RECV, DIR_SEND};
+    use crate::frame::{pad_to_quantum, FTYPE_CHAFF, FTYPE_MSG};
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::*;
 
 #[pyclass]
 pub struct SecureEngine {
@@ -528,3 +532,7 @@ mod secure_engine_tests {
         assert_eq!(engine.send_seq, u64::MAX);
     }
 }
+}
+
+#[cfg(feature = "python-ffi")]
+pub use py_bindings::*;

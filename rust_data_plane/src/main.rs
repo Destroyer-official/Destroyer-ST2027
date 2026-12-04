@@ -95,7 +95,27 @@ const STATE_RAW_LEN: usize = 296;
 const STATE_HMAC_LEN: usize = 32;
 const STATE_LEN: usize = 328;
 
-fn usage() -> ! {
+#[cfg(windows)]
+fn launched_from_standalone_explorer() -> bool {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    extern "system" {
+        fn GetConsoleProcessList(lpdw_process_list: *mut u32, dw_process_count: u32) -> u32;
+    }
+    let mut pids = [0u32; 4];
+    // SAFETY: Passes a valid 4-element u32 buffer and matching length to kernel32!GetConsoleProcessList.
+    let count = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) };
+    count == 1
+}
+
+#[cfg(not(windows))]
+fn launched_from_standalone_explorer() -> bool {
+    false
+}
+
+fn usage_with_pause(pause_if_explorer: bool) -> ! {
     eprintln!(
         "secure-transmit {VERSION} — standalone post-quantum secure core & data plane\n\
          \n\
@@ -171,7 +191,16 @@ fn usage() -> ! {
          counter (fail-closed hardware rollback guard; P2P_TPM_NV_REPROVISION=1 is the\n\
          explicit operator re-anchor recovery)."
     );
+    if pause_if_explorer && launched_from_standalone_explorer() {
+        eprintln!("\n(CLI tool: run from PowerShell/CMD with a subcommand such as `secure-transmit.exe selftest` or `production-check`.)\nPress Enter to close...");
+        let mut buf = String::new();
+        let _ = std::io::stdin().read_line(&mut buf);
+    }
     std::process::exit(2);
+}
+
+fn usage() -> ! {
+    usage_with_pause(false)
 }
 
 fn fail(msg: &str) -> ! {
@@ -7168,7 +7197,7 @@ fn cmd_eam_verify_hw(args: &[String]) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        usage();
+        usage_with_pause(true);
     }
     match args[1].as_str() {
         "keygen" => cmd_keygen(&args[2..]),

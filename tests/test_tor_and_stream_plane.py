@@ -2021,6 +2021,15 @@ def test_production_check_cli_enforces_no_lab_and_strict_hardware_fail_closed(tm
     import json
 
     env = _clean_lab_env()
+    # Standalone CLI executable must not depend on python3xx.dll / libpython in PATH.
+    isolated_env = {"SystemRoot": env.get("SystemRoot", r"C:\Windows"), "PATH": r"C:\Windows\System32;C:\Windows"} if sys.platform == "win32" else {"PATH": "/usr/bin:/bin"}
+    help_res = subprocess.run(
+        [str(RUST_BIN), "--help"],
+        env=isolated_env, capture_output=True, text=True, timeout=15,
+    )
+    assert help_res.returncode == 2, f"standalone --help failed (rc={help_res.returncode:#x}): {help_res.stderr}"
+    assert "secure-transmit" in help_res.stderr
+
     res = subprocess.run(
         [str(RUST_BIN), "production-check"],
         env=env, capture_output=True, text=True, timeout=20,
