@@ -71,7 +71,10 @@ def test_session_manager_host_posture_gate_fails_closed(monkeypatch):
         sm = SessionManager()
 
         reader = AsyncMock()
-        writer = AsyncMock()
+        writer = MagicMock()
+        writer.drain = AsyncMock()
+        writer.wait_closed = AsyncMock()
+        writer.get_extra_info.return_value = ("127.0.0.1", 5000)
         hybrid_kex = MagicMock()
         hybrid_kex.get_public_bundle.return_value = {"bundle": "test"}
 
@@ -99,7 +102,10 @@ def test_session_manager_host_posture_gate_passes_when_compliant(monkeypatch):
         sm = SessionManager()
 
         reader = AsyncMock()
-        writer = AsyncMock()
+        writer = MagicMock()
+        writer.drain = AsyncMock()
+        writer.wait_closed = AsyncMock()
+        writer.get_extra_info.return_value = ("127.0.0.1", 5000)
         hybrid_kex = MagicMock()
         hybrid_kex.get_public_bundle.return_value = {"bundle": "test"}
         hybrid_kex.verify_public_bundle.return_value = True

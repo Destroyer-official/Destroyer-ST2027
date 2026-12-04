@@ -2031,6 +2031,8 @@ def test_production_check_cli_enforces_no_lab_and_strict_hardware_fail_closed(tm
     assert payload["no_lab_surfaces"] is True
     assert payload["crypto_selftest"] is True
     assert payload["accredited_government_ato"] is False
+    if TOR_BIN.exists():
+        assert payload["tor_bridge_present"] is True, payload
 
     strict_env = env.copy()
     strict_env["P2P_PRODUCTION"] = "1"
@@ -2051,3 +2053,34 @@ def test_production_check_cli_enforces_no_lab_and_strict_hardware_fail_closed(tm
             env=env, capture_output=True, text=True, timeout=20,
         )
         assert lab_res.returncode != 0
+
+
+def test_deploy_production_check_only_succeeds(tmp_path: Path):
+    """Verify scripts/deploy_production.py --check-only passes with P2P_PRODUCTION=1,
+    verifies all critical_modules.hashes entries, and never claims accredited ATO.
+    """
+    import json
+
+    env = _clean_lab_env()
+    env["P2P_PRODUCTION"] = "1"
+    report_path = tmp_path / "deploy_report.json"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "deploy_production.py"),
+            "--check-only",
+            "--report-out",
+            str(report_path),
+        ],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert report_path.is_file()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["ready_for_production"] is True
+    assert report["accredited_government_ato"] is False
+    assert report["checks"]["errors"] == 0

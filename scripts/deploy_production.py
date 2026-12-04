@@ -77,8 +77,9 @@ class ProductionDeployer:
         'deployment_report_*.json',
     ]
     
-    def __init__(self, check_only: bool = False):
+    def __init__(self, check_only: bool = False, report_out: str | None = None):
         self.check_only = check_only
+        self.report_out = report_out
         self.errors = []
         self.warnings = []
         self.passed = []
@@ -443,12 +444,20 @@ class ProductionDeployer:
         
         # Generate report
         report = self.generate_deployment_report()
-        
-        report_file = f"deployment_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-        with open(report_file, 'w') as f:
-            json.dump(report, f, indent=2)
-        print(f"Report saved to: {report_file}")
-        print()
+
+        if self.report_out:
+            report_file = self.report_out
+            Path(report_file).parent.mkdir(parents=True, exist_ok=True)
+            with open(report_file, 'w', encoding='utf-8') as f:
+                json.dump(report, f, indent=2)
+            print(f"Report saved to: {report_file}")
+            print()
+        elif not self.check_only:
+            report_file = f"deployment_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+            with open(report_file, 'w', encoding='utf-8') as f:
+                json.dump(report, f, indent=2)
+            print(f"Report saved to: {report_file}")
+            print()
         
         # Summary
         print("=" * 60)
@@ -473,9 +482,11 @@ def main():
                         help='Only check readiness, do not modify files')
     parser.add_argument('--generate-keys', action='store_true',
                         help='Generate new signing keys')
+    parser.add_argument('--report-out', default=None,
+                        help='Optional JSON path for saving the deployment readiness report')
     args = parser.parse_args()
     
-    deployer = ProductionDeployer(check_only=args.check_only)
+    deployer = ProductionDeployer(check_only=args.check_only, report_out=args.report_out)
     success = deployer.deploy()
     
     sys.exit(0 if success else 1)

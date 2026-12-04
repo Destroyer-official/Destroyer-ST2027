@@ -3733,16 +3733,35 @@ fn find_tor_bridge_binary(args: &[String]) -> std::path::PathBuf {
             if sibling.is_file() {
                 return sibling;
             }
-            if let Some(grand) = parent.parent().and_then(|p| p.parent()) {
-                for rel in [
-                    format!("tor_transport/target/release/{exe_name}"),
-                    format!("tor_transport/target/debug/{exe_name}"),
-                ] {
-                    let cand = grand.join(rel);
-                    if cand.is_file() {
-                        return cand;
-                    }
+        }
+        for anc in cur.ancestors().take(5) {
+            for rel in [
+                format!("tor_transport/target/release/{exe_name}"),
+                format!("tor_transport/target/debug/{exe_name}"),
+            ] {
+                let cand = anc.join(&rel);
+                if cand.is_file() {
+                    return cand;
                 }
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for rel in [
+            format!("tor_transport/target/release/{exe_name}"),
+            format!("tor_transport/target/debug/{exe_name}"),
+        ] {
+            let cand = cwd.join(&rel);
+            if cand.is_file() {
+                return cand;
+            }
+        }
+    }
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            let cand = dir.join(exe_name);
+            if cand.is_file() {
+                return cand;
             }
         }
     }

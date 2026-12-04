@@ -39,7 +39,6 @@ sha2 = "0.11.0"
 sha3 = "0.12.0"
 subtle = "2.6"
 tokio = { version = "1.53.1", features = ["full"] }
-x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 zeroize = { version = "1.9.0", features = ["derive"] }
 # Further deps (tokio, aes-gcm, x25519-dalek, hkdf, sha2, zeroize,
 # ml-kem) are added via `cargo add` at module-implementation time, then frozen

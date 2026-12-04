@@ -88,7 +88,6 @@ def test_zero_trust_whitelist():
     server_ctx = bravo_ca.create_server_ctx()
     assert server_ctx is not None, "Failed to create context for authorized peer!"  # nosec: B101
     print(f"  {GREEN}[PASS] Pre-authorized Base Alpha certificate accepted by zero-trust whitelist.{RESET}")
-    return True
 
 
 # ==============================================================================
@@ -125,7 +124,6 @@ def test_uniform_block_padding():
 
     print(f"  {GREEN}[PASS] All payloads framed to uniform 1024-byte block boundaries.{RESET}")
     print(f"  {GREEN}[PASS] Traffic analysis resistance: Packet size leakage completely eliminated.{RESET}")
-    return True
 
 
 # ==============================================================================
@@ -176,7 +174,6 @@ def test_chaff_cover_traffic():
     print(f"  [OK] Processed stream of 6 frames ({len(stream) - len(received_real_messages)} chaff cover frames, {len(received_real_messages)} real messages)")
     print(f"  [OK] Double Ratchet maintained perfect synchronization across cover and real frames.")
     print(f"  {GREEN}[PASS] Cover chaff transparently absorbed without leaking or corrupting message state.{RESET}")
-    return True
 
 
 # ==============================================================================
@@ -244,7 +241,6 @@ def test_stealth_knock_defense():
 
     print(f"  {GREEN}[PASS] Unauthorized scanner received 0 bytes (instant connection drop).{RESET}")
     print(f"  {GREEN}[PASS] Military port completely dark and undetectable to external port scanners.{RESET}")
-    return True
 
 
 # ==============================================================================
@@ -287,7 +283,6 @@ def test_tactical_pre_shared_manifest():
     print(f"  [OK] Base Alpha successfully pre-loaded Base Bravo: {bravo_fp[:24]}...")
     print(f"  [OK] Base Bravo successfully pre-loaded Base Alpha: {alpha_fp[:24]}...")
     print(f"  {GREEN}[PASS] Mutual out-of-band trust established with zero in-band exchange vulnerability.{RESET}")
-    return True
 
 
 # ==============================================================================
@@ -313,10 +308,8 @@ def run_all_no_gap_tests():
     start = time.time()
     for name, fn in trials:
         try:
-            if fn():
-                passed += 1
-            else:
-                print(f"{RED}[FAILED]: {name}{RESET}")
+            fn()
+            passed += 1
         except Exception as e:
             print(f"{RED}[EXCEPTION IN {name}]: {e}{RESET}")
             import traceback
