@@ -162,8 +162,8 @@ To enforce comprehensive security controls across electronic warfare (EW), signa
 
 ```bash
 # Unified Rust Data Plane & Tor Transport Bridge Verification:
-cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 344 passed, 0 failed
-cargo test --manifest-path tor_transport/Cargo.toml --locked                         # 5 passed, 0 failed
+cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 347 passed, 0 failed
+cargo test --manifest-path tor_transport/Cargo.toml --locked                         # 7 passed, 0 failed
 
 # Unified Python Tactical Battery (53 Tests Passed in 1.96s):
 pytest tests/test_dtn_zero_rtt_mesh.py \
