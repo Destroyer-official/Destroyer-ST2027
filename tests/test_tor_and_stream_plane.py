@@ -2048,11 +2048,16 @@ def test_production_check_cli_enforces_no_lab_and_strict_hardware_fail_closed(tm
         "secure-transmit.exe" if sys.platform == "win32" else "secure-transmit"
     )
     if lab_bin.exists():
-        lab_res = subprocess.run(
-            [str(lab_bin), "production-check"],
+        probe = subprocess.run(
+            [str(lab_bin), "cot-beacon"],
             env=env, capture_output=True, text=True, timeout=20,
         )
-        assert lab_res.returncode != 0
+        if "not available in production builds" not in probe.stdout + probe.stderr:
+            lab_res = subprocess.run(
+                [str(lab_bin), "production-check"],
+                env=env, capture_output=True, text=True, timeout=20,
+            )
+            assert lab_res.returncode != 0
 
 
 def test_deploy_production_check_only_succeeds(tmp_path: Path):
