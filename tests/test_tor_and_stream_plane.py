@@ -2098,3 +2098,134 @@ def test_deploy_production_check_only_succeeds(tmp_path: Path):
     assert report["ready_for_production"] is True
     assert report["accredited_government_ato"] is False
     assert report["checks"]["errors"] == 0
+
+
+@pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
+def test_phase1_udp_channel_terminal_interop_and_channel_psk_kex(tmp_path: Path):
+    """Phase 1 regression:
+    1) `channel` supports `--psk-file` KEX directly without raw `--key-file`.
+    2) Headless `channel` (`cmd_channel_core`) and interactive `terminal`
+       (`cmd_terminal_core`) share Epoch-0 `pcs_ratchet.current_frame_key()`
+       and interoperate over UDP loopback.
+    """
+    import socket
+
+    def _free_dual_port() -> int:
+        for _ in range(32):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as st:
+                st.bind(("127.0.0.1", 0))
+                port = st.getsockname()[1]
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as su:
+                try:
+                    su.bind(("127.0.0.1", port))
+                    return port
+                except OSError:
+                    continue
+        raise RuntimeError("failed to find free dual TCP/UDP port")
+
+    env = _clean_lab_env()
+    psk_path, i_sk, i_pk, r_sk, r_pk = _provision_identity_and_psk(tmp_path, env)
+
+    p_resp = _free_dual_port()
+    p_init = _free_dual_port()
+    state_r = tmp_path / "chan_resp.state"
+    state_i = tmp_path / "term_init.state"
+
+    resp_cmd = [
+        str(RUST_BIN),
+        "channel",
+        "--role", "responder",
+        "--bind", f"127.0.0.1:{p_resp}",
+        "--to", f"127.0.0.1:{p_init}",
+        "--state", str(state_r),
+        "--psk-file", str(psk_path),
+        "--auth-sk-file", str(r_sk),
+        "--peer-auth-pk-file", str(i_pk),
+        "--interval-ms", "25",
+        "--recv-count", "1",
+        "--drain-ticks", "4",
+        "--timeout-ms", "15000",
+    ]
+    init_cmd = [
+        str(RUST_BIN),
+        "terminal",
+        "--role", "initiator",
+        "--bind", f"127.0.0.1:{p_init}",
+        "--to", f"127.0.0.1:{p_resp}",
+        "--state", str(state_i),
+        "--psk-file", str(psk_path),
+        "--auth-sk-file", str(i_sk),
+        "--peer-auth-pk-file", str(r_pk),
+        "--interval-ms", "25",
+        "--msg", "PHASE1-EPOCH0-INTEROP-OK",
+        "--count", "12",
+        "--timeout-ms", "15000",
+    ]
+
+    resp = subprocess.Popen(
+        resp_cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        # Wait until KEX listener owns p_resp without consuming single-shot accept().
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and resp.poll() is None:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                try:
+                    probe.bind(("127.0.0.1", p_resp))
+                except OSError:
+                    break
+            time.sleep(0.05)
+
+        init_res = subprocess.run(
+            init_cmd, env=env, input="/quit\n", capture_output=True, text=True, timeout=20,
+        )
+        assert init_res.returncode == 0, init_res.stdout + init_res.stderr
+        resp_out, _ = resp.communicate(timeout=20)
+        assert resp.returncode == 0, resp_out
+        assert "RECV_MSG" in resp_out, resp_out
+        assert "PHASE1-EPOCH0-INTEROP-OK" in resp_out, resp_out
+    finally:
+        if resp.poll() is None:
+            resp.kill()
+            resp.wait(timeout=5)
+
+
+@pytest.mark.skipif(
+    not (RUST_BIN.exists() and TOR_BIN.exists()),
+    reason="release secure-transmit and secure-transmit-tor binaries required",
+)
+def test_phase1_tor_stdin_without_trailing_newline_does_not_deadlock(tmp_path: Path):
+    """Phase 1 regression: `node --tor --onion-auth-sk-stdin` appends trailing `\\n`
+    if stdin closed at EOF without newline so `secure-transmit-tor` does not hang
+    forever on `read_line()`.
+    """
+    env = _clean_lab_env()
+    psk_path, i_sk, _i_pk, _r_sk, r_pk = _provision_identity_and_psk(tmp_path, env)
+    onion_target = "2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion:443"
+    # Send valid 64-hex ClientAuthV3 sk WITHOUT trailing '\n'.
+    auth_sk_no_nl = "11" * 32
+
+    res = subprocess.run(
+        [
+            str(RUST_BIN),
+            "node",
+            "--tor",
+            "--role", "initiator",
+            "--to", onion_target,
+            "--psk-file", str(psk_path),
+            "--auth-sk-file", str(i_sk),
+            "--peer-auth-pk-file", str(r_pk),
+            "--onion-auth-sk-stdin",
+            "--tor-bridge-bin", str(TOR_BIN),
+            "--kex-timeout-ms", "1500",
+            "--headless",
+        ],
+        env=env,
+        input=auth_sk_no_nl,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    combined = res.stdout + res.stderr
+    assert res.returncode != 0
+    assert "[TOR-BRIDGE] Bootstrapping" in combined, combined

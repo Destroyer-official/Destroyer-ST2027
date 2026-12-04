@@ -100,7 +100,11 @@ impl VolatileWorkDir {
     fn create() -> io::Result<Self> {
         let mut r = [0u8; 8];
         getrandom::fill(&mut r).map_err(|_| io::Error::other("CSPRNG failure"))?;
-        let tag = format!("st2027_arti_{}_{:016x}", std::process::id(), u64::from_ne_bytes(r));
+        let tag = format!(
+            "st2027_arti_{}_{:016x}",
+            std::process::id(),
+            u64::from_ne_bytes(r)
+        );
 
         #[cfg(target_os = "linux")]
         let base = {
@@ -229,9 +233,15 @@ fn ensure_regular_non_symlink(path: &Path, label: &str) -> Result<fs::Metadata, 
 fn write_new_file_strict(path: &Path, content: &str, restrict_mode: bool) -> Result<(), String> {
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.file_type().is_symlink() {
-            return Err(format!("refusing symlink output target: {}", path.display()));
+            return Err(format!(
+                "refusing symlink output target: {}",
+                path.display()
+            ));
         }
-        return Err(format!("refusing to overwrite existing file: {}", path.display()));
+        return Err(format!(
+            "refusing to overwrite existing file: {}",
+            path.display()
+        ));
     }
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
@@ -254,15 +264,18 @@ fn write_new_file_strict(path: &Path, content: &str, restrict_mode: bool) -> Res
 fn parse_client_auth_pk(arg: &str) -> Result<HsClientDescEncKey, String> {
     let raw = if let Ok(meta) = fs::symlink_metadata(arg) {
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err(format!("refusing symlink or non-regular file for --client-auth-pk: {arg}"));
+            return Err(format!(
+                "refusing symlink or non-regular file for --client-auth-pk: {arg}"
+            ));
         }
         fs::read_to_string(arg).map_err(|e| format!("failed to read client auth pk: {e}"))?
     } else {
         arg.to_string()
     };
     let s = raw.trim();
-    HsClientDescEncKey::from_str(s)
-        .map_err(|e| format!("invalid ClientAuthV3 public key (expected descriptor:x25519:<base32>): {e}"))
+    HsClientDescEncKey::from_str(s).map_err(|e| {
+        format!("invalid ClientAuthV3 public key (expected descriptor:x25519:<base32>): {e}")
+    })
 }
 
 fn parse_client_auth_sk_hex(hex_str: &str) -> Result<HsClientDescEncSecretKey, String> {
@@ -325,8 +338,9 @@ fn build_tor_config(
     if let Some(pt_bin) = get_flag(args, "--pt-binary") {
         let pt_path = Path::new(&pt_bin);
         ensure_regular_non_symlink(pt_path, "--pt-binary")?;
-        let pt_type = get_flag(args, "--pt-type")
-            .ok_or_else(|| "--pt-type <webtunnel|obfs4> is required with --pt-binary".to_string())?;
+        let pt_type = get_flag(args, "--pt-type").ok_or_else(|| {
+            "--pt-type <webtunnel|obfs4> is required with --pt-binary".to_string()
+        })?;
         let bridge_line = get_flag(args, "--pt-bridge")
             .ok_or_else(|| "--pt-bridge <bridge-line> is required with --pt-binary".to_string())?;
 
@@ -346,7 +360,8 @@ fn build_tor_config(
         cfg.bridges().transports().push(transport);
     }
 
-    cfg.build().map_err(|e| format!("failed to build TorClientConfig: {e}"))
+    cfg.build()
+        .map_err(|e| format!("failed to build TorClientConfig: {e}"))
 }
 
 async fn write_ipc_frame<W: AsyncWrite + Unpin>(w: &mut W, data: &[u8]) -> io::Result<()> {
@@ -468,16 +483,21 @@ async fn read_multipath_frame<R: AsyncRead + Unpin>(
     Ok(Some((u32::from_be_bytes(seq_buf), buf)))
 }
 
+type MultipathWriter<S> = std::sync::Arc<tokio::sync::Mutex<tokio::io::WriteHalf<S>>>;
+
 async fn register_multipath_leg<S>(
     stream: S,
-    writers: &std::sync::Arc<tokio::sync::Mutex<Vec<tokio::io::WriteHalf<S>>>>,
+    writers: &std::sync::Arc<tokio::sync::Mutex<Vec<MultipathWriter<S>>>>,
     down_tx: tokio::sync::mpsc::Sender<MultipathRxItem>,
     enforced_quantum: Option<usize>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (mut sr, sw) = tokio::io::split(stream);
-    writers.lock().await.push(sw);
+    writers
+        .lock()
+        .await
+        .push(std::sync::Arc::new(tokio::sync::Mutex::new(sw)));
     tokio::spawn(async move {
         loop {
             match read_multipath_frame(&mut sr, enforced_quantum).await {
@@ -508,7 +528,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let writers = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<tokio::io::WriteHalf<S>>::new()));
+    let writers = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<MultipathWriter<S>>::new()));
     let (down_tx, mut down_rx) = tokio::sync::mpsc::channel::<MultipathRxItem>(128);
 
     register_multipath_leg(first_stream, &writers, down_tx.clone(), enforced_quantum).await;
@@ -520,7 +540,8 @@ where
     drop(down_tx);
     let leg_join = tokio::spawn(async move {
         while let Some(extra) = leg_rx.recv().await {
-            register_multipath_leg(extra, &accept_writers, accept_dtx.clone(), enforced_quantum).await;
+            register_multipath_leg(extra, &accept_writers, accept_dtx.clone(), enforced_quantum)
+                .await;
         }
     });
 
@@ -529,28 +550,35 @@ where
         let mut rr_idx = 0usize;
         while let Some(frame) = read_ipc_frame(&mut pipe_in, enforced_quantum).await? {
             loop {
-                let mut guard = writers.lock().await;
-                if guard.is_empty() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "all multipath Tor circuits closed",
-                    ));
-                }
-                let idx = rr_idx % guard.len();
-                rr_idx = rr_idx.wrapping_add(1);
-                if write_multipath_frame(&mut guard[idx], next_seq, &frame)
-                    .await
-                    .is_ok()
-                {
+                let writer_arc = {
+                    let guard = writers.lock().await;
+                    if guard.is_empty() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "all multipath Tor circuits closed",
+                        ));
+                    }
+                    let idx = rr_idx % guard.len();
+                    rr_idx = rr_idx.wrapping_add(1);
+                    guard[idx].clone()
+                };
+                let write_ok = {
+                    let mut w = writer_arc.lock().await;
+                    write_multipath_frame(&mut *w, next_seq, &frame)
+                        .await
+                        .is_ok()
+                };
+                if write_ok {
                     break;
                 }
-                guard.remove(idx);
+                let mut guard = writers.lock().await;
+                guard.retain(|entry| !std::sync::Arc::ptr_eq(entry, &writer_arc));
             }
             next_seq = next_seq.wrapping_add(1);
         }
-        let mut guard = writers.lock().await;
-        for w in guard.iter_mut() {
-            let _ = w.shutdown().await;
+        let snapshot = writers.lock().await.clone();
+        for writer_arc in snapshot {
+            let _ = writer_arc.lock().await.shutdown().await;
         }
         io::Result::<()>::Ok(())
     };
@@ -582,6 +610,12 @@ where
                     "stale or out-of-window multipath sequence",
                 ));
             }
+        }
+        if !pending.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "multipath stream ended with gaps in reorder buffer",
+            ));
         }
         let _ = pipe_out.flush().await;
         io::Result::<()>::Ok(())
@@ -770,8 +804,8 @@ async fn run_initiator(args: &[String], work: &VolatileWorkDir) -> Result<(), St
         }
         #[cfg(not(unix))]
         let _ = meta;
-        let s = fs::read_to_string(&path)
-            .map_err(|e| format!("failed reading --auth-sk-file: {e}"))?;
+        let s =
+            fs::read_to_string(&path).map_err(|e| format!("failed reading --auth-sk-file: {e}"))?;
         Some(Zeroizing::new(s))
     } else {
         None
@@ -822,7 +856,8 @@ async fn run_initiator(args: &[String], work: &VolatileWorkDir) -> Result<(), St
             }
         }
     }
-    let data_stream = data_stream.ok_or_else(|| "Tor .onion connect exhausted retries".to_string())?;
+    let data_stream =
+        data_stream.ok_or_else(|| "Tor .onion connect exhausted retries".to_string())?;
     eprintln!("[CONNECTED]");
 
     if tor_circuits == 1 {
@@ -932,10 +967,15 @@ fn main() {
         .unwrap_or_else(|e| fail(&format!("tokio runtime error: {e}")));
 
     let res = rt.block_on(async {
-        match mode.as_str() {
-            "responder" => run_responder(&args, &work).await,
-            "initiator" => run_initiator(&args, &work).await,
-            _ => Err(format!("unknown --mode '{mode}'")),
+        tokio::select! {
+            r = async {
+                match mode.as_str() {
+                    "responder" => run_responder(&args, &work).await,
+                    "initiator" => run_initiator(&args, &work).await,
+                    _ => Err(format!("unknown --mode '{mode}'")),
+                }
+            } => r,
+            _ = tokio::signal::ctrl_c() => Ok(()),
         }
     });
 
@@ -1013,7 +1053,14 @@ mod tests {
         // Strictly reject non-quantum IPC frame when MILS quantum gate is active.
         let (mut w2, mut r2) = tokio::io::duplex(4096);
         write_ipc_frame(&mut w2, &[0x42u8; 496]).await.unwrap();
-        assert_eq!(read_ipc_frame(&mut r2, Some(496)).await.unwrap().unwrap().len(), 496);
+        assert_eq!(
+            read_ipc_frame(&mut r2, Some(496))
+                .await
+                .unwrap()
+                .unwrap()
+                .len(),
+            496
+        );
         write_ipc_frame(&mut w2, &[0x42u8; 256]).await.unwrap();
         assert!(read_ipc_frame(&mut r2, Some(496)).await.is_err());
     }
@@ -1049,39 +1096,97 @@ mod tests {
         drop(leg_tx);
 
         let pump = tokio::spawn(async move {
-            pump_pipe_to_multipath_streams_io(
-                leg0_local,
-                leg_rx,
-                pipe_in_r,
-                pipe_out_w,
-                Some(496),
-            )
-            .await
+            pump_pipe_to_multipath_streams_io(leg0_local, leg_rx, pipe_in_r, pipe_out_w, Some(496))
+                .await
         });
 
         let c0 = [0x10u8; 496];
         let c1 = [0x20u8; 496];
         let c2 = [0x30u8; 496];
         // Deliver out-of-order across two independent legs (seq 2 then 0 then 1)
-        write_multipath_frame(&mut leg1_remote, 2, &c2).await.unwrap();
-        write_multipath_frame(&mut leg0_remote, 0, &c0).await.unwrap();
-        write_multipath_frame(&mut leg1_remote, 1, &c1).await.unwrap();
+        write_multipath_frame(&mut leg1_remote, 2, &c2)
+            .await
+            .unwrap();
+        write_multipath_frame(&mut leg0_remote, 0, &c0)
+            .await
+            .unwrap();
+        write_multipath_frame(&mut leg1_remote, 1, &c1)
+            .await
+            .unwrap();
 
-        let r0 = read_ipc_frame(&mut pipe_out_r, Some(496)).await.unwrap().unwrap();
-        let r1 = read_ipc_frame(&mut pipe_out_r, Some(496)).await.unwrap().unwrap();
-        let r2 = read_ipc_frame(&mut pipe_out_r, Some(496)).await.unwrap().unwrap();
-        assert_eq!((r0.as_slice(), r1.as_slice(), r2.as_slice()), (&c0[..], &c1[..], &c2[..]));
+        let r0 = read_ipc_frame(&mut pipe_out_r, Some(496))
+            .await
+            .unwrap()
+            .unwrap();
+        let r1 = read_ipc_frame(&mut pipe_out_r, Some(496))
+            .await
+            .unwrap()
+            .unwrap();
+        let r2 = read_ipc_frame(&mut pipe_out_r, Some(496))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (r0.as_slice(), r1.as_slice(), r2.as_slice()),
+            (&c0[..], &c1[..], &c2[..])
+        );
 
         // Uplink striping over multiple frames
         write_ipc_frame(&mut pipe_in_w, &c0).await.unwrap();
         write_ipc_frame(&mut pipe_in_w, &c1).await.unwrap();
-        let (s0, u0) = read_multipath_frame(&mut leg0_remote, Some(496)).await.unwrap().unwrap();
-        let (s1, u1) = read_multipath_frame(&mut leg1_remote, Some(496)).await.unwrap().unwrap();
-        assert_eq!((s0, u0.as_slice(), s1, u1.as_slice()), (0, &c0[..], 1, &c1[..]));
+        let (s0, u0) = read_multipath_frame(&mut leg0_remote, Some(496))
+            .await
+            .unwrap()
+            .unwrap();
+        let (s1, u1) = read_multipath_frame(&mut leg1_remote, Some(496))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (s0, u0.as_slice(), s1, u1.as_slice()),
+            (0, &c0[..], 1, &c1[..])
+        );
 
         drop(pipe_in_w);
         drop(leg0_remote);
         drop(leg1_remote);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pump).await;
+    }
+
+    #[tokio::test]
+    async fn multipath_slow_writer_does_not_block_new_leg_registration() {
+        // Tiny 64B duplex buffer causes a 496B frame write to stall inside write_multipath_frame.
+        // Ensuring `writers` mutex is released before `.await` lets `leg1` register and deliver cells.
+        let (leg0_local, _leg0_remote_unread) = tokio::io::duplex(64);
+        let (leg1_local, mut leg1_remote) = tokio::io::duplex(8192);
+        let (mut pipe_in_w, pipe_in_r) = tokio::io::duplex(8192);
+        let (pipe_out_w, mut pipe_out_r) = tokio::io::duplex(8192);
+        let (leg_tx, leg_rx) = tokio::sync::mpsc::channel(4);
+
+        let pump = tokio::spawn(async move {
+            pump_pipe_to_multipath_streams_io(leg0_local, leg_rx, pipe_in_r, pipe_out_w, Some(496))
+                .await
+        });
+
+        let c0 = [0xAAu8; 496];
+        write_ipc_frame(&mut pipe_in_w, &c0).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+
+        leg_tx.send(leg1_local).await.unwrap();
+        drop(leg_tx);
+        write_multipath_frame(&mut leg1_remote, 0, &c0)
+            .await
+            .unwrap();
+        let got = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            read_ipc_frame(&mut pipe_out_r, Some(496)),
+        )
+        .await
+        .expect("downlink must not stall behind blocked writer mutex")
+        .unwrap()
+        .unwrap();
+        assert_eq!(got.as_slice(), &c0[..]);
+
+        pump.abort();
     }
 }

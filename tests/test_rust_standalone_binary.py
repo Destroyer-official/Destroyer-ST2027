@@ -398,6 +398,28 @@ class TestRustStandaloneBinary(unittest.TestCase):
                 recovered = f.read()
             self.assertEqual(recovered, payload)
 
+            # Phase 1 regression: diode-recv must NOT hold exclusive .state lock across its listen loop.
+            port_lock = _free_udp_port()
+            port_probe = _free_udp_port()
+            dst_lock = os.path.join(tmp, "recovered_lock.dat")
+            recv_bg = subprocess.Popen(
+                [str(BIN), "diode-recv", "--key-file", kf, "--state", recv_state,
+                 "--bind", f"127.0.0.1:{port_lock}", "--out", dst_lock, "--timeout-ms", "4000"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=str(CRATE))
+            try:
+                _wait_udp_bound(port_lock, recv_bg)
+                t0 = time.monotonic()
+                probe_recv = _run("recv", "--key-file", kf, "--state", recv_state,
+                                  "--bind", f"127.0.0.1:{port_probe}", "--timeout-ms", "200", timeout=5)
+                elapsed = time.monotonic() - t0
+                # Timeout exit (3) proves `recv` acquired & released `recv_state` without blocking 4s.
+                self.assertIn(probe_recv.returncode, (0, 3), probe_recv.stderr)
+                self.assertLess(elapsed, 2.5)
+            finally:
+                if recv_bg.poll() is None:
+                    recv_bg.kill()
+                    recv_bg.communicate()
+
     def test_stream_chaff_constant_pacing(self):
         """Phase 3: Constant-rate traffic invariance and synthetic chaff emission."""
         import tempfile

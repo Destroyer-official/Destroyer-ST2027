@@ -496,6 +496,93 @@ class TestAutomatedPostQuantumPki(unittest.TestCase):
         self.assertEqual(py_crl_num, 42)
         self.assertEqual(py_revs, [serial])
 
+    def test_07_kex_partial_ca_fails_closed_and_single_crl_seq_suffix(self):
+        """Phase 1 regressions:
+        1) Passing `--ca-file` without `--cert-file` refuses fail-closed instead of bypassing PKI.
+        2) Valid CRL exchange writes single `<out>.crl_seq` sidecar (never `<out>.crl_seq.crl_seq`).
+        """
+        psk_file = self.tmp / "shared.psk"
+        psk_file.write_text(("42" * 32) + "\n", encoding="utf-8")
+        try:
+            os.chmod(psk_file, 0o600)
+        except OSError:
+            pass
+
+        resp_sk, _resp_pk, resp_pk_bytes = self._generate_identity("resp_p1")
+        init_sk, init_pk, init_pk_bytes = self._generate_identity("init_p1")
+
+        # 1. Partial PKI flags must fail immediately.
+        partial = subprocess.run(
+            [str(BIN), "kex-listen", "--bind", "127.0.0.1:0",
+             "--out-key", str(self.tmp / "partial.key"),
+             "--psk-file", str(psk_file),
+             "--auth-sk-file", str(resp_sk),
+             "--peer-auth-pk-file", str(init_pk),
+             "--ca-file", str(self.ca_file),
+             "--require-mutual-auth", "--timeout-ms", "1000"],
+            capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=10,
+        )
+        self.assertNotEqual(partial.returncode, 0)
+        self.assertIn("--cert-file", partial.stderr)
+
+        # 2. Valid CRL KEX creates single `.crl_seq` sidecar and never `.crl_seq.crl_seq`.
+        port = _free_tcp_port()
+        key_a = self.tmp / "resp_crl_ok.key"
+        key_b = self.tmp / "init_crl_ok.key"
+        _, resp_der = self._issue_x509_cert("enclave-resp-ok", resp_pk_bytes, self.custodian_handles[:3])
+        _, init_der = self._issue_x509_cert("enclave-init-ok", init_pk_bytes, self.custodian_handles[:3])
+        resp_cert_file = self.tmp / "resp_ok.der"
+        init_cert_file = self.tmp / "init_ok.der"
+        resp_cert_file.write_bytes(resp_der)
+        init_cert_file.write_bytes(init_der)
+
+        now = int(time.time())
+        crl_der = ta.issue_x509_crl(7, now - 60, now + 3600, [], self.custodian_handles[:3])
+        crl_file = self.tmp / "empty_active.crl"
+        crl_file.write_bytes(crl_der)
+
+        listener = subprocess.Popen(
+            [str(BIN), "kex-listen", "--bind", f"127.0.0.1:{port}",
+             "--out-key", str(key_a), "--psk-file", str(psk_file),
+             "--auth-sk-file", str(resp_sk),
+             "--cert-file", str(resp_cert_file),
+             "--ca-file", str(self.ca_file),
+             "--crl-file", str(crl_file),
+             "--require-mutual-auth", "--timeout-ms", "12000"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=str(REPO_ROOT),
+        )
+        try:
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline and listener.poll() is None:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    try:
+                        probe.bind(("127.0.0.1", port))
+                    except OSError:
+                        break
+                time.sleep(0.05)
+            conn = subprocess.run(
+                [str(BIN), "kex-connect", "--to", f"127.0.0.1:{port}",
+                 "--out-key", str(key_b), "--psk-file", str(psk_file),
+                 "--auth-sk-file", str(init_sk),
+                 "--cert-file", str(init_cert_file),
+                 "--ca-file", str(self.ca_file),
+                 "--crl-file", str(crl_file),
+                 "--require-mutual-auth", "--timeout-ms", "12000"],
+                capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=15,
+            )
+            self.assertEqual(conn.returncode, 0, conn.stderr)
+            out, err = listener.communicate(timeout=15)
+            self.assertEqual(listener.returncode, 0, err)
+        finally:
+            if listener.poll() is None:
+                listener.kill()
+                listener.communicate()
+
+        self.assertTrue((self.tmp / "resp_crl_ok.key.crl_seq").exists())
+        self.assertTrue((self.tmp / "init_crl_ok.key.crl_seq").exists())
+        self.assertFalse((self.tmp / "resp_crl_ok.key.crl_seq.crl_seq").exists())
+        self.assertFalse((self.tmp / "init_crl_ok.key.crl_seq.crl_seq").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
