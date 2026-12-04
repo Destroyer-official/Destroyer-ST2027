@@ -142,6 +142,17 @@ jobs:
           BIN=rust_data_plane/target/release/secure-transmit
           test -x "$BIN"
           "$BIN" selftest
+          "$BIN" production-check
+          if sudo apt-get update -qq && sudo apt-get install -y -qq softhsm2; then
+            SOFTHSM_SO=$(find /usr/lib /usr/lib64 -name "libsofthsm2.so" 2>/dev/null | head -n1 || true)
+            if [ -n "$SOFTHSM_SO" ]; then
+              SH_DIR=$(mktemp -d)
+              printf "directories.tokendir = %s\nobjectstore.backend = file\nlog.level = ERROR\n" "$SH_DIR" > "$SH_DIR/softhsm2.conf"
+              SOFTHSM2_CONF="$SH_DIR/softhsm2.conf" softhsm2-util --init-token --free --label "ST2027-CI" --pin 1234 --so-pin 12345678
+              SOFTHSM2_CONF="$SH_DIR/softhsm2.conf" P2P_PKCS11_MODULE="$SOFTHSM_SO" P2P_PKCS11_DEVICE="softhsm" P2P_PKCS11_LABEL="ST2027-CI" P2P_PKCS11_PIN="1234" "$BIN" production-check | grep -q '"pkcs11_token_present":true'
+              rm -rf "$SH_DIR"
+            fi
+          fi
           KEYFILE=$(mktemp); STATE_A=$(mktemp -u); STATE_B=$(mktemp -u)
           "$BIN" keygen | tr -d '[:space:]' > "$KEYFILE"
           chmod 600 "$KEYFILE"

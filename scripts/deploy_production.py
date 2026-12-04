@@ -44,6 +44,7 @@ class ProductionDeployer:
         'secure_transmit_2027.py',
         'noise_pq.py',
         'destroyer_node.py',
+        'ts_runtime.py',
         'pqc_algorithms.py',
         'military_security_enforcement.py',
         'cnsa2_policy_engine.py',
@@ -51,6 +52,12 @@ class ProductionDeployer:
         'double_ratchet.py',
         'hybrid_kex.py',
         'liboqs_wrapper.py',
+        'critical_modules.hashes',
+        'rust_data_plane/src/main.rs',
+        'tor_transport/src/main.rs',
+    ]
+
+    WINDOWS_NATIVE_LIBS = [
         'libsodium.dll',
         'oqs.dll',
     ]
@@ -101,8 +108,11 @@ class ProductionDeployer:
     def check_required_files(self) -> bool:
         """Verify all required files exist."""
         all_present = True
-        for filename in self.REQUIRED_FILES:
-            if Path(filename).exists():
+        required = list(self.REQUIRED_FILES)
+        if sys.platform == 'win32':
+            required.extend(self.WINDOWS_NATIVE_LIBS)
+        for filename in required:
+            if (ROOT / filename).exists() or Path(filename).exists():
                 self.log_pass(f"Found: {filename}")
             else:
                 self.log_error(f"Missing: {filename}")
@@ -203,16 +213,78 @@ class ProductionDeployer:
     def compute_file_hashes(self) -> dict:
         """Compute SHA-384 hashes of critical files."""
         hashes = {}
-        critical_files = ['libsodium.dll', 'oqs.dll', 'archive/legacy_prototype/secure_p2p.py', 'pqc_algorithms.py']
+        critical_files = ['libsodium.dll', 'oqs.dll', 'secure_p2p.py', 'pqc_algorithms.py', 'rust_data_plane/src/main.rs', 'tor_transport/src/main.rs']
         
         for filename in critical_files:
-            if Path(filename).exists():
-                with open(filename, 'rb') as f:
+            p = ROOT / filename if (ROOT / filename).exists() else Path(filename)
+            if p.exists():
+                with open(p, 'rb') as f:
                     file_hash = hashlib.sha384(f.read()).hexdigest()
                 hashes[filename] = file_hash
                 print(f"   {filename}: {file_hash[:32]}...")
         
         return hashes
+
+    def check_native_binaries_and_manifest(self) -> bool:
+        """Verify critical_modules.hashes integrity and invoke native Rust production-check when built."""
+        ok = True
+        manifest_path = ROOT / 'critical_modules.hashes'
+        if not manifest_path.exists():
+            self.log_error("Missing critical_modules.hashes")
+            return False
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+            for rel, spec in manifest.items():
+                fp = ROOT / rel
+                if not fp.is_file():
+                    self.log_error(f"Critical module missing: {rel}")
+                    ok = False
+                    continue
+                raw = fp.read_bytes()
+                raw_lf = raw.replace(b'\r\n', b'\n')
+                raw_crlf = raw_lf.replace(b'\n', b'\r\n')
+                matched = any(
+                    len(cand) == spec.get('size_bytes')
+                    and hashlib.sha512(cand).hexdigest() == spec.get('sha512')
+                    and hashlib.sha3_512(cand).hexdigest() == spec.get('sha3_512')
+                    for cand in (raw, raw_lf, raw_crlf)
+                )
+                if not matched:
+                    self.log_error(f"Critical module hash mismatch: {rel}")
+                    ok = False
+                else:
+                    self.log_pass(f"Manifest verified: {rel}")
+        except Exception as e:
+            self.log_error(f"Failed verifying critical_modules.hashes: {e}")
+            return False
+
+        exe = '.exe' if sys.platform == 'win32' else ''
+        rust_bin = ROOT / 'rust_data_plane' / 'target' / 'release' / f'secure-transmit{exe}'
+        tor_bin = ROOT / 'tor_transport' / 'target' / 'release' / f'secure-transmit-tor{exe}'
+        if not tor_bin.is_file():
+            self.log_warn(f"Compiled Tor bridge binary not found at {tor_bin}")
+        else:
+            self.log_pass(f"Compiled Tor bridge binary present: {tor_bin.name}")
+        if not rust_bin.is_file():
+            self.log_warn(f"Compiled native data-plane binary not found at {rust_bin}")
+            return ok
+        try:
+            # AUDITED (B603): list-form argv (shell=False by default)
+            res = subprocess.run(  # nosec: B603
+                [str(rust_bin), 'production-check'],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if res.returncode == 0:
+                self.log_pass("Native Rust binary 'secure-transmit production-check' PASSED")
+            else:
+                self.log_error(f"Native Rust binary 'production-check' FAILED: {res.stdout} {res.stderr}")
+                ok = False
+        except Exception as e:
+            self.log_error(f"Native Rust binary 'production-check' error: {e}")
+            ok = False
+        return ok
     
     def setup_production_config(self) -> bool:
         """Verify production config signature and copy if not in check-only mode."""
@@ -320,6 +392,7 @@ class ProductionDeployer:
             'warnings': self.warnings,
             'errors': self.errors,
             'ready_for_production': len(self.errors) == 0,
+            'accredited_government_ato': False,
         }
         
         return report
@@ -362,6 +435,10 @@ class ProductionDeployer:
         
         print("=== Security Validation ===")
         self.run_security_validator()
+        print()
+
+        print("=== Native Binaries & Hash Manifest ===")
+        self.check_native_binaries_and_manifest()
         print()
         
         # Generate report

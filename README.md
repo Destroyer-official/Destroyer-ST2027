@@ -553,8 +553,8 @@ an external adversary observing packet departure events learns zero statistical 
 - **Relay & Dead-Drop Sealed-Sender Metadata Privacy (`BP7AN1` & `dtn-decoy`):** When latency tolerance allows asynchronous store-and-forward transfer, `dtn-seal --anonymous` wraps the `BP7PQC` 0-RTT bundle (`source_eid`, `destination_eid`, `creation_time`, pinned `sender_mldsa_pub`, and payload) inside a `BP7AN1` outer container using Key-Private (`IK-CCA`, Bellare et al.) `ML-KEM-1024` encapsulation + `HKDF-SHA512` + `AES-256-GCM` padded with CSPRNG bytes to fixed power-of-2 buckets (`>= 16 KiB`), stripping all plaintext routing/sender/size metadata from relays and untrusted storage. `dtn-decoy` generates wire-indistinguishable cover envelopes, and `dtn-open --anonymous` refuses unsealed `BP7PQC` downgrade bundles fail-closed.
 - **Post-Quantum Multi-Hop Sphinx/Outfox Mixnet, Tor Conflux Multipath & `k`-Server IT-XOR-PIR:** To directly address single-circuit flow correlation and dead-drop access leakage:
   - `--tor-circuits 2..4` ([`tor_transport/src/main.rs`](tor_transport/src/main.rs)) stripes quantum-enforced Tor cells across `N` independent `TorClient::isolated_client()` circuits with bounded out-of-order reassembly, while `--min-session-cells N` equalizes total session wire volume.
-  - `mixnet.rs` (`STMIX1`: `mix-keygen`, `mix-seal`, `mix-peel`, `mix-decoy`, `mix-relay`) implements a fixed-`32 KiB` (`MIX_PACKET_BYTES`) 1..4-hop Post-Quantum Sphinx/Outfox layered onion format (`ML-KEM-1024` + `AES-256-GCM` + Danezis-Goldberg stream filler) with Stop-and-Go exponential delays and per-hop `SHA3-256` replay protection, capable of encapsulating full `16 KiB` `BP7AN1` bundles.
-  - `pir.rs` (`PIRQ1`/`PIRR1`: `pir-query`, `pir-serve`, `pir-recover`) implements `2..=8`-server Information-Theoretic XOR-PIR (Chor et al.) with constant-mask database scanning, providing unconditional index privacy against any strict subset of non-colluding mirrors without downloading full `O(N)` boards.
+  - `mixnet.rs` (`STMIX1`: `mix-keygen`, `mix-seal`, `mix-peel`, `mix-decoy`, `mix-relay`) implements a fixed-`32 KiB` (`MIX_PACKET_BYTES`) 1..4-hop Post-Quantum Sphinx/Outfox layered onion format (`ML-KEM-1024` + `AES-256-GCM` + Danezis-Goldberg stream filler) with Stop-and-Go exponential delays and persistent `--replay-db` `SHA3-256` replay protection (mandatory under `P2P_PRODUCTION=1`), capable of encapsulating full `16 KiB` `BP7AN1` bundles.
+  - `pir.rs` (`PIRQ1`/`PIRR1`: `pir-query`, `pir-serve`, `pir-recover`, `pir-server`, `pir-fetch`) implements `2..=8`-server Information-Theoretic XOR-PIR (Chor et al.) with constant-mask database scanning and live TCP mirror daemon/client streaming, providing unconditional index privacy against any strict subset of non-colluding mirrors without downloading full `O(N)` boards.
 
 #### Peer-Reviewed GPA & Traffic-Analysis Boundary (Solved vs. Out-of-Scope / Bounded)
 
@@ -1232,7 +1232,7 @@ cargo build --manifest-path rust_data_plane/Cargo.toml --features lab-surfaces -
 
 ### 11.2 Native Data-Plane Command Catalog (`secure-transmit` & `verify-binaries`)
 
-In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmit` dispatches **46 subcommands** (`zeroize` also aliases `purge`), while standalone binary `verify-binaries` ([`rust_data_plane/src/bin/verify_binaries.rs`](rust_data_plane/src/bin/verify_binaries.rs)) performs out-of-process SHA-384 and SHA3-512 verification of `oqs.dll` and `libsodium.dll`. Commands marked `[lab-surfaces only]` are compiled out in release `--no-default-features` builds:
+In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmit` dispatches **49 subcommands** (`zeroize` also aliases `purge`), while standalone binary `verify-binaries` ([`rust_data_plane/src/bin/verify_binaries.rs`](rust_data_plane/src/bin/verify_binaries.rs)) performs out-of-process SHA-384 and SHA3-512 verification of `oqs.dll` and `libsodium.dll`. Commands marked `[lab-surfaces only]` are compiled out in release `--no-default-features` builds:
 
 | Command | Category | Purpose & Security Enforcement |
 | --- | --- | --- |
@@ -1262,10 +1262,12 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | `mix-seal` | PQ Mixnet | Wraps payload (including `BP7AN1` bundles) in a fixed `32 KiB` `1..4`-hop PQ Sphinx/Outfox packet with Poisson delays. |
 | `mix-peel` | PQ Mixnet | Decapsulates one `STMIX1` onion layer with `SHA3-256` replay checks (`--replay-db`) and outputs next hop or plaintext. |
 | `mix-decoy` | PQ Mixnet | Generates fixed `32 KiB` `STMIX1` cover decoy packet indistinguishable from live multi-hop traffic. |
-| `mix-relay` | PQ Mixnet | Runs async Stop-and-Go TCP mix relay daemon peeling `STMIX1` hops, sleeping sampled delays, and forwarding. |
+| `mix-relay` | PQ Mixnet | Runs async Stop-and-Go TCP mix relay daemon peeling `STMIX1` hops (`--replay-db` required in `P2P_PRODUCTION=1`), sleeping sampled delays, and forwarding. |
 | `pir-query` | IT-XOR-PIR | Splits target record index into `2..=8` uniform CSPRNG XOR-PIR shares (`PIRQ1`). |
 | `pir-serve` | IT-XOR-PIR | Evaluates `PIRQ1` query across fixed-size store using constant-mask scans (`PIRR1`). |
 | `pir-recover` | IT-XOR-PIR | Recovers target record by XORing responses from `>= 2` non-colluding mirrors. |
+| `pir-server` | IT-XOR-PIR | Runs live TCP XOR-PIR mirror daemon serving constant-mask `PIRQ1` -> `PIRR1` queries. |
+| `pir-fetch` | IT-XOR-PIR | Concurrently queries `>= 2` distinct `pir-server` TCP mirrors and recovers the target record. |
 | `stream-chaff` | Anti-SIGINT | Emits continuous CSPRNG chaff cells with CBR, Poisson pacing, or tactical profiles (`--poisson`, `--tactical-profile`). |
 | `channel` | Enclave Link | Full-duplex paced link with directional nonces, in-band CER ratchets, and tactical profiles. |
 | `terminal` | Tactical C2 | Interactive tactical operator terminal with FIFO keystroke decoupling and ANSI anti-forensic screen wipe. |
@@ -1281,7 +1283,8 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | `eam-verify-hw` | NC3 / TPI | Verifies EAM package against temporal window ($\Delta t \le 2.0\text{s}$) and pinned officer roster (`--officer-roster`). |
 | `nc3-safety-gate` | NC3 / Safety | Evaluates outbound conversational text against the fail-closed NC3 single-officer safety gate. |
 | `zeroize` (`purge`) | Sanitization | NIST SP 800-88 3-pass wipe + unlink of key, state, `.seqlog`, and `.nvck` files. |
-| `selftest` | Diagnostics | Executes deterministic in-memory native cryptographic self-tests. |
+| `production-check` | Readiness Gate | Audits release build flags (`!lab-surfaces`), POST self-tests, OS hardening, PKCS#11 HSM, TPM 2.0, and Tor bridge binary (`accredited_government_ato: false`). |
+| `selftest` | Diagnostics | Executes deterministic in-memory native cryptographic + `BP7AN1`/`STMIX1`/`PIRQ1` self-tests. |
 
 ### 11.3 Host Hardware Inspection & Pre-Flight Verification
 
@@ -1566,19 +1569,20 @@ For store-and-forward delivery over untrusted relays, shared buckets, or air-gap
   --route keys/r0.ek@relay1:9102,keys/r1.ek@relay2:9103,keys/r2.ek@drop.board \
   --in drop/msg_01.bp7 --out onion.stmix1 --delay-mean-ms 250
 
-# Start a Stop-and-Go mix relay (decapsulates, sleeps Exp delay, forwards 32 KiB next hop or saves final delivery):
+# Start a Stop-and-Go mix relay (decapsulates with persistent replay cache, sleeps Exp delay, forwards 32 KiB next hop):
 ./rust_data_plane/target/release/secure-transmit mix-relay \
-  --dk-file keys/r2.dk --bind 0.0.0.0:9103 --final-dir drop/delivered
+  --dk-file keys/r2.dk --bind 0.0.0.0:9103 --final-dir drop/delivered --replay-db state/r2.replay
 
-# Multi-server Information-Theoretic XOR-PIR fetch from 2 replicated 16 KiB BP7AN1 dead-drop mirrors:
-./rust_data_plane/target/release/secure-transmit pir-query \
-  --records 64 --index 5 --servers 2 --out-prefix pir_fetch
-./rust_data_plane/target/release/secure-transmit pir-serve \
-  --store mirror0_board.bin --record-bytes 16384 --query pir_fetch.0.pirq --out r0.pirr
-./rust_data_plane/target/release/secure-transmit pir-serve \
-  --store mirror1_board.bin --record-bytes 16384 --query pir_fetch.1.pirq --out r1.pirr
-./rust_data_plane/target/release/secure-transmit pir-recover \
-  --in r0.pirr,r1.pirr --out recovered_slot5.bp7
+# Multi-server live TCP Information-Theoretic XOR-PIR daemons + concurrent fetch from 2 mirrors:
+./rust_data_plane/target/release/secure-transmit pir-server \
+  --store mirror0_board.bin --record-bytes 16384 --bind 10.0.1.10:9201
+./rust_data_plane/target/release/secure-transmit pir-server \
+  --store mirror1_board.bin --record-bytes 16384 --bind 10.0.1.11:9202
+./rust_data_plane/target/release/secure-transmit pir-fetch \
+  --mirrors 10.0.1.10:9201,10.0.1.11:9202 --records 64 --index 5 --out recovered_slot5.bp7
+
+# Run native release readiness gate (verifies !lab-surfaces, POST selftests, OS hardening, PKCS#11/TPM2, Tor bridge):
+./rust_data_plane/target/release/secure-transmit production-check --strict-hardware
 ```
 
 ---

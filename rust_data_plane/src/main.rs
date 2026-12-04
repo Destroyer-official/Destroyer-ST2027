@@ -131,10 +131,13 @@ fn usage() -> ! {
          mix-seal   --route EK@HOP[,...] (--msg TEXT | --in PATH) --out PATH [--delay-mean-ms MS]  wrap 32 KiB 1..4 hop PQ Outfox/Sphinx onion packet\n\
          mix-peel   --dk-file PATH --in PATH --out PATH [--replay-db PATH]              peel one PQ onion hop (anti-replay + AEAD) and output next hop or plaintext\n\
          mix-decoy  --out PATH                                                          generate 32 KiB STMIX1 cover decoy packet indistinguishable from live hops\n\
-         mix-relay  --dk-file PATH --bind ADDR [--final-dir DIR] [--min-delay-ms MS] [--max-packets N] [--timeout-ms MS]  Stop-and-Go Poisson TCP mix relay\n\
+         mix-relay  --dk-file PATH --bind ADDR [--replay-db PATH] [--final-dir DIR] [--min-delay-ms MS] [--max-packets N] [--timeout-ms MS]  Stop-and-Go Poisson TCP mix relay\n\
          pir-query  --records N --index I [--servers K] --out-prefix PATH               generate k-server IT-XOR-PIR query shares\n\
          pir-serve  --store PATH --record-bytes B --query PATH --out PATH               evaluate IT-XOR-PIR share in constant-mask scan\n\
          pir-recover --in PATH1,PATH2[,...] --out PATH                                  XOR-recover fixed-size record from >= 2 mirror replies\n\
+         pir-server --store PATH --record-bytes B --bind ADDR [--max-requests N] [--timeout-ms MS]  run networked IT-XOR-PIR mirror daemon\n\
+         pir-fetch  --mirrors HOST1:PORT1,HOST2:PORT2[,...] --records N --index I --out PATH  fetch private record across k >= 2 PIR mirrors\n\
+         production-check [--strict-hardware] [--tor-bridge-bin PATH]                   verify CNSA 2.0 POST self-tests, build purity, OS hardening, and hardware TPM/PKCS#11 posture\n\
          zeroize --target PATH...|--state PATH|--key-file PATH  NIST SP 800-88 3-pass cryptographic media purge\n\
          selftest                        deterministic module self-checks\n\
          \n\
@@ -1364,9 +1367,87 @@ fn cmd_selftest() {
     assert!(gbuf.check_canaries());
     assert_eq!(gbuf.as_slice()[0], 0x00);
 
+    // BP7AN1 Key-Private Sealed-Sender 0-RTT DTN self-check
+    let (dtn_s_sk, dtn_s_vk) = Mldsa87SigningKey::generate().expect("dtn mldsa");
+    let dtn_r_kp = destroyer_core::dtn_bundle::DtnMlKemKeypair::generate().expect("dtn kem");
+    let dtn_b = destroyer_core::dtn_bundle::DtnBundle::create_0rtt_with_signer(
+        "dtn://self-tx",
+        "dtn://self-rx",
+        "dtn://self-tx",
+        1_700_000_000_000,
+        1,
+        60_000,
+        8,
+        &dtn_r_kp.ek_bytes,
+        &AuthSigner::SoftwareOrTpmUnsealed(dtn_s_sk),
+        b"POST-BP7AN1",
+    )
+    .expect("bp7an1 build");
+    let anon = dtn_b
+        .to_anonymous_bytes(&dtn_r_kp.ek_bytes, None)
+        .expect("bp7an1 seal");
+    assert_eq!(
+        anon.len(),
+        destroyer_core::dtn_bundle::DTN_ANON_MIN_BUCKET
+    );
+    let (_, pt_anon) = destroyer_core::dtn_bundle::DtnBundle::from_anonymous_bytes_pinned(
+        &anon,
+        &dtn_r_kp.dk,
+        &dtn_s_vk.to_bytes(),
+    )
+    .expect("bp7an1 open");
+    assert_eq!(pt_anon, b"POST-BP7AN1");
+
+    // STMIX1 2-hop Post-Quantum Onion Mixnet + Anti-Replay self-check
+    let mk0 = destroyer_core::dtn_bundle::DtnMlKemKeypair::generate().expect("mk0");
+    let mk1 = destroyer_core::dtn_bundle::DtnMlKemKeypair::generate().expect("mk1");
+    let ek0: [u8; MLKEM_PK] = mk0.ek_bytes.as_slice().try_into().expect("ek0");
+    let ek1: [u8; MLKEM_PK] = mk1.ek_bytes.as_slice().try_into().expect("ek1");
+    let route = vec![
+        destroyer_core::mixnet::MixRouteHop {
+            node_ek: ek0,
+            next_hop: "hop1".to_string(),
+            delay_ms: 0,
+        },
+        destroyer_core::mixnet::MixRouteHop {
+            node_ek: ek1,
+            next_hop: "dest".to_string(),
+            delay_ms: 0,
+        },
+    ];
+    let stmix = destroyer_core::mixnet::mix_seal_onion(&route, b"POST-STMIX1").expect("mix seal");
+    let mut rc0 = destroyer_core::mixnet::MixReplayCache::new(64);
+    let mut rc1 = destroyer_core::mixnet::MixReplayCache::new(64);
+    let destroyer_core::mixnet::MixPeelOutcome::Forward { packet: mid, .. } =
+        destroyer_core::mixnet::mix_peel_hop(&stmix, &mk0.dk, &mut rc0).expect("mix peel 0")
+    else {
+        panic!("mixnet hop 0 expected Forward");
+    };
+    assert_eq!(
+        destroyer_core::mixnet::mix_peel_hop(&stmix, &mk0.dk, &mut rc0),
+        Err(destroyer_core::policy::CoreError::Stale)
+    );
+    let destroyer_core::mixnet::MixPeelOutcome::Final {
+        payload: mix_pt, ..
+    } = destroyer_core::mixnet::mix_peel_hop(&mid, &mk1.dk, &mut rc1).expect("mix peel 1")
+    else {
+        panic!("mixnet hop 1 expected Final");
+    };
+    assert_eq!(mix_pt, b"POST-STMIX1");
+
+    // PIRQ1/PIRR1 2-Server Information-Theoretic XOR-PIR self-check
+    let mut pir_store = vec![0x11u8; 64];
+    pir_store[32..].fill(0x22);
+    let qs = destroyer_core::pir::pir_generate_queries(2, 1, 2).expect("pir q");
+    let r0 = destroyer_core::pir::pir_eval_store(&pir_store, 32, &qs[0]).expect("pir r0");
+    let r1 = destroyer_core::pir::pir_eval_store(&pir_store, 32, &qs[1]).expect("pir r1");
+    let pir_rec = destroyer_core::pir::pir_recover(&[r0, r1]).expect("pir recover");
+    assert_eq!(pir_rec, vec![0x22u8; 32]);
+
     eprintln!("selftest: fec-cauchy ok, pacing-chaff ok, mlkem-1024-kex ok, zeroize-sp800-88 ok");
     eprintln!("selftest: mldsa-87 ok, noise-xxhfs ok, spqr-ratchet ok, threshold-pki ok");
     eprintln!("selftest: cookie-gate ok, acd-defense ok, zero-trust ok, memory-guard ok");
+    eprintln!("selftest: bp7an1-dtn ok, mixnet-stmix1 ok, it-xor-pir ok");
 }
 
 fn cmd_send_file(args: &[String]) {
@@ -5960,27 +6041,9 @@ fn cmd_mix_seal(args: &[String]) {
     );
 }
 
-fn cmd_mix_peel(args: &[String]) {
-    use sha3::{Digest, Sha3_256};
-    reject_forbidden_cli(args);
-    let dk_path = get_flag(args, "--dk-file").unwrap_or_else(|| fail("missing --dk-file PATH"));
-    let in_path = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
-    let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
-    let replay_db_opt = get_flag(args, "--replay-db");
-
-    let dk_seed = keystore::read_secret_hex_file(&dk_path, 64)
-        .unwrap_or_else(|e| fail(&format!("--dk-file custody failure: {e:?}")));
-    let dk = destroyer_core::dtn_bundle::DtnMlKemKeypair::decapsulation_key_from_seed(&dk_seed)
-        .unwrap_or_else(|e| fail(&format!("invalid mix decapsulation seed: {e:?}")));
-
-    ensure_non_symlink_regular_input(&in_path, "--in");
-    let wire = std::fs::read(&in_path).unwrap_or_else(|e| fail(&format!("read --in: {e}")));
-    if wire.len() != destroyer_core::mixnet::MIX_PACKET_BYTES {
-        fail("mix-peel REFUSED: packet length != 32768B");
-    }
-
+fn load_mix_replay_cache(replay_db_opt: Option<&str>) -> destroyer_core::mixnet::MixReplayCache {
     let mut cache = destroyer_core::mixnet::MixReplayCache::new(65_536);
-    if let Some(ref db_path) = replay_db_opt {
+    if let Some(db_path) = replay_db_opt {
         if let Ok(meta) = std::fs::symlink_metadata(db_path) {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                 fail("--replay-db must be a regular non-symlink file");
@@ -6000,22 +6063,54 @@ fn cmd_mix_peel(args: &[String]) {
             }
         }
     }
+    cache
+}
 
+fn append_mix_replay_digest(replay_db_opt: Option<&str>, wire: &[u8]) {
+    use sha3::{Digest, Sha3_256};
+    use std::io::Write;
+    let Some(db_path) = replay_db_opt else {
+        return;
+    };
+    if let Ok(meta) = std::fs::symlink_metadata(db_path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            fail("--replay-db must be a regular non-symlink file");
+        }
+    }
+    let kem_digest: [u8; 32] =
+        Sha3_256::digest(&wire[6..6 + destroyer_core::kem::MLKEM_CT]).into();
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(db_path)
+        .unwrap_or_else(|e| fail(&format!("append --replay-db: {e}")));
+    writeln!(f, "{}", hex_of(&kem_digest).trim())
+        .unwrap_or_else(|e| fail(&format!("write --replay-db: {e}")));
+    let _ = f.sync_all();
+}
+
+fn cmd_mix_peel(args: &[String]) {
+    reject_forbidden_cli(args);
+    let dk_path = get_flag(args, "--dk-file").unwrap_or_else(|| fail("missing --dk-file PATH"));
+    let in_path = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
+    let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
+    let replay_db_opt = get_flag(args, "--replay-db");
+
+    let dk_seed = keystore::read_secret_hex_file(&dk_path, 64)
+        .unwrap_or_else(|e| fail(&format!("--dk-file custody failure: {e:?}")));
+    let dk = destroyer_core::dtn_bundle::DtnMlKemKeypair::decapsulation_key_from_seed(&dk_seed)
+        .unwrap_or_else(|e| fail(&format!("invalid mix decapsulation seed: {e:?}")));
+
+    ensure_non_symlink_regular_input(&in_path, "--in");
+    let wire = std::fs::read(&in_path).unwrap_or_else(|e| fail(&format!("read --in: {e}")));
+    if wire.len() != destroyer_core::mixnet::MIX_PACKET_BYTES {
+        fail("mix-peel REFUSED: packet length != 32768B");
+    }
+
+    let mut cache = load_mix_replay_cache(replay_db_opt.as_deref());
     let outcome = destroyer_core::mixnet::mix_peel_hop(&wire, &dk, &mut cache)
         .unwrap_or_else(|e| fail(&format!("mix-peel REFUSED: {e:?}")));
-
-    if let Some(ref db_path) = replay_db_opt {
-        use std::io::Write;
-        let kem_digest: [u8; 32] = Sha3_256::digest(&wire[6..6 + destroyer_core::kem::MLKEM_CT]).into();
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(db_path)
-            .unwrap_or_else(|e| fail(&format!("append --replay-db: {e}")));
-        writeln!(f, "{}", hex_of(&kem_digest))
-            .unwrap_or_else(|e| fail(&format!("write --replay-db: {e}")));
-        let _ = f.sync_all();
-    }
+    append_mix_replay_digest(replay_db_opt.as_deref(), &wire);
 
     match outcome {
         destroyer_core::mixnet::MixPeelOutcome::Forward {
@@ -6056,6 +6151,10 @@ fn cmd_mix_relay(args: &[String]) {
     reject_forbidden_cli(args);
     let dk_path = get_flag(args, "--dk-file").unwrap_or_else(|| fail("missing --dk-file PATH"));
     let bind_addr = get_flag(args, "--bind").unwrap_or_else(|| fail("missing --bind ADDR"));
+    let replay_db_opt = get_flag(args, "--replay-db");
+    if policy::is_production_env() && replay_db_opt.is_none() {
+        fail("PRODUCTION REFUSAL: mix-relay requires persistent --replay-db PATH under P2P_PRODUCTION=1");
+    }
     let final_dir = get_flag(args, "--final-dir");
     let min_delay_ms: u32 = get_flag(args, "--min-delay-ms")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --min-delay-ms")))
@@ -6086,9 +6185,9 @@ fn cmd_mix_relay(args: &[String]) {
         destroyer_core::dtn_bundle::DtnMlKemKeypair::decapsulation_key_from_seed(&dk_seed)
             .unwrap_or_else(|e| fail(&format!("invalid mix decapsulation seed: {e:?}"))),
     );
-    let cache = std::sync::Arc::new(tokio::sync::Mutex::new(
-        destroyer_core::mixnet::MixReplayCache::new(65_536),
-    ));
+    let cache = std::sync::Arc::new(tokio::sync::Mutex::new(load_mix_replay_cache(
+        replay_db_opt.as_deref(),
+    )));
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -6149,7 +6248,11 @@ fn cmd_mix_relay(args: &[String]) {
             }
             let peel_res = {
                 let mut guard = cache.lock().await;
-                destroyer_core::mixnet::mix_peel_hop(&buf, &dk, &mut guard)
+                let r = destroyer_core::mixnet::mix_peel_hop(&buf, &dk, &mut guard);
+                if r.is_ok() {
+                    append_mix_replay_digest(replay_db_opt.as_deref(), &buf);
+                }
+                r
             };
             let Ok(outcome) = peel_res else {
                 continue;
@@ -6289,6 +6392,304 @@ fn cmd_pir_recover(args: &[String]) {
         replies.len(),
         rec.len()
     );
+}
+
+async fn write_pir_wire<W: tokio::io::AsyncWrite + Unpin>(
+    w: &mut W,
+    data: &[u8],
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    if data.is_empty() || data.len() > 2 * 1024 * 1024 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "PIR wire frame size out of bounds",
+        ));
+    }
+    w.write_all(&(data.len() as u32).to_be_bytes()).await?;
+    w.write_all(data).await?;
+    w.flush().await
+}
+
+async fn read_pir_wire<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R,
+    max_len: usize,
+) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut hdr = [0u8; 4];
+    r.read_exact(&mut hdr).await?;
+    let len = u32::from_be_bytes(hdr) as usize;
+    if len < 10 || len > max_len {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "malformed PIR frame length",
+        ));
+    }
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf).await?;
+    Ok(buf)
+}
+
+fn cmd_pir_server(args: &[String]) {
+    reject_forbidden_cli(args);
+    let store_path = get_flag(args, "--store").unwrap_or_else(|| fail("missing --store PATH"));
+    let record_bytes: usize = get_flag(args, "--record-bytes")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| fail("missing or bad --record-bytes B"));
+    let bind_addr = get_flag(args, "--bind").unwrap_or_else(|| fail("missing --bind ADDR"));
+    let max_requests: u64 = get_flag(args, "--max-requests")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --max-requests")))
+        .unwrap_or(0);
+    let timeout_ms: u64 = get_flag(args, "--timeout-ms")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --timeout-ms")))
+        .unwrap_or(0);
+
+    ensure_non_symlink_regular_input(&store_path, "--store");
+    let meta = std::fs::metadata(&store_path).unwrap_or_else(|e| fail(&format!("stat --store: {e}")));
+    if meta.len() > 64 * 1024 * 1024 {
+        fail("--store exceeds 64 MiB PIR cap");
+    }
+    let store = std::fs::read(&store_path).unwrap_or_else(|e| fail(&format!("read --store: {e}")));
+    if record_bytes == 0
+        || record_bytes > destroyer_core::pir::PIR_MAX_RECORD_BYTES
+        || store.is_empty()
+        || !store.len().is_multiple_of(record_bytes)
+        || (store.len() / record_bytes) > destroyer_core::pir::PIR_MAX_RECORDS
+    {
+        fail("pir-server REFUSED: invalid store dimensions for --record-bytes");
+    }
+    let store_arc = std::sync::Arc::new(store);
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|_| fail("tokio runtime unavailable"));
+
+    rt.block_on(async move {
+        use std::io::Write as _;
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind(&bind_addr)
+            .await
+            .unwrap_or_else(|e| fail(&format!("pir-server bind '{bind_addr}' failed: {e}")));
+        let local_addr = listener
+            .local_addr()
+            .unwrap_or_else(|e| fail(&format!("local_addr: {e}")));
+        println!("pir-server: LISTENING {local_addr}");
+        let _ = std::io::stdout().flush();
+
+        let start = std::time::Instant::now();
+        let mut handled: u64 = 0;
+        let mut tasks = Vec::new();
+
+        loop {
+            if max_requests > 0 && handled >= max_requests {
+                break;
+            }
+            if timeout_ms > 0 && start.elapsed() >= Duration::from_millis(timeout_ms) {
+                break;
+            }
+            tasks.retain(|h: &tokio::task::JoinHandle<()>| !h.is_finished());
+
+            let accept_res = if timeout_ms > 0 {
+                let rem = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
+                if rem.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(rem, listener.accept()).await {
+                    Ok(r) => r,
+                    Err(_) => break,
+                }
+            } else {
+                tokio::select! {
+                    r = listener.accept() => r,
+                    _ = tokio::signal::ctrl_c() => break,
+                }
+            };
+
+            let (mut sock, _) = match accept_res {
+                Ok(pair) => pair,
+                Err(_) => continue,
+            };
+            handled += 1;
+            let store_c = store_arc.clone();
+            tasks.push(tokio::spawn(async move {
+                let Ok(Ok(query)) = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    read_pir_wire(&mut sock, 1_048_576),
+                )
+                .await
+                else {
+                    return;
+                };
+                let Ok(reply) = destroyer_core::pir::pir_eval_store(&store_c, record_bytes, &query)
+                else {
+                    return;
+                };
+                if write_pir_wire(&mut sock, &reply).await.is_ok() {
+                    let _ = sock.shutdown().await;
+                }
+            }));
+        }
+
+        for h in tasks {
+            let _ = h.await;
+        }
+    });
+}
+
+fn cmd_pir_fetch(args: &[String]) {
+    reject_forbidden_cli(args);
+    let mirrors_spec =
+        get_flag(args, "--mirrors").unwrap_or_else(|| fail("missing --mirrors ADDR1,ADDR2"));
+    let num_records: usize = get_flag(args, "--records")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| fail("missing or bad --records N"));
+    let target_index: usize = get_flag(args, "--index")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| fail("missing or bad --index I"));
+    let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
+
+    let mirrors: Vec<String> = mirrors_spec
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if policy::is_production_env() {
+        let unique: std::collections::HashSet<&str> = mirrors.iter().map(String::as_str).collect();
+        if unique.len() != mirrors.len() {
+            fail("PRODUCTION REFUSAL: pir-fetch requires distinct non-colluding mirror endpoints");
+        }
+    }
+
+    let queries =
+        destroyer_core::pir::pir_generate_queries(num_records, target_index, mirrors.len())
+            .unwrap_or_else(|e| fail(&format!("pir-fetch query failed: {e:?}")));
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|_| fail("tokio runtime unavailable"));
+
+    let replies: Vec<Vec<u8>> = rt.block_on(async move {
+        let mut handles = Vec::with_capacity(mirrors.len());
+        for (addr, q) in mirrors.into_iter().zip(queries.into_iter()) {
+            handles.push(tokio::spawn(async move {
+                let mut sock = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    tokio::net::TcpStream::connect(&addr),
+                )
+                .await
+                .map_err(|_| format!("timeout connecting to PIR mirror '{addr}'"))?
+                .map_err(|e| format!("failed connecting to PIR mirror '{addr}': {e}"))?;
+
+                write_pir_wire(&mut sock, &q)
+                    .await
+                    .map_err(|e| format!("failed sending query to '{addr}': {e}"))?;
+
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    read_pir_wire(&mut sock, 2 * 1024 * 1024),
+                )
+                .await
+                .map_err(|_| format!("timeout reading reply from PIR mirror '{addr}'"))?
+                .map_err(|e| format!("failed reading reply from '{addr}': {e}"))
+            }));
+        }
+
+        let mut out = Vec::with_capacity(handles.len());
+        for h in handles {
+            let reply = h
+                .await
+                .unwrap_or_else(|e| fail(&format!("PIR mirror worker panicked: {e}")))
+                .unwrap_or_else(|e| fail(&e));
+            out.push(reply);
+        }
+        out
+    });
+
+    let rec = destroyer_core::pir::pir_recover(&replies)
+        .unwrap_or_else(|e| fail(&format!("pir-fetch XOR recovery failed: {e:?}")));
+    write_exclusive_regular_file(&out_path, &rec, "--out");
+    println!(
+        "pir-fetch: SUCCESS servers={} bytes={} out={out_path}",
+        replies.len(),
+        rec.len()
+    );
+}
+
+fn probe_tpm2_present() -> bool {
+    #[cfg(windows)]
+    {
+        destroyer_core::tpm_nv::WindowsTbsTransport::is_available()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dev = std::path::Path::new("/dev/tpmrm0").exists()
+            || std::path::Path::new("/dev/tpm0").exists();
+        if !dev {
+            return false;
+        }
+        let tp = destroyer_core::tpm_nv::ToolPaths::from_env();
+        std::process::Command::new(&tp.pcrread)
+            .arg("sha256:0")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+    #[cfg(all(not(windows), not(target_os = "linux")))]
+    {
+        false
+    }
+}
+
+fn cmd_production_check(args: &[String]) {
+    reject_forbidden_cli(args);
+    let strict_hw = has_flag(args, "--strict-hardware");
+    let no_lab_surfaces = !cfg!(feature = "lab-surfaces");
+    if !no_lab_surfaces {
+        fail("PRODUCTION REFUSAL: binary compiled with --features lab-surfaces; rebuild with --no-default-features");
+    }
+
+    cmd_selftest();
+    let harden = destroyer_core::os_hardening::harden_process(true);
+    let prod_env = policy::is_production_env();
+    let tpm2_present = probe_tpm2_present();
+
+    let hsm_cfg = destroyer_core::auth::HsmConfig::from_env();
+    let (pkcs11_token_present, pkcs11_serial, pkcs11_detail) =
+        match destroyer_core::auth::HsmSession::open(&hsm_cfg) {
+            Ok(sess) => (
+                true,
+                sess.token_serial().map(str::to_string),
+                format!("{:?}", sess.device_type()),
+            ),
+            Err(e) => (false, None, format!("{e}")),
+        };
+
+    let tor_bin = find_tor_bridge_binary(args);
+    let tor_bridge_present = tor_bin.is_file();
+
+    let summary = serde_json::json!({
+        "no_lab_surfaces": no_lab_surfaces,
+        "crypto_selftest": true,
+        "os_hardening_dumps_suppressed": harden.dumps_suppressed,
+        "os_hardening_dynamic_code_prohibited": harden.dynamic_code_prohibited,
+        "os_hardening_extension_points_disabled": harden.extension_points_disabled,
+        "production_env": prod_env,
+        "tpm2_present": tpm2_present,
+        "pkcs11_token_present": pkcs11_token_present,
+        "pkcs11_serial": pkcs11_serial,
+        "pkcs11_detail": pkcs11_detail,
+        "tor_bridge_present": tor_bridge_present,
+        "tor_bridge_path": tor_bin.display().to_string(),
+        "accredited_government_ato": false
+    });
+    println!("{summary}");
+
+    if strict_hw && (!prod_env || !tpm2_present || !pkcs11_token_present || !tor_bridge_present) {
+        fail(&format!(
+            "STRICT HARDWARE REFUSAL: prod_env={prod_env} tpm2_present={tpm2_present} pkcs11_token_present={pkcs11_token_present} tor_bridge_present={tor_bridge_present}"
+        ));
+    }
 }
 
 fn cmd_auth_tpm_seal(args: &[String]) {
@@ -6726,6 +7127,9 @@ fn main() {
         "pir-query" => cmd_pir_query(&args[2..]),
         "pir-serve" => cmd_pir_serve(&args[2..]),
         "pir-recover" => cmd_pir_recover(&args[2..]),
+        "pir-server" => cmd_pir_server(&args[2..]),
+        "pir-fetch" => cmd_pir_fetch(&args[2..]),
+        "production-check" => cmd_production_check(&args[2..]),
         "zeroize" | "purge" => cmd_zeroize(&args[2..]),
         "selftest" => cmd_selftest(),
         "-h" | "--help" | "help" => usage(),
