@@ -21,7 +21,7 @@ import json
 import hashlib
 import logging
 from pathlib import Path
-from typing import Dict, List, Tuple, Any
+from typing import Dict, List, Tuple, Any, Optional
 from datetime import datetime
 
 # Configure logging
@@ -48,8 +48,9 @@ class SecurityValidator:
         'RC4', 'DES', '3DES', 'ML-KEM-512', 'ML-KEM-768'
     }
     
-    def __init__(self, strict_mode: bool = False):
+    def __init__(self, strict_mode: bool = False, config_path: Optional[str] = None):
         self.strict_mode = strict_mode
+        self.config_path = config_path
         self.results: List[Dict[str, Any]] = []
         self.passed = 0
         self.failed = 0
@@ -84,9 +85,13 @@ class SecurityValidator:
         """Validate security configuration."""
         log.info("\n=== Configuration Validation ===")
         
-        config_path = Path('config.json')
+        config_path = (
+            Path(self.config_path)
+            if self.config_path
+            else (Path('config.json') if Path('config.json').exists() else Path('config_production.json'))
+        )
         if not config_path.exists():
-            return self.check("Config File", False, "config.json not found", critical=True)
+            return self.check("Config File", False, f"{config_path} not found", critical=True)
         
         try:
             with open(config_path) as f:
@@ -303,11 +308,13 @@ def main():
     parser = argparse.ArgumentParser(description='Military Security Validator')
     parser.add_argument('--strict', action='store_true', 
                         help='Enable strict validation mode')
+    parser.add_argument('--config', default=None,
+                        help='Optional config JSON path (defaults to config.json or config_production.json)')
     parser.add_argument('--report', action='store_true',
                         help='Generate JSON report')
     args = parser.parse_args()
     
-    validator = SecurityValidator(strict_mode=args.strict)
+    validator = SecurityValidator(strict_mode=args.strict, config_path=args.config)
     success = validator.run_all_validations()
     
     if args.report:

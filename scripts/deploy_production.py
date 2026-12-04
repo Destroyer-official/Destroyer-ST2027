@@ -334,9 +334,12 @@ class ProductionDeployer:
             return False
         
         try:
+            cmd = [sys.executable, 'security_validator.py', '--strict']
+            if self.check_only and not Path('config.json').exists() and Path('config_production.json').exists():
+                cmd.extend(['--config', 'config_production.json'])
             # AUDITED (B603): list-form argv (shell=False by default), zero shell=True repo-wide (verified)
             result = subprocess.run(  # nosec: B603
-                [sys.executable, 'security_validator.py', '--strict'],
+                cmd,
                 capture_output=True,
                 text=True,
                 timeout=60
@@ -347,7 +350,10 @@ class ProductionDeployer:
                 return True
             else:
                 self.log_error("Security validation failed")
-                print(result.stdout)
+                if result.stdout:
+                    print(result.stdout)
+                if result.stderr:
+                    print(result.stderr)
                 return False
         except subprocess.TimeoutExpired:
             self.log_error("Security validation timed out")
