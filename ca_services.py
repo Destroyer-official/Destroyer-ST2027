@@ -871,11 +871,12 @@ class CAExchange:
             try:
                 mldsa_oid = x509.ObjectIdentifier("1.3.6.1.4.1.61443.1.204.1")
                 cert_builder = cert_builder.add_extension(
-                    x509.UnrecognizedExtension(mldsa_oid, self.pq_mldsa_public_key),
+                    x509.UnrecognizedExtension(mldsa_oid, bytes(self.pq_mldsa_public_key)),
                     critical=False
                 )
             except Exception as ext_err:
-                ca_logger.debug(f"Could not append ML-DSA-87 extension: {ext_err}")
+                ca_logger.error(f"Could not append ML-DSA-87 extension: {ext_err}")
+                raise SecurityError(f"Failed to embed mandatory ML-DSA-87 identity extension: {ext_err}") from ext_err
 
         cert_builder = cert_builder.add_extension(
             x509.BasicConstraints(ca=True, path_length=0),
@@ -1469,7 +1470,15 @@ class CAExchange:
                         # local in_memory flags describe OUR storage, not the
                         # peer: they must NEVER disable PEER continuity checks.
                         # (Old code skipped pinning for those too: fixed.)
-                        loopback_allowed = os.environ.get("P2P_ALLOW_LOOPBACK", "").lower() in ("true", "1", "yes")
+                        try:
+                            from production_gate import is_production as _pg_is_prod
+                            _in_prod = _pg_is_prod()
+                        except Exception:
+                            _in_prod = True
+                        loopback_allowed = (
+                            not _in_prod
+                            and os.environ.get("P2P_ALLOW_LOOPBACK", "").lower() in ("true", "1", "yes")
+                        )
                         is_loopback = (
                             self._is_local_or_loopback(peer_host)
                             and loopback_allowed
@@ -2259,6 +2268,14 @@ class CAExchange:
             return True
 
         if hostname not in self.hpkp_pins:
+            try:
+                from production_gate import is_production as _pg_is_prod
+                _in_prod = _pg_is_prod()
+            except Exception:
+                _in_prod = True
+            if _in_prod:
+                ca_logger.error(f"FAIL-CLOSED: No HPKP pins found for {hostname} while HPKP is enabled in production.")
+                return False
             ca_logger.warning(f"No HPKP pins found for {hostname}, skipping verification.")
             return True
 

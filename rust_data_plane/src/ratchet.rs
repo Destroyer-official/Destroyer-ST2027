@@ -388,7 +388,11 @@ impl PcsRatchet {
     ) -> Result<[u8; AUTH_TAG_32_LEN], CoreError> {
         use hmac::{Hmac, Mac};
         type HmacSha384 = Hmac<sha2::Sha384>;
-        let auth_key = hkdf32(root, DOMAIN_EPOCH_AUTH_KEY, b"ST2027-EPOCH-REKEY-AUTH-HYBRID-V2")?;
+        let auth_key = hkdf32(
+            root,
+            DOMAIN_EPOCH_AUTH_KEY,
+            b"ST2027-EPOCH-REKEY-AUTH-HYBRID-V2",
+        )?;
         let mut mac = <HmacSha384 as hmac::digest::KeyInit>::new_from_slice(&auth_key)
             .map_err(|_| CoreError::Malformed)?;
         mac.update(&epoch.to_be_bytes());
@@ -491,10 +495,10 @@ impl PcsRatchet {
         self.bundle = fresh_bundle;
         self.reset_rollover_counters();
 
-        Ok(InBandEpochRekeyPayload::new(
-            next_epoch, eph_p_pub, ct, next_p_pub, next_ek, tag,
+        Ok(
+            InBandEpochRekeyPayload::new(next_epoch, eph_p_pub, ct, next_p_pub, next_ek, tag)
+                .to_bytes(),
         )
-        .to_bytes())
     }
 
     /// Build a signed/authenticated Frame Type 0x07 IN_BAND_EPOCH_REKEY payload.
@@ -583,10 +587,7 @@ impl PcsRatchet {
     pub fn build_in_band_epoch_rekey_auto(
         &mut self,
     ) -> Result<[u8; IN_BAND_REKEY_PAYLOAD_LEN], CoreError> {
-        let peer_adv = self
-            .peer_bundle
-            .clone()
-            .ok_or(CoreError::AuthRequired)?;
+        let peer_adv = self.peer_bundle.clone().ok_or(CoreError::AuthRequired)?;
         self.build_in_band_epoch_rekey(&peer_adv.p_pub, &peer_adv.ek)
     }
 
@@ -1019,7 +1020,9 @@ mod tests {
         assert_eq!(bytes, 640_000);
 
         // Alice triggers in-band continuous epoch rekey (Frame Type 0x07)
-        let rekey_payload = alice.build_in_band_epoch_rekey(&bob_adv.p_pub, &bob_adv.ek).unwrap();
+        let rekey_payload = alice
+            .build_in_band_epoch_rekey(&bob_adv.p_pub, &bob_adv.ek)
+            .unwrap();
         assert_eq!(rekey_payload.len(), IN_BAND_REKEY_PAYLOAD_LEN);
         assert_eq!(alice.epoch(), 1);
         assert!(!alice.needs_rollover(), "counters reset after rollover");
@@ -1056,7 +1059,9 @@ mod tests {
         assert_eq!(parsed.epoch, 1);
         // Attacker does NOT have Bob's private (P-384, ML-KEM-1024) decapsulation bundle.
         let fake_bundle = EphemeralKeys::generate().unwrap();
-        let fake_hybrid_ss = fake_bundle.decapsulate(&parsed.eph_p_pub, &parsed.ct).unwrap();
+        let fake_hybrid_ss = fake_bundle
+            .decapsulate(&parsed.eph_p_pub, &parsed.ct)
+            .unwrap();
         let fake_root_1 =
             PcsRatchet::hkdf_epoch_root(&stolen_root_0, &fake_hybrid_ss[..], 1).unwrap();
         let fake_chain_1 = hkdf32(&fake_root_1, DOMAIN_RATCHET_CHAIN, &1u32.to_be_bytes()).unwrap();
@@ -1094,7 +1099,9 @@ mod tests {
             "must trigger rollover when byte threshold reached"
         );
 
-        let rekey_payload = alice.build_in_band_epoch_rekey(&bob_adv.p_pub, &bob_adv.ek).unwrap();
+        let rekey_payload = alice
+            .build_in_band_epoch_rekey(&bob_adv.p_pub, &bob_adv.ek)
+            .unwrap();
 
         // 1. Tampered AuthTag fails closed
         let mut tampered_payload = rekey_payload;
@@ -1169,7 +1176,10 @@ mod tests {
         let authentic = alice
             .build_in_band_epoch_rekey_signed(&bob_adv.p_pub, &bob_adv.ek, Some(&signer_alice))
             .unwrap();
-        assert_eq!(authentic.len(), crate::frame::IN_BAND_REKEY_AUTH_PAYLOAD_LEN);
+        assert_eq!(
+            authentic.len(),
+            crate::frame::IN_BAND_REKEY_AUTH_PAYLOAD_LEN
+        );
         assert!(bob.process_in_band_epoch_rekey(&authentic).is_ok());
         assert_eq!(bob.epoch(), 1);
     }

@@ -1,5 +1,5 @@
 {
-  "timestamp_utc": "2026-12-05T06:59:01.734984+00:00",
+  "timestamp_utc": "2026-12-05T09:24:12.285109+00:00",
   "verification_standard": "Reproducible Build / NIST SP 800-161 / FIPS 140-3 (SLSA L3 CI target per R28)",
   "binaries": {
     "oqs.dll": {
@@ -31,12 +31,12 @@
       "sha3_512": "7bdc062e7ba86a838264ee499f7d691d8425f781b0ff50afb25676b6e2f7fa3e75500ff8a1b7044644d3e997358f1410e24894b4f8a14dee37f98b36dbceb3ba"
     },
     "cnsa2_policy_engine.py": {
-      "size_bytes": 36770,
-      "sha3_512": "994725fdee6bc05a33ef07c1cb26736b25a47639b35b405875842ae21fb1a5c362fc792b1e966db32bd66db39dfd3164a09e1e47550989120a14eea9cf8dc510"
+      "size_bytes": 36085,
+      "sha3_512": "7f2d5b408815ff058904aaeae481a6ae78e5a61c733ecdea68df21b12d016c0f5a13ad94a4a8e1033f6669ca97c14aa63119995c2de9f26704558329a1597967"
     },
     "audit_logging_system.py": {
-      "size_bytes": 56559,
-      "sha3_512": "dd84f55a2864bc2e4dedadce37a67f7c9e77221da26c420bcb64a846373ab4ba94c009fa90317f9d3abc7b69d4c0f2cd4d52a11019caf57c13b02ba9a1cb0e39"
+      "size_bytes": 55618,
+      "sha3_512": "e80c0a4064214c67f6cd9616e92ec293b583ce8f44433dec95ef8dc88966724240550eb9f05ff8db1d9d8b4e485c725935cc44531b50bafb22737cfc1e800dce"
     },
     "pqc_algorithms.py": {
       "size_bytes": 342793,
@@ -65,8 +65,8 @@
     "trusted_anchor_verified": true
   },
   "overall_status": "PASS",
-  "source_tree_merkle_root": "a684e2f6faa9fe29f869cc15210b3f84b5dd9475ca9114e69fc30933ce32a76a2c7e6c4cf6ec44cda92880539a303fdf9037248812f6d0bea91ecfd686a17f5d",
-  "full_source_merkle_root": "7cfb770c342693765ecc35b0fda3c0b4858cbbcbfafcc28ee68be639b4ec631ddf60de78fb650be646bbac3a51cbca86cb9b4c6c33fa426c1ba69e53f0089f55",
+  "source_tree_merkle_root": "63510adec95d58b5c959124b98cde9438d9f8672a99bc3b98b076df3236b016e0c53bd3c6617652a155aa16174b28100c4a2ab89adb239396c430ffa23145868",
+  "full_source_merkle_root": "bd5f0f3fcf9d08f07373a8820e69d4e94333604340e1d16b0864dd1c28eda786fd8f64a2a5af9f8925e0058670b563ebaa53ac864cef932503c11453164da267",
   "full_source_file_count": 63,
   "full_source_scope_description": "Authoritative Sovereign Data Plane (55 pure Rust modules) + Python Core Security Engine + Production Configuration",
   "critical_modules_manifest": {

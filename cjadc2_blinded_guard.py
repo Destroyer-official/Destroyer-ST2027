@@ -72,9 +72,33 @@ class BlindedClearanceToken:
     """Represents a cryptographically blinded clearance or classification label."""
 
     def __init__(self, level: SecurityLevel, compartments: int = 0, salt: Optional[bytes] = None):
+        import hashlib
         self.level = level
         self.compartments = compartments
         self.salt = salt if salt is not None else secrets.token_bytes(32)
+        if len(self.salt) != 32:
+            raise ValueError("BlindedClearanceToken salt must be 32 bytes")
+        self.level_commitment = hashlib.sha256(
+            b"BLINDED_CDS_LEVEL_V1" + bytes([int(level)]) + self.salt
+        ).digest()
+        self.compartment_commitment = hashlib.sha256(
+            b"BLINDED_CDS_COMPARTMENT_V1" + int(compartments).to_bytes(4, "big") + self.salt
+        ).digest()
+
+    def verify_commitment(self) -> bool:
+        import hashlib
+        import hmac
+        if len(self.salt) != 32:
+            return False
+        exp_lvl = hashlib.sha256(
+            b"BLINDED_CDS_LEVEL_V1" + bytes([int(self.level)]) + self.salt
+        ).digest()
+        exp_comp = hashlib.sha256(
+            b"BLINDED_CDS_COMPARTMENT_V1" + int(self.compartments).to_bytes(4, "big") + self.salt
+        ).digest()
+        return hmac.compare_digest(exp_lvl, self.level_commitment) and hmac.compare_digest(
+            exp_comp, self.compartment_commitment
+        )
 
     def export_token(self) -> Tuple[int, int, bytes]:
         return int(self.level), self.compartments, self.salt
@@ -87,8 +111,11 @@ class BlindedCrossDomainGuard:
     """
 
     def __init__(self, guard_id: str = "CJADC2-GUARD-PRIMARY", filter_key: Optional[bytes] = None):
+        import hashlib
         self.guard_id = guard_id
         self.filter_key = filter_key if filter_key is not None else secrets.token_bytes(32)
+        self._token_key = hashlib.sha256(b"BLINDED_CDS_TOKEN_KEY_V1" + self.filter_key).digest()
+        self._attest_key = hashlib.sha256(b"BLINDED_CDS_ATTEST_KEY_V1" + self.filter_key).digest()
         if IS_NATIVE:
             self._core = CoreBlindedCds(guard_id, list(self.filter_key))
         else:
@@ -103,13 +130,13 @@ class BlindedCrossDomainGuard:
             self._patterns.add(pattern.strip().lower())
 
     def blind_token(self, token: str) -> bytes:
-        """Blinds a word token using the Guard's HMAC filter key."""
+        """Blinds a word token using the Guard's domain-separated HMAC token key."""
         if self._core is not None:
             return bytes(self._core.blind_token(token))
         else:
             import hmac
             import hashlib
-            return hmac.new(self.filter_key, token.strip().lower().encode("utf-8"), hashlib.sha256).digest()
+            return hmac.new(self._token_key, token.strip().lower().encode("utf-8"), hashlib.sha256).digest()
 
     def tokenize_and_blind(self, text: str) -> List[bytes]:
         """
@@ -183,6 +210,9 @@ class BlindedCrossDomainGuard:
                     raise CrossDomainGuardError(err_msg) from e
 
         # Python fallback implementation
+        if not source_label.verify_commitment() or not target_clearance.verify_commitment():
+            raise CrossDomainGuardError("Invalid blinding token commitment")
+
         # Bell-LaPadula check: target clearance must dominate source classification
         if int(target_clearance.level) < int(source_label.level):
             raise ClearanceDominanceError(f"Target level {target_clearance.level} < source level {source_label.level}")
@@ -190,17 +220,23 @@ class BlindedCrossDomainGuard:
         if (source_label.compartments & ~target_clearance.compartments) != 0:
             raise ClearanceDominanceError("Target does not hold required compartments")
 
-        # Dirty word check
+        # Dirty word check (never echo secret matched keyword in error string)
         for token_hash in blinded_tokens:
             for pat in self._patterns:
                 if token_hash == self.blind_token(pat):
-                    raise DirtyWordViolationError(f"Prohibited pattern detected in blinded stream: {pat}")
+                    raise DirtyWordViolationError(
+                        f"Prohibited pattern detected in blinded stream: blinded_match_0x{token_hash[:8].hex()}"
+                    )
 
-        # Generate attestation
+        # Generate attestation under domain-separated attestation subkey
         import hashlib
         import hmac
         payload_hash = hashlib.sha256(payload_ciphertext).digest()
-        mac = hmac.new(self.filter_key, b"CDS_EGRESS_ATTESTATION_V1" + payload_hash + source_enclave.encode() + target_enclave.encode() + bytes([int(target_clearance.level)]) + ts.to_bytes(8, "big"), hashlib.sha256).digest()
+        mac = hmac.new(
+            self._attest_key,
+            b"CDS_EGRESS_ATTESTATION_V1" + payload_hash + source_enclave.encode() + target_enclave.encode() + bytes([int(target_clearance.level)]) + ts.to_bytes(8, "big"),
+            hashlib.sha256,
+        ).digest()
 
         attestation = {
             "payload_sha256": list(payload_hash),
@@ -221,11 +257,17 @@ class BlindedCrossDomainGuard:
                 import hashlib
                 import hmac
                 att = json.loads(attestation_bytes.decode("utf-8"))
-                actual_hash = hashlib.sha256(payload_ciphertext).digest()
-                if bytes(att["payload_sha256"]) != actual_hash:
+                ts = int(att["timestamp_epoch_secs"])
+                if ts <= 0:
                     return False
-                ts = att["timestamp_epoch_secs"]
-                expected_mac = hmac.new(self.filter_key, b"CDS_EGRESS_ATTESTATION_V1" + actual_hash + att["source_enclave_id"].encode() + att["target_enclave_id"].encode() + bytes([att["clearance_level"]]) + ts.to_bytes(8, "big"), hashlib.sha256).digest()
+                actual_hash = hashlib.sha256(payload_ciphertext).digest()
+                if not hmac.compare_digest(bytes(att["payload_sha256"]), actual_hash):
+                    return False
+                expected_mac = hmac.new(
+                    self._attest_key,
+                    b"CDS_EGRESS_ATTESTATION_V1" + actual_hash + att["source_enclave_id"].encode() + att["target_enclave_id"].encode() + bytes([att["clearance_level"]]) + ts.to_bytes(8, "big"),
+                    hashlib.sha256,
+                ).digest()
                 return hmac.compare_digest(expected_mac, bytes(att["guard_hmac_attestation"]))
             except Exception:
                 return False

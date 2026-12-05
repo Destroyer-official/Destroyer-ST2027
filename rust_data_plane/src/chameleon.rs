@@ -63,16 +63,32 @@ impl fmt::Display for ChameleonError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PacketTooShort { needed, got } => {
-                write!(f, "chameleon: packet too short (needed {needed}B, got {got}B)")
+                write!(
+                    f,
+                    "chameleon: packet too short (needed {needed}B, got {got}B)"
+                )
             }
-            Self::InvalidRtpVersion(v) => write!(f, "chameleon: invalid RTP version {v} (expected 2)"),
+            Self::InvalidRtpVersion(v) => {
+                write!(f, "chameleon: invalid RTP version {v} (expected 2)")
+            }
             Self::InvalidPayloadType { expected, got } => {
-                write!(f, "chameleon: payload type mismatch (expected {expected}, got {got})")
+                write!(
+                    f,
+                    "chameleon: payload type mismatch (expected {expected}, got {got})"
+                )
             }
             Self::InvalidQuicHeader(msg) => write!(f, "chameleon: invalid QUIC header: {msg}"),
-            Self::InvalidQuicVersion(v) => write!(f, "chameleon: unsupported QUIC version 0x{v:08x}"),
-            Self::CorruptedLength { cell_len, packet_len } => {
-                write!(f, "chameleon: cell length {cell_len} exceeds packet bounds {packet_len}")
+            Self::InvalidQuicVersion(v) => {
+                write!(f, "chameleon: unsupported QUIC version 0x{v:08x}")
+            }
+            Self::CorruptedLength {
+                cell_len,
+                packet_len,
+            } => {
+                write!(
+                    f,
+                    "chameleon: cell length {cell_len} exceeds packet bounds {packet_len}"
+                )
             }
             Self::BufferUnderflow => write!(f, "chameleon: buffer underflow parsing varint/frame"),
             Self::ReplayDetected(seq) => write!(f, "chameleon: replay detected for sequence {seq}"),
@@ -136,6 +152,27 @@ impl ChameleonReplayGuard {
             window: [0u64; 16],
             enabled,
         }
+    }
+
+    /// Non-mutating anti-replay window check (used before packet frame parsing).
+    pub fn check(&self, seq: u64) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        if seq == 0 && self.max_seq == 0 && self.window[0] == 0 {
+            return true;
+        }
+        if seq > self.max_seq {
+            return true;
+        }
+        let diff = self.max_seq - seq;
+        if diff >= 1024 {
+            return false;
+        }
+        let word_idx = (diff / 64) as usize;
+        let bit_idx = (diff % 64) as usize;
+        let mask = 1u64 << bit_idx;
+        (self.window[word_idx] & mask) == 0
     }
 
     /// Check if packet number is valid and update the anti-replay window.
@@ -473,15 +510,25 @@ impl WebRtcMorpher {
             });
         }
 
-        // Sequence number anti-replay verification
-        let seq = u16::from_be_bytes([packet[2], packet[3]]) as u64;
-        if !self.replay_guard.check_and_update(seq) {
+        let raw_seq = u16::from_be_bytes([packet[2], packet[3]]) as u64;
+        let low_max = self.replay_guard.max_seq & 0xFFFF;
+        let high_cycles = self.replay_guard.max_seq >> 16;
+        let seq = if self.replay_guard.max_seq > 0 && raw_seq < 1024 && low_max > 64512 {
+            ((high_cycles + 1) << 16) | raw_seq
+        } else {
+            (high_cycles << 16) | raw_seq
+        };
+        if !self.replay_guard.check(seq) {
             self.telemetry.replay_drops += 1;
             return Err(ChameleonError::ReplayDetected(seq));
         }
 
         // Check if this is an Opus DTX / Comfort Noise packet (absorbed chaff)
         if packet[12] == OPUS_DTX_CHAFF_TOC {
+            if !self.replay_guard.check_and_update(seq) {
+                self.telemetry.replay_drops += 1;
+                return Err(ChameleonError::ReplayDetected(seq));
+            }
             return Ok(Vec::new()); // Chaff absorbed cleanly
         }
 
@@ -501,6 +548,10 @@ impl WebRtcMorpher {
         }
 
         let extracted = packet[15..15 + cell_len].to_vec();
+        if !self.replay_guard.check_and_update(seq) {
+            self.telemetry.replay_drops += 1;
+            return Err(ChameleonError::ReplayDetected(seq));
+        }
         self.telemetry.packets_demorphed += 1;
         self.telemetry.bytes_demorphed += extracted.len() as u64;
 
@@ -539,6 +590,7 @@ impl WebRtcMorpher {
 #[derive(Debug, Clone)]
 pub struct QuicMorpher {
     pub dcid: Vec<u8>,
+    pub pin_dcid: bool,
     pub packet_number: u32,
     pub spin_bit: bool,
     pub key_phase: bool,
@@ -562,6 +614,7 @@ impl QuicMorpher {
 
         Self {
             dcid,
+            pin_dcid: false,
             packet_number: 1,
             spin_bit: false,
             key_phase: false,
@@ -578,6 +631,7 @@ impl QuicMorpher {
     /// Set a custom Destination Connection ID (DCID).
     pub fn with_dcid(mut self, dcid: &[u8]) -> Self {
         self.dcid = dcid.to_vec();
+        self.pin_dcid = true;
         self
     }
 
@@ -604,10 +658,7 @@ impl QuicMorpher {
         let mut packet = Vec::with_capacity(self.target_size.max(cell.len() + 64));
 
         // RFC 9000 / RFC 9369 1-RTT Short Header
-        let first_byte = 0x40
-            | ((self.spin_bit as u8) << 5)
-            | ((self.key_phase as u8) << 2)
-            | 0x03; // 4-byte packet number
+        let first_byte = 0x40 | ((self.spin_bit as u8) << 5) | ((self.key_phase as u8) << 2) | 0x03; // 4-byte packet number
         packet.push(first_byte);
 
         // Destination Connection ID (DCID)
@@ -640,10 +691,7 @@ impl QuicMorpher {
         let target = target_len.unwrap_or(self.target_size);
         let mut packet = Vec::with_capacity(target);
 
-        let first_byte = 0x40
-            | ((self.spin_bit as u8) << 5)
-            | ((self.key_phase as u8) << 2)
-            | 0x03;
+        let first_byte = 0x40 | ((self.spin_bit as u8) << 5) | ((self.key_phase as u8) << 2) | 0x03;
         packet.push(first_byte);
         packet.extend_from_slice(&self.dcid);
         packet.extend_from_slice(&self.packet_number.to_be_bytes());
@@ -698,14 +746,21 @@ impl QuicMorpher {
             });
         }
 
-        // Anti-replay check on QUIC packet number
+        if self.pin_dcid && !crate::ct::ct_eq(&packet[1..1 + dcid_len], &self.dcid) {
+            self.telemetry.malformed_drops += 1;
+            return Err(ChameleonError::InvalidQuicHeader(
+                "destination connection ID mismatch".to_string(),
+            ));
+        }
+
+        // Non-mutating anti-replay check on QUIC packet number; commit ONLY after full parse
         let pn_slice = &packet[1 + dcid_len..header_len];
         let mut pn_bytes = [0u8; 8];
         let start = 8 - pn_len;
         pn_bytes[start..].copy_from_slice(pn_slice);
         let pn = u64::from_be_bytes(pn_bytes);
 
-        if !self.replay_guard.check_and_update(pn) {
+        if !self.replay_guard.check(pn) {
             self.telemetry.replay_drops += 1;
             return Err(ChameleonError::ReplayDetected(pn));
         }
@@ -752,6 +807,10 @@ impl QuicMorpher {
                 }
 
                 let extracted = packet[offset..offset + data_len].to_vec();
+                if !self.replay_guard.check_and_update(pn) {
+                    self.telemetry.replay_drops += 1;
+                    return Err(ChameleonError::ReplayDetected(pn));
+                }
                 self.telemetry.packets_demorphed += 1;
                 self.telemetry.bytes_demorphed += extracted.len() as u64;
 
@@ -770,6 +829,10 @@ impl QuicMorpher {
                     });
                 }
                 let extracted = packet[offset..offset + data_len].to_vec();
+                if !self.replay_guard.check_and_update(pn) {
+                    self.telemetry.replay_drops += 1;
+                    return Err(ChameleonError::ReplayDetected(pn));
+                }
                 self.telemetry.packets_demorphed += 1;
                 self.telemetry.bytes_demorphed += extracted.len() as u64;
 
@@ -783,6 +846,10 @@ impl QuicMorpher {
         }
 
         // Only PADDING or PING frames were present (cover traffic absorbed)
+        if !self.replay_guard.check_and_update(pn) {
+            self.telemetry.replay_drops += 1;
+            return Err(ChameleonError::ReplayDetected(pn));
+        }
         Ok(Vec::new())
     }
 
@@ -790,7 +857,10 @@ impl QuicMorpher {
     fn demorph_long_header(&mut self, packet: &[u8]) -> Result<Vec<u8>, ChameleonError> {
         if packet.len() < 7 {
             self.telemetry.malformed_drops += 1;
-            return Err(ChameleonError::PacketTooShort { needed: 7, got: packet.len() });
+            return Err(ChameleonError::PacketTooShort {
+                needed: 7,
+                got: packet.len(),
+            });
         }
         let version = u32::from_be_bytes(packet[1..5].try_into().unwrap());
         if version != QUIC_V2_VERSION && version != QUIC_V1_VERSION {
@@ -836,7 +906,10 @@ impl QuicMorpher {
                     packet.len().saturating_sub(offset)
                 };
                 if offset + data_len > packet.len() {
-                    return Err(ChameleonError::CorruptedLength { cell_len: data_len, packet_len: packet.len() });
+                    return Err(ChameleonError::CorruptedLength {
+                        cell_len: data_len,
+                        packet_len: packet.len(),
+                    });
                 }
                 let extracted = packet[offset..offset + data_len].to_vec();
                 self.telemetry.packets_demorphed += 1;
@@ -932,7 +1005,10 @@ impl ChameleonEngine {
 
         // WebRTC RTP packets have Version 2 (packet[0] >> 6 == 2, i.e. 0x80..0xBF)
         // and standard Opus dynamic payload type 111 (0x6F) in byte 1.
-        if (packet[0] >> 6) == 2 && packet.len() >= WEBRTC_MORPH_OVERHEAD && (packet[1] & 0x7F) == self.webrtc.payload_type {
+        if (packet[0] >> 6) == 2
+            && packet.len() >= WEBRTC_MORPH_OVERHEAD
+            && (packet[1] & 0x7F) == self.webrtc.payload_type
+        {
             return self.webrtc.demorph(packet);
         }
 
@@ -946,7 +1022,9 @@ impl ChameleonEngine {
             return self.quic.demorph(packet);
         }
 
-        Err(ChameleonError::Malformed("unrecognized packet framing".to_string()))
+        Err(ChameleonError::Malformed(
+            "unrecognized packet framing".to_string(),
+        ))
     }
 
     /// Aggregated telemetry across both morpher subsystems.
@@ -955,11 +1033,15 @@ impl ChameleonEngine {
             ChameleonProfile::WebRtc => self.webrtc.get_telemetry(),
             ChameleonProfile::QuicV2 => self.quic.get_telemetry(),
         };
-        t.packets_morphed = self.webrtc.telemetry.packets_morphed + self.quic.telemetry.packets_morphed;
-        t.packets_demorphed = self.webrtc.telemetry.packets_demorphed + self.quic.telemetry.packets_demorphed;
+        t.packets_morphed =
+            self.webrtc.telemetry.packets_morphed + self.quic.telemetry.packets_morphed;
+        t.packets_demorphed =
+            self.webrtc.telemetry.packets_demorphed + self.quic.telemetry.packets_demorphed;
         t.bytes_morphed = self.webrtc.telemetry.bytes_morphed + self.quic.telemetry.bytes_morphed;
-        t.bytes_demorphed = self.webrtc.telemetry.bytes_demorphed + self.quic.telemetry.bytes_demorphed;
-        t.malformed_drops = self.webrtc.telemetry.malformed_drops + self.quic.telemetry.malformed_drops;
+        t.bytes_demorphed =
+            self.webrtc.telemetry.bytes_demorphed + self.quic.telemetry.bytes_demorphed;
+        t.malformed_drops =
+            self.webrtc.telemetry.malformed_drops + self.quic.telemetry.malformed_drops;
         t.replay_drops = self.webrtc.telemetry.replay_drops + self.quic.telemetry.replay_drops;
         t.chaff_emitted = self.webrtc.telemetry.chaff_emitted + self.quic.telemetry.chaff_emitted;
         t
@@ -1063,7 +1145,9 @@ mod tests {
 
     #[test]
     fn test_quic_varint_encode_decode() {
-        for &val in &[0u64, 25, 63, 64, 150, 1232, 16383, 16384, 100000, 1073741823, 1073741824] {
+        for &val in &[
+            0u64, 25, 63, 64, 150, 1232, 16383, 16384, 100000, 1073741823, 1073741824,
+        ] {
             let mut buf = Vec::new();
             encode_quic_varint(val, &mut buf);
             let mut offset = 0;
@@ -1117,5 +1201,44 @@ mod tests {
         let mut quic = QuicMorpher::new();
         assert!(quic.demorph(&[]).is_err());
         assert!(quic.demorph(&[0x00; 30]).is_err());
+    }
+
+    #[test]
+    fn test_malformed_packet_does_not_poison_replay_guard() {
+        let dcid = vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+        let mut morpher = QuicMorpher::new().with_dcid(&dcid).with_target_size(256);
+        let legit = morpher.morph(b"LEGITIMATE_CELL_DATA");
+
+        // Corrupt payload frame length byte AFTER pn=0 so parsing fails mid-frame.
+        let mut poisoned = legit.clone();
+        // Overwrite frame region after 1 + 8 + 4 = 13 with invalid frame type 0xfe
+        poisoned[13] = 0xfe;
+        assert!(morpher.demorph(&poisoned).is_err());
+
+        // Authentic packet with the SAME pn=0 must STILL succeed because replay guard
+        // was not mutated prior to validation.
+        let recovered = morpher
+            .demorph(&legit)
+            .expect("valid packet poisoned by forged malformed packet");
+        assert_eq!(recovered, b"LEGITIMATE_CELL_DATA");
+
+        // Wrong DCID must be rejected fail-closed.
+        let mut wrong_dcid = legit;
+        wrong_dcid[1] ^= 0xFF;
+        assert!(morpher.demorph(&wrong_dcid).is_err());
+    }
+
+    #[test]
+    fn test_webrtc_rtp_16bit_rollover_no_false_replay() {
+        let mut morpher = WebRtcMorpher::new().with_pacing(20.0, 0.0);
+        // Morph packets up through 65535 -> 0 wrap boundary via seed sequence test:
+        morpher.seq_num = 65534;
+        for i in 0..5u8 {
+            let pkt = morpher.morph(&[b'A' + i; 16]);
+            let out = morpher
+                .demorph(&pkt)
+                .expect("16-bit RTP seq wraparound must not trigger false replay");
+            assert_eq!(out, vec![b'A' + i; 16]);
+        }
     }
 }

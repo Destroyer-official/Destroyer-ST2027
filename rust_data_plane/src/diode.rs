@@ -6,7 +6,7 @@
 //! - Tolerates up to 25% (and up to 33%+) burst packet loss with 100% bitwise reconstruction.
 //! - Post-quantum digital signatures: each 1232-byte chunk packet is signed with ML-DSA-87 (FIPS 204).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
@@ -56,12 +56,20 @@ impl fmt::Display for DiodeError {
             DiodeError::Io(e) => write!(f, "Diode I/O error: {e}"),
             DiodeError::MalformedPacket(msg) => write!(f, "Diode packet malformed: {msg}"),
             DiodeError::SignatureVerificationFailed => {
-                write!(f, "Diode ML-DSA-87 signature verification failed (corrupt or forged)")
+                write!(
+                    f,
+                    "Diode ML-DSA-87 signature verification failed (corrupt or forged)"
+                )
             }
             DiodeError::UnauthorizedSender => {
-                write!(f, "Diode sender public key does not match enrolled trust pin")
+                write!(
+                    f,
+                    "Diode sender public key does not match enrolled trust pin"
+                )
             }
-            DiodeError::PayloadTooLarge => write!(f, "Diode payload exceeds maximum chunking capacity"),
+            DiodeError::PayloadTooLarge => {
+                write!(f, "Diode payload exceeds maximum chunking capacity")
+            }
             DiodeError::Timeout => write!(f, "Diode receiver timed out awaiting sufficient chunks"),
         }
     }
@@ -160,14 +168,18 @@ impl DiodePacket {
         let sig_bytes = signing_key.sign(OPTICAL_DIODE_DOMAIN, &tbs);
         let mut signature = [0u8; MLDSA87_SIG];
         if sig_bytes.len() != MLDSA87_SIG {
-            return Err(DiodeError::MalformedPacket("ML-DSA-87 signature length mismatch"));
+            return Err(DiodeError::MalformedPacket(
+                "ML-DSA-87 signature length mismatch",
+            ));
         }
         signature.copy_from_slice(&sig_bytes);
 
         let vk_bytes = signing_key.verifying_bytes();
         let mut sender_vk = [0u8; MLDSA87_PK];
         if vk_bytes.len() != MLDSA87_PK {
-            return Err(DiodeError::MalformedPacket("ML-DSA-87 verifying key length mismatch"));
+            return Err(DiodeError::MalformedPacket(
+                "ML-DSA-87 verifying key length mismatch",
+            ));
         }
         sender_vk.copy_from_slice(&vk_bytes);
 
@@ -206,7 +218,9 @@ impl DiodePacket {
     /// Deserialize and cryptographically verify inbound packet bytes.
     pub fn deserialize(wire: &[u8]) -> Result<Self, DiodeError> {
         if wire.len() < DIODE_HEADER_LEN {
-            return Err(DiodeError::MalformedPacket("packet shorter than minimum header"));
+            return Err(DiodeError::MalformedPacket(
+                "packet shorter than minimum header",
+            ));
         }
 
         let mut magic = [0u8; 4];
@@ -224,8 +238,10 @@ impl DiodePacket {
         let chunk_index = u16::from_be_bytes(wire[32..34].try_into().unwrap());
         let chunk_len = u16::from_be_bytes(wire[34..36].try_into().unwrap());
 
-        if k == 0 || n < k || n > 255 || chunk_index >= n {
-            return Err(DiodeError::MalformedPacket("invalid K/N/chunk_index parameters"));
+        if k == 0 || k > 200 || n <= k || n > 255 || chunk_index >= n || total_len == 0 {
+            return Err(DiodeError::MalformedPacket(
+                "invalid K/N/chunk_index/total_len parameters",
+            ));
         }
 
         let mut chunk_hash = [0u8; 32];
@@ -249,7 +265,9 @@ impl DiodePacket {
         hasher.update(&chunk_data);
         let actual_hash: [u8; 32] = hasher.finalize().into();
         if actual_hash != chunk_hash {
-            return Err(DiodeError::MalformedPacket("chunk SHA-256 integrity mismatch"));
+            return Err(DiodeError::MalformedPacket(
+                "chunk SHA-256 integrity mismatch",
+            ));
         }
 
         // 2. Cryptographically verify ML-DSA-87 signature
@@ -437,16 +455,20 @@ impl Drop for DiodeTransferState {
     }
 }
 
+const MAX_COMPLETED_TRANSFERS: usize = 4096;
+
 /// Pure Simplex Diode Receiver:
 /// - Strictly opens ONLY a listener socket (never transmits, cannot ACK/NACK).
 /// - Deduplicates and cryptographically verifies ML-DSA-87 signatures on every packet.
 /// - Reassembles full original payload as soon as ANY K valid chunks arrive.
-/// - Hardened with DoS eviction and in-flight TTL expiration.
+/// - Hardened with DoS eviction, completed-transfer replay cache, and in-flight TTL expiration.
 pub struct DiodeReceiver {
     expected_sender_vk: Option<Vec<u8>>,
     transfer_ttl: Duration,
     max_concurrent_transfers: usize,
     transfers: HashMap<[u8; 16], DiodeTransferState>,
+    completed_transfers: HashSet<[u8; 16]>,
+    completed_order: VecDeque<[u8; 16]>,
 }
 
 impl DiodeReceiver {
@@ -464,7 +486,22 @@ impl DiodeReceiver {
             transfer_ttl,
             max_concurrent_transfers,
             transfers: HashMap::new(),
+            completed_transfers: HashSet::new(),
+            completed_order: VecDeque::new(),
         }
+    }
+
+    fn record_completed_transfer(&mut self, transfer_id: [u8; 16]) {
+        if self.completed_transfers.contains(&transfer_id) {
+            return;
+        }
+        if self.completed_order.len() >= MAX_COMPLETED_TRANSFERS {
+            if let Some(oldest) = self.completed_order.pop_front() {
+                self.completed_transfers.remove(&oldest);
+            }
+        }
+        self.completed_transfers.insert(transfer_id);
+        self.completed_order.push_back(transfer_id);
     }
 
     /// Prune stale in-flight transfers older than transfer_ttl or when exceeding max capacity.
@@ -476,11 +513,7 @@ impl DiodeReceiver {
 
         if self.transfers.len() > self.max_concurrent_transfers {
             // Evict oldest transfer
-            if let Some((&oldest_id, _)) = self
-                .transfers
-                .iter()
-                .min_by_key(|(_, s)| s.created_at)
-            {
+            if let Some((&oldest_id, _)) = self.transfers.iter().min_by_key(|(_, s)| s.created_at) {
                 self.transfers.remove(&oldest_id);
             }
         }
@@ -493,24 +526,52 @@ impl DiodeReceiver {
         self.prune_stale_transfers();
         let pkt = DiodePacket::deserialize(wire)?;
 
-        // Enforce pinned sender key if configured
-        if let Some(ref expected) = self.expected_sender_vk {
-            if &pkt.sender_vk[..] != expected.as_slice() {
+        // Fail-closed sender pinning: production always requires a pinned 2592B ML-DSA-87 key.
+        match self.expected_sender_vk {
+            Some(ref expected) => {
+                if expected.len() != MLDSA87_PK
+                    || !crate::ct::ct_eq(&pkt.sender_vk[..], expected.as_slice())
+                {
+                    return Err(DiodeError::UnauthorizedSender);
+                }
+            }
+            None if crate::policy::is_production_env() => {
                 return Err(DiodeError::UnauthorizedSender);
+            }
+            None => {}
+        }
+
+        if self.completed_transfers.contains(&pkt.transfer_id) {
+            return Err(DiodeError::MalformedPacket("replayed diode transfer_id"));
+        }
+
+        if let Some(existing) = self.transfers.get(&pkt.transfer_id) {
+            if existing.total_len != pkt.total_len as usize
+                || existing.k != pkt.k as usize
+                || existing.n != pkt.n as usize
+            {
+                return Err(DiodeError::MalformedPacket(
+                    "conflicting metadata for existing transfer_id",
+                ));
             }
         }
 
-        let state = self.transfers.entry(pkt.transfer_id).or_insert_with(|| DiodeTransferState {
-            total_len: pkt.total_len as usize,
-            k: pkt.k as usize,
-            n: pkt.n as usize,
-            _chunk_len: pkt.chunk_len as usize,
-            created_at: Instant::now(),
-            received_chunks: HashMap::new(),
-        });
+        let state = self
+            .transfers
+            .entry(pkt.transfer_id)
+            .or_insert_with(|| DiodeTransferState {
+                total_len: pkt.total_len as usize,
+                k: pkt.k as usize,
+                n: pkt.n as usize,
+                _chunk_len: pkt.chunk_len as usize,
+                created_at: Instant::now(),
+                received_chunks: HashMap::new(),
+            });
 
         // Store chunk (deduplicated by chunk_index)
-        state.received_chunks.insert(pkt.chunk_index as usize, pkt.chunk_data);
+        state
+            .received_chunks
+            .insert(pkt.chunk_index as usize, pkt.chunk_data);
 
         // Check if we have received at least K valid distinct chunks
         if state.received_chunks.len() >= state.k {
@@ -518,17 +579,20 @@ impl DiodeReceiver {
             let m = state.n - state.k;
             let total_len = state.total_len;
 
-            let crs = CauchyReedSolomon::new(k, m)?;
-            let chunk_refs: Vec<(usize, &[u8])> = state
-                .received_chunks
-                .iter()
-                .map(|(&idx, data)| (idx, data.as_slice()))
-                .collect();
+            let decode_res = (|| -> Result<Vec<u8>, DiodeError> {
+                let crs = CauchyReedSolomon::new(k, m)?;
+                let chunk_refs: Vec<(usize, &[u8])> = state
+                    .received_chunks
+                    .iter()
+                    .map(|(&idx, data)| (idx, data.as_slice()))
+                    .collect();
+                Ok(crs.decode_payload(&chunk_refs, total_len)?)
+            })();
 
-            let payload = crs.decode_payload(&chunk_refs, total_len)?;
-
-            // Clean up transfer state upon successful reassembly (triggers zeroizing Drop)
+            // Always remove finished/failed transfer state (triggers zeroizing Drop).
             self.transfers.remove(&pkt.transfer_id);
+            let payload = decode_res?;
+            self.record_completed_transfer(pkt.transfer_id);
             return Ok(Some(payload));
         }
 
@@ -559,8 +623,9 @@ impl DiodeReceiver {
                         }
                     }
                 }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
                 {
                     continue;
                 }
@@ -582,16 +647,9 @@ mod tests {
         let payload = b"OPTICAL_DIODE_SECRET_TELEMETRY";
         let transfer_id = [7u8; 16];
 
-        let pkt = DiodePacket::create_and_sign(
-            &sk,
-            transfer_id,
-            payload.len() as u64,
-            4,
-            6,
-            0,
-            payload,
-        )
-        .expect("create_and_sign failed");
+        let pkt =
+            DiodePacket::create_and_sign(&sk, transfer_id, payload.len() as u64, 4, 6, 0, payload)
+                .expect("create_and_sign failed");
 
         let wire = pkt.serialize();
         assert_eq!(wire.len(), DIODE_HEADER_LEN + payload.len());
@@ -607,16 +665,9 @@ mod tests {
         let payload = b"GENUINE_DATA_STREAM";
         let transfer_id = [9u8; 16];
 
-        let pkt = DiodePacket::create_and_sign(
-            &sk,
-            transfer_id,
-            payload.len() as u64,
-            2,
-            3,
-            0,
-            payload,
-        )
-        .unwrap();
+        let pkt =
+            DiodePacket::create_and_sign(&sk, transfer_id, payload.len() as u64, 2, 3, 0, payload)
+                .unwrap();
 
         let mut wire = pkt.serialize();
         // Tamper with the last byte of payload
@@ -624,7 +675,10 @@ mod tests {
         wire[last] ^= 0x55;
 
         let result = DiodePacket::deserialize(&wire);
-        assert!(result.is_err(), "Tampered packet must fail verification fail-closed");
+        assert!(
+            result.is_err(),
+            "Tampered packet must fail verification fail-closed"
+        );
     }
 
     #[test]
@@ -709,6 +763,46 @@ mod tests {
         // Sleep to let TTL expire
         std::thread::sleep(Duration::from_millis(25));
         receiver.prune_stale_transfers();
-        assert_eq!(receiver.transfers.len(), 0, "Stale transfer must be evicted on TTL expiration");
+        assert_eq!(
+            receiver.transfers.len(),
+            0,
+            "Stale transfer must be evicted on TTL expiration"
+        );
+    }
+
+    #[test]
+    fn test_diode_completed_transfer_replay_and_wrong_sender_rejected() {
+        let sender = DiodeSender::generate().unwrap();
+        let rogue = DiodeSender::generate().unwrap();
+        let vk = sender.verifying_key_bytes().to_vec();
+        let mut receiver = DiodeReceiver::new(Some(vk));
+
+        let payload = b"PHASE3-OPTICAL-REPLAY-BOUNDARY-CHECK";
+        let (_, packets) = sender.prepare_packets(payload, Some(4), Some(2)).unwrap();
+
+        let mut recovered = None;
+        for pkt in &packets[..4] {
+            if let Some(p) = receiver.process_packet(pkt).unwrap() {
+                recovered = Some(p);
+                break;
+            }
+        }
+        assert_eq!(recovered.as_deref(), Some(payload.as_slice()));
+
+        // Replaying the 5th parity packet or packet 0 for an already-completed transfer MUST fail closed.
+        let replay_err = receiver.process_packet(&packets[4]);
+        assert!(matches!(
+            replay_err,
+            Err(DiodeError::MalformedPacket("replayed diode transfer_id"))
+        ));
+        let replay0_err = receiver.process_packet(&packets[0]);
+        assert!(matches!(
+            replay0_err,
+            Err(DiodeError::MalformedPacket("replayed diode transfer_id"))
+        ));
+
+        // Wrong sender key must be rejected against pinned verifying key.
+        let (_, rogue_pkts) = rogue.prepare_packets(payload, Some(4), Some(2)).unwrap();
+        assert!(receiver.process_packet(&rogue_pkts[0]).is_err());
     }
 }

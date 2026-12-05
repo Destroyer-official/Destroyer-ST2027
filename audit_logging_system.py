@@ -833,14 +833,11 @@ class AuditLogger:
                 _prod = False
             if _prod:
                 if not (siem_endpoint.startswith('tls://') or siem_endpoint.startswith('ssl://')):
-                    logger.error("Refusing non-TLS SIEM transport in production")
-                    return
+                    raise RuntimeError("Refusing non-TLS SIEM transport in production")
                 if not siem_key_raw:
-                    logger.error(
-                        "Refusing unauthenticated SIEM stream in production "
-                        "(set P2P_SIEM_KEY)"
+                    raise RuntimeError(
+                        "Refusing unauthenticated SIEM stream in production (set P2P_SIEM_KEY)"
                     )
-                    return
             record = dict(redacted_payload)
             if siem_key_raw:
                 body = json.dumps(redacted_payload, sort_keys=True, separators=(",", ":"))
@@ -886,6 +883,14 @@ class AuditLogger:
                     tls_sock.connect((host, port))
                     tls_sock.sendall(payload)
         except Exception as e:
+            try:
+                from production_gate import is_production as _gate_prod
+                if _gate_prod():
+                    logger.critical(f"SIEM stream failure in production (fail-closed): {e}")
+                    raise
+            except ImportError:
+                logger.critical(f"SIEM stream production gate unavailable: {e}")
+                raise
             logger.debug(f"SIEM stream non-fatal notice: {e}")
 
     def verify_chain_integrity(self) -> Tuple[bool, Optional[str]]:

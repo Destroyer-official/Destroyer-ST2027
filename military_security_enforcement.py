@@ -157,9 +157,29 @@ class MilitarySecurityEnforcement:
         """
         if not self.enforcement_active:
             return
-            
-        # This is called by components to assert they have no fallbacks
-        military_logger.info(f"NO FALLBACK VALIDATION: {component}")
+
+        import os
+        try:
+            from production_gate import is_production
+            is_prod = is_production()
+        except Exception:
+            is_prod = os.environ.get("P2P_PRODUCTION", "").lower() in ("1", "true", "yes")
+
+        forbidden_markers = ("fallback", "simulat", "mock", "dummy", "stub")
+        comp_l = str(component).lower()
+        if any(m in comp_l for m in forbidden_markers):
+            msg = f"MILITARY SECURITY VIOLATION: fallback/simulated component '{component}' prohibited"
+            self.security_violations.append(msg)
+            raise MilitarySecurityError(msg)
+
+        if is_prod:
+            for env_var in ("P2P_ALLOW_SIMULATED_HSM", "P2P_ALLOW_SOFTWARE_FALLBACK", "P2P_ALLOW_LOOPBACK"):
+                if os.environ.get(env_var, "").strip().lower() in ("1", "true", "yes", "on"):
+                    msg = f"MILITARY SECURITY VIOLATION: {env_var} prohibited in production for '{component}'"
+                    self.security_violations.append(msg)
+                    raise MilitarySecurityError(msg)
+
+        military_logger.info(f"NO FALLBACK VALIDATION PASSED: {component}")
     
     def get_security_status(self) -> Dict[str, any]:
         """Get current security enforcement status."""

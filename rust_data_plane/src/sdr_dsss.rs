@@ -20,7 +20,12 @@ pub const SAMPLES_PER_CHIP: usize = 4;
 
 /// Generates a maximal-length pseudo-noise (PN) sequence (m-sequence) of length 2^k - 1.
 pub fn generate_gold_sequence(polynomial: u16, initial_state: u16, length: usize) -> Vec<f32> {
-    let mut state = if initial_state == 0 { 0x01 } else { initial_state };
+    let shift = if polynomial > 0x01FF { 9 } else { 8 };
+    let mut state = if initial_state == 0 {
+        0x01
+    } else {
+        initial_state
+    };
     let mut chips = Vec::with_capacity(length);
 
     for _ in 0..length {
@@ -29,10 +34,20 @@ pub fn generate_gold_sequence(polynomial: u16, initial_state: u16, length: usize
         chips.push(if bit == 0.0 { 1.0 } else { -1.0 });
 
         let feedback = ((state & polynomial).count_ones() & 1) as u16;
-        state = (state >> 1) | (feedback << 8);
+        state = (state >> 1) | (feedback << shift);
     }
 
     chips
+}
+
+fn sdr_lfsr_params(spreading_factor: usize) -> (u16, u16) {
+    if spreading_factor > 511 {
+        // Degree-10 primitive LFSR (period 2^10 - 1 = 1023)
+        (0x0204, 0x015A)
+    } else {
+        // Degree-9 LFSR matching legacy 127..511 spreading factors
+        (0x011D, 0x005A)
+    }
 }
 
 /// Evaluates Root-Raised-Cosine (RRC) filter impulse response.
@@ -50,7 +65,8 @@ pub fn rrc_filter(span_samples: usize, samples_per_symbol: usize, alpha: f32) ->
                     + (1.0 - 2.0 / PI) * (PI / (4.0 * alpha)).cos());
             coeffs.push(val);
         } else {
-            let num = (PI * t * (1.0 - alpha)).sin() + 4.0 * alpha * t * (PI * t * (1.0 + alpha)).cos();
+            let num =
+                (PI * t * (1.0 - alpha)).sin() + 4.0 * alpha * t * (PI * t * (1.0 + alpha)).cos();
             let den = PI * t * (1.0 - (4.0 * alpha * t).powi(2));
             coeffs.push(num / den);
         }
@@ -78,9 +94,13 @@ pub struct DsssModulator {
 impl DsssModulator {
     /// Constructs a DSSS modulator with specified spreading factor.
     pub fn new(spreading_factor: usize) -> Self {
-        let poly = 0x011D; // x^8 + x^4 + x^3 + x^2 + 1
-        let pn = generate_gold_sequence(poly, 0x5A, spreading_factor);
-        let rrc = rrc_filter(RRC_SPAN_SYMBOLS * SAMPLES_PER_CHIP, SAMPLES_PER_CHIP, RRC_ROLLOFF);
+        let (poly, init_state) = sdr_lfsr_params(spreading_factor);
+        let pn = generate_gold_sequence(poly, init_state, spreading_factor);
+        let rrc = rrc_filter(
+            RRC_SPAN_SYMBOLS * SAMPLES_PER_CHIP,
+            SAMPLES_PER_CHIP,
+            RRC_ROLLOFF,
+        );
 
         Self {
             spreading_code: pn,
@@ -155,8 +175,8 @@ pub struct DsssDemodulator {
 
 impl DsssDemodulator {
     pub fn new(spreading_factor: usize) -> Self {
-        let poly = 0x011D;
-        let pn = generate_gold_sequence(poly, 0x5A, spreading_factor);
+        let (poly, init_state) = sdr_lfsr_params(spreading_factor);
+        let pn = generate_gold_sequence(poly, init_state, spreading_factor);
 
         Self {
             spreading_code: pn,
@@ -209,7 +229,8 @@ pub fn add_awgn_noise(samples: &[f32], snr_db: f32) -> Vec<f32> {
     // Linear SNR: SNR_linear = 10^(snr_db / 10)
     // Signal power: S = (1/N) * sum(x_i^2)
     // Noise variance: sigma^2 = S / SNR_linear
-    let signal_power: f32 = samples.iter().map(|&x| x * x).sum::<f32>() / samples.len().max(1) as f32;
+    let signal_power: f32 =
+        samples.iter().map(|&x| x * x).sum::<f32>() / samples.len().max(1) as f32;
     let snr_linear = 10.0f32.powf(snr_db / 10.0);
     let noise_std = (signal_power / snr_linear).sqrt();
 
@@ -273,5 +294,27 @@ mod tests {
         let iq = modulator.modulate_bits(&bits);
         let pcm = modulator.to_cs16(&iq, 0.8);
         assert_eq!(pcm.len(), iq.len() * 2);
+    }
+
+    #[test]
+    fn test_dsss_1023_non_repeating_10bit_lfsr_roundtrip() {
+        let modulator = DsssModulator::new(1023);
+        let demodulator = DsssDemodulator::new(1023);
+
+        // Verify the 1023-chip spreading sequence is NOT period-511 repeating.
+        let zero_chip_iq = modulator.modulate_bits(&[0]);
+        let chips: Vec<i32> = zero_chip_iq
+            .iter()
+            .step_by(4)
+            .map(|&(i, _)| if i >= 0.0 { 1 } else { -1 })
+            .collect();
+        assert_eq!(chips.len(), 1023);
+        assert_ne!(&chips[..511], &chips[511..1022]);
+
+        let bits = vec![1, 0, 1, 1, 0, 1, 0, 0];
+        let iq = modulator.modulate_bits(&bits);
+        let i_chan: Vec<f32> = iq.iter().map(|&(i, _)| i).collect();
+        let noisy = add_awgn_noise(&i_chan, -18.0);
+        assert_eq!(demodulator.demodulate_bits(&noisy), bits);
     }
 }

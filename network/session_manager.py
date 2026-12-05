@@ -15,6 +15,8 @@ import os
 import gc
 import asyncio
 import base64
+import hashlib
+import hmac
 import json
 import logging
 import secrets
@@ -367,10 +369,19 @@ class SessionManager:
             acd_engine = get_active_cyber_defense_engine()
             if acd_engine.is_peer_quarantined(peer_id):
                 raise SecurityError(f"MILITARY FATAL: Peer '{peer_id}' is quarantined by Active Cyber Defense")
-        except ImportError:
-            pass
-
-        # Check Tactical Network Cloaking Policy (SIGINT / Geolocation Protection)
+        except ImportError as exc:
+            try:
+                from production_gate import is_production as _pg_prod
+                if _pg_prod():
+                    raise SecurityError(
+                        "MILITARY FATAL: active_cyber_defense module missing in production"
+                    ) from exc
+            except SecurityError:
+                raise
+            except Exception as gate_exc:
+                raise SecurityError(
+                    "MILITARY FATAL: production gate unavailable during ACD check"
+                ) from gate_exc
         if writer:
             try:
                 peername = writer.get_extra_info('peername')
@@ -483,7 +494,13 @@ class SessionManager:
             
             # Synchronize DoubleRatchet keys across network to complete initialization
             await self._synchronize_double_ratchet(
-                double_ratchet, peer_id, reader, writer, is_initiator, session_audit_logger
+                double_ratchet,
+                peer_id,
+                reader,
+                writer,
+                is_initiator,
+                session_audit_logger,
+                session_auth_key=session_auth_key,
             )
             
             # Create session context
@@ -686,10 +703,19 @@ class SessionManager:
                 raise SecurityError(f"MILITARY FATAL: Peer '{peer_id}' is quarantined by Active Cyber Defense")
             if remote_ip and acd_engine.is_source_blocked(remote_ip):
                 raise SecurityError(f"MILITARY FATAL: Source IP '{remote_ip}' is blocked by Active Cyber Defense")
-        except ImportError:
-            pass
-
-        if audit_logger and AUDIT_AVAILABLE:
+        except ImportError as exc:
+            try:
+                from production_gate import is_production as _pg_prod
+                if _pg_prod():
+                    raise SecurityError(
+                        "MILITARY FATAL: active_cyber_defense module missing in production"
+                    ) from exc
+            except SecurityError:
+                raise
+            except Exception as gate_exc:
+                raise SecurityError(
+                    "MILITARY FATAL: production gate unavailable during ACD check"
+                ) from gate_exc
             audit_logger.log_event(
                 AuditEventType.KEY_EXCHANGE,
                 f"Handshake initiated with {peer_id}",
@@ -706,8 +732,13 @@ class SessionManager:
             our_bundle = hybrid_kex.get_public_bundle()
 
             # Remote TPM 2.0 Attestation Quoting (Layer 1.3)
-            # If P2P_TPM_QUOTE=1 is configured, attach and verify ML-DSA-87 signed hardware quotes
-            tpm_quote_required = os.environ.get("P2P_TPM_QUOTE", "0") == "1"
+            # If P2P_TPM_QUOTE=1 is configured or production mode is active, attach and verify ML-DSA-87 signed hardware quotes
+            try:
+                from production_gate import is_production as _pg_prod
+                _sm_in_prod = _pg_prod()
+            except Exception:
+                _sm_in_prod = True
+            tpm_quote_required = _sm_in_prod or os.environ.get("P2P_TPM_QUOTE", "0") == "1"
             our_quote = None
             if tpm_quote_required:
                 try:
@@ -897,14 +928,44 @@ class SessionManager:
         writer: asyncio.StreamWriter,
         is_initiator: bool,
         audit_logger: Optional[Any] = None,
+        session_auth_key: Optional[bytes] = None,
     ) -> None:
         """
         Synchronize DoubleRatchet keys across the network.
         
-        Exchanges public keys (X25519 + FALCON-1024 / ML-KEM-1024) and establishes
-        the initial KEM ciphertext so both parties transition to fully initialized
-        DoubleRatchet state ready for bidirectional encryption.
+        Exchanges public keys (P-384 + ML-KEM-1024) authenticated with session_auth_key
+        and establishes the initial KEM ciphertext so both parties transition to fully
+        initialized DoubleRatchet state ready for bidirectional encryption.
         """
+        try:
+            from production_gate import is_production as _pg_prod
+            _in_prod = _pg_prod()
+        except Exception:
+            _in_prod = True
+        if _in_prod and (not session_auth_key or len(session_auth_key) < 32):
+            raise SecurityError(
+                "MILITARY FATAL: DoubleRatchet sync requires session_auth_key binding in production"
+            )
+
+        def _sign_frame(payload: Dict[str, Any]) -> Dict[str, Any]:
+            if session_auth_key:
+                signed = dict(payload)
+                body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                signed["auth_hmac"] = hmac.new(session_auth_key, body, hashlib.sha384).hexdigest()
+                return signed
+            return payload
+
+        def _verify_frame(frame: Dict[str, Any], expected_type: str) -> None:
+            if not session_auth_key:
+                return
+            tag = frame.get("auth_hmac")
+            if not isinstance(tag, str) or not tag:
+                raise SecurityError(f"Missing auth_hmac on {expected_type} frame from {peer_id}")
+            unsigned = {k: v for k, v in frame.items() if k != "auth_hmac"}
+            body = json.dumps(unsigned, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            expected_tag = hmac.new(session_auth_key, body, hashlib.sha384).hexdigest()
+            if not hmac.compare_digest(tag.lower(), expected_tag.lower()):
+                raise SecurityError(f"Invalid auth_hmac on {expected_type} frame from {peer_id}")
         def _b64e(b: Optional[bytes]) -> Optional[str]:
             return base64.b64encode(b).decode('ascii') if b is not None else None
 
@@ -936,6 +997,7 @@ class SessionManager:
                 resp_frame = await _recv_frame(reader)
                 if resp_frame.get('type') != 'RATCHET_KEY_OFFER':
                     raise SecurityError(f"Expected RATCHET_KEY_OFFER, got {resp_frame.get('type')}")
+                _verify_frame(resp_frame, 'RATCHET_KEY_OFFER')
 
                 resp_dh_pk = _b64d(resp_frame.get('dh_pk'))
                 resp_kem_pk = _b64d(resp_frame.get('kem_pk'))
@@ -957,7 +1019,7 @@ class SessionManager:
                     'dss_pk': _encode_dss(our_dss_pk),
                     'kem_ct': _b64e(kem_ct),
                 }
-                await _send_frame(writer, resp_payload)
+                await _send_frame(writer, _sign_frame(resp_payload))
 
                 # 4. Await responder confirmation
                 confirm = await _recv_frame(reader)
@@ -976,12 +1038,13 @@ class SessionManager:
                     'kem_pk': _b64e(our_kem_pk),
                     'dss_pk': _encode_dss(our_dss_pk),
                 }
-                await _send_frame(writer, offer_payload)
+                await _send_frame(writer, _sign_frame(offer_payload))
 
                 # 2. Responder receives initiator's ratchet keys and KEM ciphertext
                 init_frame = await _recv_frame(reader)
                 if init_frame.get('type') != 'RATCHET_KEY_RESPONSE':
                     raise SecurityError(f"Expected RATCHET_KEY_RESPONSE, got {init_frame.get('type')}")
+                _verify_frame(init_frame, 'RATCHET_KEY_RESPONSE')
 
                 init_dh_pk = _b64d(init_frame.get('dh_pk'))
                 init_kem_pk = _b64d(init_frame.get('kem_pk'))

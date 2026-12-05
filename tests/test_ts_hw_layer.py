@@ -258,11 +258,12 @@ def test_tamper_order_verify_replay_and_forgery(monkeypatch):
     from liboqs_wrapper import LibOQS_MLDSA_87
     pk, sk = LibOQS_MLDSA_87().keygen()
     import time as _t
+    now_ts = _t.time()
     body_nonce = os.urandom(8).hex()
     body = b"TS-TAMPER-v1" + ts.TamperSource.OPERATOR_DURESS.encode() + body_nonce.encode() \
-        + struct.pack(">Q", int(_t.time() * 1000))
+        + struct.pack(">Q", int(now_ts * 1000))
     order = {"action": ts.TamperSource.OPERATOR_DURESS, "nonce": body_nonce,
-             "ts": _t.time(), "sig": LibOQS_MLDSA_87().sign(sk, body).hex()}
+             "ts": now_ts, "sig": LibOQS_MLDSA_87().sign(sk, body).hex()}
     ok = ts.verify_tamper_order(order, pk.hex())
     assert ok.action == ts.TamperSource.OPERATOR_DURESS
     with pytest.raises(ts.TSError):  # replay

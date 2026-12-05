@@ -480,6 +480,7 @@ class QuicTrafficMorpher:
                 self._native = CoreQuicMorpher(
                     dcid=list(self.dcid),
                     target_size=self.target_size,
+                    pin_dcid=(dcid is not None),
                 )
             except Exception:
                 self._native = None

@@ -147,6 +147,36 @@ class VisualAirgapDiodeTransceiver:
 
     # --- Internal Python Fallback Helpers ---
 
+    @staticmethod
+    def _fountain_neighbors(seed: int, k: int) -> set[int]:
+        """Xorshift32 Fountain degree and neighbor sampler matching `fso_transceiver.rs`."""
+        state = 0x1337BEEF if (seed & 0xFFFFFFFF) == 0 else (seed & 0xFFFFFFFF)
+
+        def next_u32() -> int:
+            nonlocal state
+            x = state
+            x = (x ^ ((x << 13) & 0xFFFFFFFF)) & 0xFFFFFFFF
+            x = (x ^ (x >> 17)) & 0xFFFFFFFF
+            x = (x ^ ((x << 5) & 0xFFFFFFFF)) & 0xFFFFFFFF
+            state = x
+            return x
+
+        if k <= 1:
+            deg = 1
+        else:
+            r = (next_u32() % 1000) / 1000.0
+            if r < 1.0 / k:
+                deg = 1
+            elif r > 0.95:
+                deg = k
+            else:
+                deg = max(2, min(k, int(round(1.0 / (1.0 - r)))))
+
+        indices = set()
+        while len(indices) < deg:
+            indices.add(next_u32() % k)
+        return indices
+
     def _py_encode_stream(self, payload: bytes, symbol_size: int, count: int, block_id: int) -> List[bytes]:
         k = (len(payload) + symbol_size - 1) // symbol_size
         source_symbols = []
@@ -159,15 +189,7 @@ class VisualAirgapDiodeTransceiver:
         frames = []
         for seq in range(1, count + 1):
             seed = seq
-            # Simple pseudo-random degree
-            prng = (seed * 1103515245 + 12345) & 0x7FFFFFFF
-            deg = 1 if (prng % 10) < 3 else (2 if (prng % 10) < 7 else k)
-            deg = max(1, min(deg, k))
-
-            indices = set()
-            while len(indices) < deg:
-                prng = (prng * 1103515245 + 12345) & 0x7FFFFFFF
-                indices.add(prng % k)
+            indices = self._fountain_neighbors(seed, k)
 
             acc = bytearray(symbol_size)
             for idx in indices:
@@ -210,18 +232,14 @@ class VisualAirgapDiodeTransceiver:
             if len(raw) < 16:
                 continue
             seed, block_id, k_sym, s_len = struct.unpack(">IIHH", raw[:12])
+            if k_sym == 0 or k_sym != k or s_len == 0 or s_len != symbol_size or 12 + s_len + 4 > len(raw):
+                continue
             data = raw[12:12 + s_len]
             crc = struct.unpack(">I", raw[12 + s_len:16 + s_len])[0]
             if (zlib.crc32(data) & 0xFFFFFFFF) != crc:
                 continue
 
-            prng = (seed * 1103515245 + 12345) & 0x7FFFFFFF
-            deg = 1 if (prng % 10) < 3 else (2 if (prng % 10) < 7 else k)
-            deg = max(1, min(deg, k))
-            indices = set()
-            while len(indices) < deg:
-                prng = (prng * 1103515245 + 12345) & 0x7FFFFFFF
-                indices.add(prng % k)
+            indices = self._fountain_neighbors(seed, k)
 
             equations.append((indices, bytearray(data)))
 

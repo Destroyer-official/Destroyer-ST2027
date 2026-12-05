@@ -266,10 +266,22 @@ def _check_and_update_config_counter(
             pass
         return True
     if incoming is None:
+        if os.environ.get("P2P_REQUIRE_CONFIG_COUNTER", "").strip().lower() in ("1", "true", "yes"):
+            _emit_config_audit(
+                log,
+                f"CONFIG_ROLLBACK_DENIED path={config_file} signer_id={signer_id} "
+                "reason=missing-monotonic-counter",
+            )
+            return False
+        _emit_config_audit(
+            log,
+            f"CONFIG_COUNTER_ABSENT path={config_file} signer_id={signer_id} "
+            "reason=legacy-signed-config",
+        )
         try:
             log.warning(
                 f"Production boot config '{config_file}' has no monotonic_counter; "
-                "allowing for backward compatibility (re-sign with counter recommended)"
+                "allowing only when P2P_REQUIRE_CONFIG_COUNTER is unset"
             )
         # AUDITED (B110): intentional best-effort cleanup/probe fallback; no security decision swallowed (triaged 2026-09 waves)
         except Exception:  # nosec: B110

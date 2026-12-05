@@ -604,7 +604,7 @@ def test_22_receiver_dos_ttl_eviction():
     # Receiver with 0.1s TTL
     receiver = OpticalDiodeReceiver(
         bind_host="127.0.0.1",
-        bind_port=55601,
+        bind_port=_free_udp_port("127.0.0.1"),
         expected_sender_vk=sender.verifying_key,
         transfer_ttl_seconds=0.1,
         max_concurrent_transfers=2,
@@ -631,7 +631,7 @@ def test_23_concurrent_interleaved_transfers():
     sender1 = OpticalDiodeSender()
     sender2 = OpticalDiodeSender()
 
-    receiver = OpticalDiodeReceiver(bind_host="127.0.0.1", bind_port=55602)
+    receiver = OpticalDiodeReceiver(bind_host="127.0.0.1", bind_port=_free_udp_port("127.0.0.1"))
 
     payload1 = b"STREAM-ALPHA-DEFCON-1-AUTHORIZATION"
     payload2 = b"STREAM-BRAVO-EMERGENCY-ACTION-ORDER"

@@ -632,6 +632,9 @@ class DiodeReceiver:
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._sock.bind((self.bind_host, self.bind_port))
         self._sock.settimeout(2.0)
+        import collections as _collections
+        self._completed_tx_ids = _collections.deque(maxlen=4096)
+        self._completed_tx_set = set()
 
     def close(self):
         try:
@@ -665,7 +668,13 @@ class DiodeReceiver:
                 continue
 
             tx_id = pkt.tx_id
+            if tx_id in self._completed_tx_set:
+                continue
             if tx_id not in received_by_tx:
+                if len(received_by_tx) >= 128:
+                    evicted_id = next(iter(received_by_tx))
+                    received_by_tx.pop(evicted_id, None)
+                    meta_by_tx.pop(evicted_id, None)
                 received_by_tx[tx_id] = {}
                 meta_by_tx[tx_id] = (pkt.total_len, pkt.chunk_len, pkt.k, pkt.m)
 
@@ -693,6 +702,13 @@ class DiodeReceiver:
                     meta_by_tx.pop(tx_id, None)
                     continue
                 full_stream = b"".join(recovered_chunks)
+                received_by_tx.pop(tx_id, None)
+                meta_by_tx.pop(tx_id, None)
+                if len(self._completed_tx_ids) == self._completed_tx_ids.maxlen:
+                    old_id = self._completed_tx_ids.popleft()
+                    self._completed_tx_set.discard(old_id)
+                self._completed_tx_ids.append(tx_id)
+                self._completed_tx_set.add(tx_id)
                 # Slice to exact original unpadded payload length
                 return full_stream[:total_len]
 

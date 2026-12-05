@@ -474,8 +474,8 @@ class CNSA2PolicyEngine:
         Raises:
             SecurityPolicyViolation if configuration invalid
         """
-        # Validate classical component for hybrid combination (X25519 or P-521)
-        if classical_alg not in ('X25519', 'P-521') and classical_alg not in self.APPROVED_CLASSICAL_KEM:
+        # Validate classical component for hybrid combination (CNSA P-384 or P-521; X25519 forbidden)
+        if classical_alg in self.FORBIDDEN_ALGORITHMS or (classical_alg not in ('P-384', 'P-521') and classical_alg not in self.APPROVED_CLASSICAL_KEM):
             raise SecurityPolicyViolation(
                 f"Classical algorithm {classical_alg} not approved for hybrid mode",
                 algorithm=classical_alg,
@@ -498,8 +498,8 @@ class CNSA2PolicyEngine:
                 operation="hybrid_kex"
             )
         
-        # Specific requirement: X25519 or P-521 + ML-KEM-1024 + HKDF-SHA384
-        if classical_alg not in ('X25519', 'P-521') and classical_alg not in self.APPROVED_CLASSICAL_KEM:
+        # Specific requirement: P-384 or P-521 + ML-KEM-1024 + HKDF-SHA384
+        if classical_alg in self.FORBIDDEN_ALGORITHMS or (classical_alg not in ('P-384', 'P-521') and classical_alg not in self.APPROVED_CLASSICAL_KEM):
             raise SecurityPolicyViolation(
                 "Hybrid mode requires X25519 or P-521 as classical component",
                 algorithm=classical_alg,
@@ -791,7 +791,7 @@ if __name__ == "__main__":
     # Test hybrid KEX validation
     print("\nTesting hybrid KEX:")
     try:
-        engine.validate_hybrid_kex('X25519', 'ML-KEM-1024', 'HKDF-SHA384')
+        engine.validate_hybrid_kex('P-521', 'ML-KEM-1024', 'HKDF-SHA384')
         print("  PASS Hybrid KEX validated")
     except SecurityPolicyViolation as e:
         print(f"  FAIL Hybrid KEX failed: {e}")

@@ -51,10 +51,10 @@ impl SecurityLevel {
 }
 
 /// Security Compartment Flags (CNSSI 1253 SCI/SAP Categories)
-pub const COMPARTMENT_TK: u32 = 1 << 0;     // Talent Keyhole
-pub const COMPARTMENT_SI: u32 = 1 << 1;     // Special Intelligence
-pub const COMPARTMENT_G: u32 = 1 << 2;      // Gamma
-pub const COMPARTMENT_HCS: u32 = 1 << 3;    // HUMINT Control System
+pub const COMPARTMENT_TK: u32 = 1 << 0; // Talent Keyhole
+pub const COMPARTMENT_SI: u32 = 1 << 1; // Special Intelligence
+pub const COMPARTMENT_G: u32 = 1 << 2; // Gamma
+pub const COMPARTMENT_HCS: u32 = 1 << 3; // HUMINT Control System
 pub const COMPARTMENT_NOFORN: u32 = 1 << 4; // Not Releasable to Foreign Nationals
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,15 +145,36 @@ pub struct CdsEgressAttestation {
 /// Blinded Cross-Domain Guard Engine
 pub struct BlindedCdsGuard {
     guard_id: String,
-    filter_key: [u8; 32],
+    token_key: [u8; 32],
+    attestation_key: [u8; 32],
     dirty_word_hashes: HashSet<[u8; 32]>,
 }
 
+impl Drop for BlindedCdsGuard {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.token_key.zeroize();
+        self.attestation_key.zeroize();
+    }
+}
+
 impl BlindedCdsGuard {
-    pub fn new(guard_id: &str, filter_key: [u8; 32]) -> Self {
+    fn derive_subkey(domain: &[u8], master_key: &[u8; 32]) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(domain);
+        h.update(master_key);
+        h.finalize().into()
+    }
+
+    pub fn new(guard_id: &str, mut filter_key: [u8; 32]) -> Self {
+        use zeroize::Zeroize;
+        let token_key = Self::derive_subkey(b"BLINDED_CDS_TOKEN_KEY_V1", &filter_key);
+        let attestation_key = Self::derive_subkey(b"BLINDED_CDS_ATTEST_KEY_V1", &filter_key);
+        filter_key.zeroize();
         Self {
             guard_id: guard_id.to_string(),
-            filter_key,
+            token_key,
+            attestation_key,
             dirty_word_hashes: HashSet::new(),
         }
     }
@@ -165,16 +186,16 @@ impl BlindedCdsGuard {
     /// Register a prohibited dirty word / regex into the guard's blinded dictionary.
     pub fn add_prohibited_pattern(&mut self, pattern: &str) {
         let canonical = pattern.trim().to_lowercase();
-        let mut mac = HmacSha256::new_from_slice(&self.filter_key).expect("HMAC-SHA256 valid key");
+        let mut mac = HmacSha256::new_from_slice(&self.token_key).expect("HMAC-SHA256 valid key");
         mac.update(canonical.as_bytes());
         let hash: [u8; 32] = mac.finalize().into_bytes().into();
         self.dirty_word_hashes.insert(hash);
     }
 
-    /// Compute blinded token for a word using the guard's filter key.
+    /// Compute blinded token for a word using the domain-separated token filter subkey.
     pub fn blind_token(&self, word: &str) -> [u8; 32] {
         let canonical = word.trim().to_lowercase();
-        let mut mac = HmacSha256::new_from_slice(&self.filter_key).expect("HMAC-SHA256 valid key");
+        let mut mac = HmacSha256::new_from_slice(&self.token_key).expect("HMAC-SHA256 valid key");
         mac.update(canonical.as_bytes());
         mac.finalize().into_bytes().into()
     }
@@ -185,7 +206,10 @@ impl BlindedCdsGuard {
         for token in tokens {
             if self.dirty_word_hashes.contains(token) {
                 let hex_repr = hex::encode(&token[..8]);
-                return Err(BlindedCdsError::DirtyWordViolation(format!("blinded_match_0x{}", hex_repr)));
+                return Err(BlindedCdsError::DirtyWordViolation(format!(
+                    "blinded_match_0x{}",
+                    hex_repr
+                )));
             }
         }
         Ok(())
@@ -245,8 +269,9 @@ impl BlindedCdsGuard {
         hasher.update(payload_ciphertext);
         let payload_sha256: [u8; 32] = hasher.finalize().into();
 
-        // 4. Generate Guard HMAC Attestation
-        let mut mac = HmacSha256::new_from_slice(&self.filter_key).expect("HMAC-SHA256 valid key");
+        // 4. Generate Guard HMAC Attestation under domain-separated attestation subkey
+        let mut mac =
+            HmacSha256::new_from_slice(&self.attestation_key).expect("HMAC-SHA256 valid key");
         mac.update(b"CDS_EGRESS_ATTESTATION_V1");
         mac.update(&payload_sha256);
         mac.update(source_enclave.as_bytes());
@@ -271,6 +296,9 @@ impl BlindedCdsGuard {
         attestation: &CdsEgressAttestation,
         payload_ciphertext: &[u8],
     ) -> Result<(), BlindedCdsError> {
+        if attestation.timestamp_epoch_secs == 0 {
+            return Err(BlindedCdsError::AttestationVerificationFailed);
+        }
         let mut hasher = Sha256::new();
         hasher.update(payload_ciphertext);
         let actual_hash: [u8; 32] = hasher.finalize().into();
@@ -279,7 +307,8 @@ impl BlindedCdsGuard {
             return Err(BlindedCdsError::AttestationVerificationFailed);
         }
 
-        let mut mac = HmacSha256::new_from_slice(&self.filter_key).expect("HMAC-SHA256 valid key");
+        let mut mac =
+            HmacSha256::new_from_slice(&self.attestation_key).expect("HMAC-SHA256 valid key");
         mac.update(b"CDS_EGRESS_ATTESTATION_V1");
         mac.update(&attestation.payload_sha256);
         mac.update(attestation.source_enclave_id.as_bytes());
@@ -292,6 +321,23 @@ impl BlindedCdsGuard {
             return Err(BlindedCdsError::AttestationVerificationFailed);
         }
 
+        Ok(())
+    }
+
+    /// Verifies attestation AND enforces wall-clock freshness window (`max_age_secs`).
+    pub fn verify_attestation_fresh(
+        &self,
+        attestation: &CdsEgressAttestation,
+        payload_ciphertext: &[u8],
+        now_epoch_secs: u64,
+        max_age_secs: u64,
+    ) -> Result<(), BlindedCdsError> {
+        self.verify_attestation(attestation, payload_ciphertext)?;
+        if attestation.timestamp_epoch_secs > now_epoch_secs.saturating_add(60)
+            || now_epoch_secs.saturating_sub(attestation.timestamp_epoch_secs) > max_age_secs
+        {
+            return Err(BlindedCdsError::AttestationVerificationFailed);
+        }
         Ok(())
     }
 }
@@ -321,10 +367,14 @@ mod tests {
         let guard = BlindedCdsGuard::new("GUARD-ALPHA", [0x99; 32]);
 
         // TS/SCI subject dominates Secret object
-        assert!(guard.evaluate_bell_lapadula(&top_secret_sci, &secret).is_ok());
+        assert!(guard
+            .evaluate_bell_lapadula(&top_secret_sci, &secret)
+            .is_ok());
 
         // Secret subject does NOT dominate TS/SCI object (fails Simple Security)
-        assert!(guard.evaluate_bell_lapadula(&secret, &top_secret_sci).is_err());
+        assert!(guard
+            .evaluate_bell_lapadula(&secret, &top_secret_sci)
+            .is_err());
 
         // Unclassified does NOT dominate Secret
         assert!(guard.evaluate_bell_lapadula(&unclass, &secret).is_err());
@@ -351,5 +401,45 @@ mod tests {
             guard.blind_token("nominal"),
         ];
         assert!(guard.scan_blinded_tokens(&dirty_tokens).is_err());
+    }
+
+    #[test]
+    fn test_attestation_freshness_and_zero_timestamp_rejected() {
+        let guard = BlindedCdsGuard::new("GUARD-FRESH", [0x55; 32]);
+        let payload = b"encrypted_cds_egress_blob";
+
+        let salt = [0x42u8; 32];
+        let src_tok =
+            BlindedClearanceToken::create(SecurityLevel::Secret, COMPARTMENT_NOFORN, salt);
+        let dst_tok =
+            BlindedClearanceToken::create(SecurityLevel::Secret, COMPARTMENT_NOFORN, salt);
+        let clean_tokens = vec![guard.blind_token("telemetry")];
+        let fresh_att = guard
+            .inspect_and_attest(
+                "ENCLAVE-HIGH",
+                "ENCLAVE-LOW",
+                &src_tok,
+                &dst_tok,
+                &clean_tokens,
+                payload,
+                1_700_000_000,
+            )
+            .unwrap();
+        assert!(guard
+            .verify_attestation_fresh(&fresh_att, payload, 1_700_000_030, 120)
+            .is_ok());
+        // Stale attestation outside max_age_secs must fail.
+        assert!(guard
+            .verify_attestation_fresh(&fresh_att, payload, 1_700_000_500, 120)
+            .is_err());
+        // Far-future timestamp (>60s skew) must fail.
+        assert!(guard
+            .verify_attestation_fresh(&fresh_att, payload, 1_699_999_000, 120)
+            .is_err());
+
+        // Zero timestamp is refused even on basic verify_attestation.
+        let mut zero_ts = fresh_att;
+        zero_ts.timestamp_epoch_secs = 0;
+        assert!(guard.verify_attestation(&zero_ts, payload).is_err());
     }
 }

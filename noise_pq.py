@@ -553,7 +553,7 @@ def responder_reply(sess: NoiseSession, m1: bytes, signer=None) -> bytes:
     h_for_sig = bytes(sess.sym.h)
     try:
         if signer is not None:
-            sig = signer(h_for_sig)
+            sig = signer(DOMAIN_SEP_SIG_RESP + h_for_sig)
         else:
             sig = _sign(sess.sig_sk, h_for_sig, is_initiator=False, pk=sess.sig_pk)
     except Exception as exc:
@@ -640,7 +640,7 @@ def initiator_complete(sess: NoiseSession, signer=None) -> bytes:
     h_for_sig = bytes(sess.sym.h)
     try:
         if signer is not None:
-            sig = signer(h_for_sig)
+            sig = signer(DOMAIN_SEP_SIG_INIT + h_for_sig)
         else:
             sig = _sign(sess.sig_sk, h_for_sig, is_initiator=True, pk=sess.sig_pk)
     except Exception as exc:

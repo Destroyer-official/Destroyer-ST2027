@@ -214,8 +214,10 @@ impl MpcThresholdSignature {
             return Err(CoreError::Malformed);
         }
 
-        let threshold = u16::from_be_bytes(raw[10..12].try_into().map_err(|_| CoreError::Malformed)?);
-        let sync_skew_ms = u64::from_be_bytes(raw[12..20].try_into().map_err(|_| CoreError::Malformed)?);
+        let threshold =
+            u16::from_be_bytes(raw[10..12].try_into().map_err(|_| CoreError::Malformed)?);
+        let sync_skew_ms =
+            u64::from_be_bytes(raw[12..20].try_into().map_err(|_| CoreError::Malformed)?);
 
         let mut payload_digest = [0u8; SHA384_DIGEST_LEN];
         payload_digest.copy_from_slice(&raw[20..68]);
@@ -226,7 +228,9 @@ impl MpcThresholdSignature {
         let mut vss_commitment = [0u8; SHA384_DIGEST_LEN];
         vss_commitment.copy_from_slice(&raw[116..164]);
 
-        let meta_len = u32::from_be_bytes(raw[164..168].try_into().map_err(|_| CoreError::Malformed)?) as usize;
+        let meta_len =
+            u32::from_be_bytes(raw[164..168].try_into().map_err(|_| CoreError::Malformed)?)
+                as usize;
         if raw.len() != 168 + meta_len {
             return Err(CoreError::Malformed);
         }
@@ -239,7 +243,11 @@ impl MpcThresholdSignature {
             .and_then(|v| v.as_array())
             .ok_or(CoreError::Malformed)?
             .iter()
-            .map(|s| s.as_str().map(|x| x.to_string()).ok_or(CoreError::Malformed))
+            .map(|s| {
+                s.as_str()
+                    .map(|x| x.to_string())
+                    .ok_or(CoreError::Malformed)
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         let signer_indices = meta
@@ -247,7 +255,11 @@ impl MpcThresholdSignature {
             .and_then(|v| v.as_array())
             .ok_or(CoreError::Malformed)?
             .iter()
-            .map(|i| i.as_u64().and_then(|x| u32::try_from(x).ok()).ok_or(CoreError::Malformed))
+            .map(|i| {
+                i.as_u64()
+                    .and_then(|x| u32::try_from(x).ok())
+                    .ok_or(CoreError::Malformed)
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         let timestamps_ms = meta
@@ -258,9 +270,14 @@ impl MpcThresholdSignature {
             .map(|t| t.as_u64().ok_or(CoreError::Malformed))
             .collect::<Result<Vec<_>, _>>()?;
 
-        let master_public_key = if let Some(arr) = meta.get("master_pub").and_then(|v| v.as_array()) {
+        let master_public_key = if let Some(arr) = meta.get("master_pub").and_then(|v| v.as_array())
+        {
             arr.iter()
-                .map(|b| b.as_u64().and_then(|x| u8::try_from(x).ok()).ok_or(CoreError::Malformed))
+                .map(|b| {
+                    b.as_u64()
+                        .and_then(|x| u8::try_from(x).ok())
+                        .ok_or(CoreError::Malformed)
+                })
                 .collect::<Result<Vec<_>, _>>()?
         } else if let Some(hex_s) = meta.get("master_pub_hex").and_then(|v| v.as_str()) {
             hex_decode_bytes(hex_s)?
@@ -574,11 +591,15 @@ pub fn verify_threshold_mpc(
     }
 
     // Build certified roster lookup map
-    let mut roster_map: HashMap<u32, (&str, Vec<u8>)> = HashMap::with_capacity(sig.silo_roster.len());
+    let mut roster_map: HashMap<u32, (&str, Vec<u8>)> =
+        HashMap::with_capacity(sig.silo_roster.len());
     for r in &sig.silo_roster {
         let qb = hex_decode_bytes(&r.q_hex)?;
         let _ = parse_p384_point(&qb)?;
-        if roster_map.insert(r.index, (r.silo_id.as_str(), qb)).is_some() {
+        if roster_map
+            .insert(r.index, (r.silo_id.as_str(), qb))
+            .is_some()
+        {
             return Err(CoreError::Malformed);
         }
     }
@@ -609,16 +630,20 @@ pub fn verify_threshold_mpc(
             if proof.share_index != idx
                 || proof.silo_id != *expected_silo
                 || proof.timestamp_ms != ts_ms
-                || !roster_map.contains_key(&idx)
             {
                 return Err(CoreError::Malformed);
+            }
+            let (roster_silo, _) = roster_map.get(&idx).ok_or(CoreError::BadSignature)?;
+            if *roster_silo != *expected_silo {
+                return Err(CoreError::BadSignature);
             }
             let z_bytes = hex_decode_bytes(&proof.z_scalar_hex)?;
             let r_bytes = hex_decode_bytes(&proof.r_point_hex)?;
             let silo_pk = hex_decode_bytes(&proof.silo_pk_hex)?;
             let silo_sig = hex_decode_bytes(&proof.silo_mldsa_sig_hex)?;
             let silo_vk = Mldsa87VerifyingKey::from_bytes(&silo_pk)?;
-            let transcript = build_silo_partial_transcript(proof, &expected_digest, &z_bytes, &r_bytes)?;
+            let transcript =
+                build_silo_partial_transcript(proof, &expected_digest, &z_bytes, &r_bytes)?;
             silo_vk.verify(&[], &transcript, &silo_sig)?;
         }
         return Ok(());
@@ -640,7 +665,10 @@ pub fn verify_threshold_mpc(
         .zip(sig.signer_silos.iter())
         .zip(sig.timestamps_ms.iter().zip(sig.silo_proofs.iter()))
     {
-        if proof.share_index != idx || proof.silo_id != *expected_silo || proof.timestamp_ms != ts_ms {
+        if proof.share_index != idx
+            || proof.silo_id != *expected_silo
+            || proof.timestamp_ms != ts_ms
+        {
             return Err(CoreError::Malformed);
         }
         let z_bytes = hex_decode_bytes(&proof.z_scalar_hex)?;
@@ -649,13 +677,14 @@ pub fn verify_threshold_mpc(
         let silo_pk = hex_decode_bytes(&proof.silo_pk_hex)?;
         let silo_sig = hex_decode_bytes(&proof.silo_mldsa_sig_hex)?;
 
-        let (_, certified_q) = roster_map.get(&idx).ok_or(CoreError::BadSignature)?;
-        if !ct_eq(&q_bytes, certified_q) {
+        let (roster_silo, certified_q) = roster_map.get(&idx).ok_or(CoreError::BadSignature)?;
+        if *roster_silo != *expected_silo || !ct_eq(&q_bytes, certified_q) {
             return Err(CoreError::BadSignature);
         }
 
         let silo_vk = Mldsa87VerifyingKey::from_bytes(&silo_pk)?;
-        let transcript = build_silo_partial_transcript(proof, &expected_digest, &z_bytes, &r_bytes)?;
+        let transcript =
+            build_silo_partial_transcript(proof, &expected_digest, &z_bytes, &r_bytes)?;
         silo_vk.verify(&[], &transcript, &silo_sig)?;
 
         let r_pt = parse_p384_point(&r_bytes)?;
@@ -699,6 +728,26 @@ pub fn verify_threshold_mpc(
     Ok(())
 }
 
+/// Verify an NC3 MPC threshold signature AND enforce `EAM_FRESHNESS_WINDOW_SECS`
+/// (120s) wall-clock freshness relative to `now_ms`.
+pub fn verify_threshold_mpc_fresh(
+    sig: &MpcThresholdSignature,
+    payload_bytes: &[u8],
+    expected_master_pk: &[u8],
+    now_ms: u64,
+) -> Result<(), CoreError> {
+    verify_threshold_mpc(sig, payload_bytes, expected_master_pk)?;
+    let min_ts = *sig.timestamps_ms.iter().min().ok_or(CoreError::Malformed)?;
+    let max_ts = *sig.timestamps_ms.iter().max().ok_or(CoreError::Malformed)?;
+    if max_ts > now_ms.saturating_add(MAX_TEMPORAL_SKEW_MILLIS) {
+        return Err(CoreError::Stale);
+    }
+    if now_ms.saturating_sub(min_ts) > EAM_FRESHNESS_WINDOW_SECS.saturating_mul(1000) {
+        return Err(CoreError::Stale);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -711,7 +760,11 @@ mod tests {
         out
     }
 
-    fn build_real_mpc_fixture(payload: &[u8], ts1: u64, ts2: u64) -> (MpcThresholdSignature, Vec<u8>) {
+    fn build_real_mpc_fixture(
+        payload: &[u8],
+        ts1: u64,
+        ts2: u64,
+    ) -> (MpcThresholdSignature, Vec<u8>) {
         let (master_sk, master_vk) = Mldsa87SigningKey::generate().expect("master keygen");
         let master_pk = master_vk.to_bytes();
         let digest = compute_canonical_eam_digest(payload);
@@ -807,7 +860,8 @@ mod tests {
                 silo_pk_hex: hex_encode_bytes(&silo_vk.to_bytes()),
                 silo_mldsa_sig_hex: String::new(),
             };
-            let transcript = build_silo_partial_transcript(&proof, &digest, &z_bytes, &r_bytes).unwrap();
+            let transcript =
+                build_silo_partial_transcript(&proof, &digest, &z_bytes, &r_bytes).unwrap();
             let silo_sig = silo_sk.sign(&[], &transcript);
             proof.silo_mldsa_sig_hex = hex_encode_bytes(&silo_sig);
 
@@ -899,5 +953,37 @@ mod tests {
         vacuous.ceremony_cert_sig.clear();
         vacuous.aggregated_signature = [0xaa; 48];
         assert!(verify_threshold_mpc(&vacuous, payload, &master_pk).is_err());
+    }
+
+    #[test]
+    fn test_verify_threshold_mpc_silo_identity_and_freshness() {
+        let payload = b"{\"directive\": \"DEFCON-1-FRESHNESS\", \"target\": \"STRATCOM\"}";
+        let now_ms = 1_700_000_000_000u64;
+        let (sig, master_pk) = build_real_mpc_fixture(payload, now_ms - 5_000, now_ms - 4_000);
+
+        // Fresh quorum passes.
+        verify_threshold_mpc_fresh(&sig, payload, &master_pk, now_ms)
+            .expect("fresh quorum must pass");
+
+        // Stale beyond EAM_FRESHNESS_WINDOW_SECS (120s) fails with Stale.
+        let stale_now = now_ms + (EAM_FRESHNESS_WINDOW_SECS + 10) * 1000;
+        assert_eq!(
+            verify_threshold_mpc_fresh(&sig, payload, &master_pk, stale_now),
+            Err(CoreError::Stale)
+        );
+
+        // Spoofed signer_silos alone fails consistency (Malformed).
+        let mut spoofed_silo = sig.clone();
+        spoofed_silo.signer_silos[0] = "SILO-ROGUE".to_string();
+        assert_eq!(
+            verify_threshold_mpc(&spoofed_silo, payload, &master_pk),
+            Err(CoreError::Malformed)
+        );
+        // Spoofed signer_silos AND proof.silo_id fails roster identity check (BadSignature).
+        spoofed_silo.silo_proofs[0].silo_id = "SILO-ROGUE".to_string();
+        assert_eq!(
+            verify_threshold_mpc(&spoofed_silo, payload, &master_pk),
+            Err(CoreError::BadSignature)
+        );
     }
 }

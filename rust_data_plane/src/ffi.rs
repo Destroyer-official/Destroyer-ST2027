@@ -14,7 +14,7 @@
 //! Reference behavior mirrors the Python backup tree; production guarantees
 //! live in the wrapped modules (`auth`, `kex_auth`, `ratchet`, `attest`).
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyPermissionError, PyValueError};
 use pyo3::prelude::*;
 use zeroize::Zeroizing;
 
@@ -1296,6 +1296,11 @@ impl CoreGroupRatchet {
     }
 
     pub fn advance_epoch(&mut self, fresh_entropy: Vec<u8>) -> PyResult<u64> {
+        if crate::policy::is_production_env() {
+            return Err(PyPermissionError::new_err(
+                "production mode refuses un-authorized advance_epoch (use advance_epoch_authorized with TPI)",
+            ));
+        }
         if fresh_entropy.len() != 48 {
             return Err(PyValueError::new_err("fresh_entropy must be 48 bytes"));
         }
@@ -1414,7 +1419,8 @@ impl CoreNc3 {
         expected_master_pk: Vec<u8>,
     ) -> PyResult<u64> {
         let sig = crate::nc3_mpc::MpcThresholdSignature::from_bytes(&wire_bytes).map_err(err)?;
-        crate::nc3_mpc::verify_threshold_mpc(&sig, &payload_bytes, &expected_master_pk).map_err(err)?;
+        crate::nc3_mpc::verify_threshold_mpc(&sig, &payload_bytes, &expected_master_pk)
+            .map_err(err)?;
         Ok(sig.sync_skew_ms)
     }
 
@@ -1594,16 +1600,20 @@ impl CoreZeroGapPipeline {
         let trimmed = raw.trim();
         let bytes = trimmed.as_bytes();
         if bytes.len() != 64 {
-            return Err(PyValueError::new_err("key file must contain 64 hex characters"));
+            return Err(PyValueError::new_err(
+                "key file must contain 64 hex characters",
+            ));
         }
         let mut a = Zeroizing::new([0u8; 32]);
         for i in 0..32 {
             let hi = (bytes[i * 2] as char)
                 .to_digit(16)
-                .ok_or_else(|| PyValueError::new_err("invalid hex in key file"))? as u8;
+                .ok_or_else(|| PyValueError::new_err("invalid hex in key file"))?
+                as u8;
             let lo = (bytes[i * 2 + 1] as char)
                 .to_digit(16)
-                .ok_or_else(|| PyValueError::new_err("invalid hex in key file"))? as u8;
+                .ok_or_else(|| PyValueError::new_err("invalid hex in key file"))?
+                as u8;
             a[i] = (hi << 4) | lo;
         }
         let inner = ZeroGapPipeline::new(&a, is_initiator, stealth).map_err(err)?;
@@ -1691,9 +1701,7 @@ impl CoreZeroGapPipeline {
     }
 }
 
-use crate::chameleon::{
-    ChameleonEngine, ChameleonProfile, QuicMorpher, WebRtcMorpher,
-};
+use crate::chameleon::{ChameleonEngine, ChameleonProfile, QuicMorpher, WebRtcMorpher};
 
 #[pyclass]
 pub struct CoreWebRtcMorpher {
@@ -1704,11 +1712,7 @@ pub struct CoreWebRtcMorpher {
 impl CoreWebRtcMorpher {
     #[new]
     #[pyo3(signature = (payload_type=None, ssrc=None, target_quantum=None))]
-    pub fn new(
-        payload_type: Option<u8>,
-        ssrc: Option<u32>,
-        target_quantum: Option<usize>,
-    ) -> Self {
+    pub fn new(payload_type: Option<u8>, ssrc: Option<u32>, target_quantum: Option<usize>) -> Self {
         let mut m = WebRtcMorpher::new();
         if let Some(pt) = payload_type {
             m.payload_type = pt;
@@ -1768,11 +1772,12 @@ pub struct CoreQuicMorpher {
 #[pymethods]
 impl CoreQuicMorpher {
     #[new]
-    #[pyo3(signature = (dcid=None, target_size=None))]
-    pub fn new(dcid: Option<Vec<u8>>, target_size: Option<usize>) -> Self {
+    #[pyo3(signature = (dcid=None, target_size=None, pin_dcid=false))]
+    pub fn new(dcid: Option<Vec<u8>>, target_size: Option<usize>, pin_dcid: bool) -> Self {
         let mut m = QuicMorpher::new();
         if let Some(d) = dcid {
             m.dcid = d;
+            m.pin_dcid = pin_dcid;
         }
         if let Some(s) = target_size {
             m.target_size = s;
@@ -1851,9 +1856,8 @@ impl CoreChameleonEngine {
     }
 
     pub fn set_profile(&mut self, profile: &str) -> PyResult<()> {
-        let prof = ChameleonProfile::parse(profile).ok_or_else(|| {
-            PyValueError::new_err(format!("unknown profile: {profile}"))
-        })?;
+        let prof = ChameleonProfile::parse(profile)
+            .ok_or_else(|| PyValueError::new_err(format!("unknown profile: {profile}")))?;
         self.inner.set_profile(prof);
         Ok(())
     }
@@ -1917,8 +1921,9 @@ impl CoreTripleKex {
         mk.copy_from_slice(&master_key);
         let mk_obj = crate::kex_combiner::MasterKey::new(mk)
             .map_err(|e| PyValueError::new_err(format!("triple-kex: {e}")))?;
-        let session_keys = crate::kex_combiner::TripleKex::expand_session_keys(&mk_obj, &transcript_binding)
-            .map_err(|e| PyValueError::new_err(format!("triple-kex: {e}")))?;
+        let session_keys =
+            crate::kex_combiner::TripleKex::expand_session_keys(&mk_obj, &transcript_binding)
+                .map_err(|e| PyValueError::new_err(format!("triple-kex: {e}")))?;
         check_production_key_export()?;
         Ok((
             session_keys.initiator_traffic_key.to_vec(),
@@ -1955,7 +1960,9 @@ impl CoreTripleKex {
         expected_tag: Vec<u8>,
     ) -> PyResult<bool> {
         if confirmation_key.len() != 32 || expected_tag.len() != 32 {
-            return Err(PyValueError::new_err("confirmation_key and expected_tag must be 32 bytes"));
+            return Err(PyValueError::new_err(
+                "confirmation_key and expected_tag must be 32 bytes",
+            ));
         }
         let mut ck = [0u8; 32];
         ck.copy_from_slice(&confirmation_key);
@@ -2012,7 +2019,8 @@ pub struct CoreDiodeSender {
 impl CoreDiodeSender {
     #[new]
     pub fn new() -> PyResult<Self> {
-        let sender = DiodeSender::generate().map_err(|e| PyValueError::new_err(format!("diode sender: {e}")))?;
+        let sender = DiodeSender::generate()
+            .map_err(|e| PyValueError::new_err(format!("diode sender: {e}")))?;
         Ok(Self { inner: sender })
     }
 
@@ -2065,11 +2073,23 @@ impl CoreDiodeReceiver {
         expected_sender_vk: Option<Vec<u8>>,
         ttl_seconds: f64,
         max_concurrent: usize,
-    ) -> Self {
-        let ttl = std::time::Duration::from_secs_f64(ttl_seconds);
-        Self {
-            inner: DiodeReceiver::with_config(expected_sender_vk, ttl, max_concurrent),
+    ) -> PyResult<Self> {
+        if let Some(ref vk) = expected_sender_vk {
+            if vk.len() != crate::policy::MLDSA87_PK {
+                return Err(PyValueError::new_err(format!(
+                    "expected_sender_vk must be {} bytes (ML-DSA-87)",
+                    crate::policy::MLDSA87_PK
+                )));
+            }
+        } else if crate::policy::is_production_env() {
+            return Err(PyPermissionError::new_err(
+                "production mode refuses unpinned CoreDiodeReceiver (expected_sender_vk mandatory)",
+            ));
         }
+        let ttl = std::time::Duration::from_secs_f64(ttl_seconds.max(0.01));
+        Ok(Self {
+            inner: DiodeReceiver::with_config(expected_sender_vk, ttl, max_concurrent.max(1)),
+        })
     }
 
     pub fn process_packet(&mut self, wire: Vec<u8>) -> PyResult<Option<Vec<u8>>> {
@@ -2218,7 +2238,9 @@ impl CorePqZkp {
         public_key_fingerprint: Vec<u8>,
     ) -> PyResult<Vec<u8>> {
         if public_key_fingerprint.len() != 32 {
-            return Err(PyValueError::new_err("public_key_fingerprint must be 32 bytes"));
+            return Err(PyValueError::new_err(
+                "public_key_fingerprint must be 32 bytes",
+            ));
         }
         let mut fp = [0u8; 32];
         fp.copy_from_slice(&public_key_fingerprint);
@@ -2232,7 +2254,9 @@ impl CorePqZkp {
     }
 
     #[staticmethod]
-    pub fn build_merkle_accumulator(leaf_hashes: Vec<Vec<u8>>) -> PyResult<(Vec<u8>, Vec<Vec<u8>>)> {
+    pub fn build_merkle_accumulator(
+        leaf_hashes: Vec<Vec<u8>>,
+    ) -> PyResult<(Vec<u8>, Vec<Vec<u8>>)> {
         let mut leaves = Vec::with_capacity(leaf_hashes.len());
         for lh in leaf_hashes {
             if lh.len() != 32 {
@@ -2259,7 +2283,9 @@ impl CorePqZkp {
         let mut recs = Vec::with_capacity(identities.len());
         for (callsign, serial_number, clearance_level, fp_vec) in identities {
             if fp_vec.len() != 32 {
-                return Err(PyValueError::new_err("public_key_fingerprint must be 32 bytes"));
+                return Err(PyValueError::new_err(
+                    "public_key_fingerprint must be 32 bytes",
+                ));
             }
             let mut fp = [0u8; 32];
             fp.copy_from_slice(&fp_vec);
@@ -2287,7 +2313,9 @@ impl CorePqZkp {
         session_nonce: Vec<u8>,
     ) -> PyResult<Vec<u8>> {
         if public_key_fingerprint.len() != 32 {
-            return Err(PyValueError::new_err("public_key_fingerprint must be 32 bytes"));
+            return Err(PyValueError::new_err(
+                "public_key_fingerprint must be 32 bytes",
+            ));
         }
         if epoch_id.len() != 16 {
             return Err(PyValueError::new_err("epoch_id must be 16 bytes"));
@@ -2313,7 +2341,9 @@ impl CorePqZkp {
         let mut recs = Vec::with_capacity(identities.len());
         for (c, s, lvl, fp_v) in identities {
             if fp_v.len() != 32 {
-                return Err(PyValueError::new_err("identity public_key_fingerprint must be 32 bytes"));
+                return Err(PyValueError::new_err(
+                    "identity public_key_fingerprint must be 32 bytes",
+                ));
             }
             let mut arr = [0u8; 32];
             arr.copy_from_slice(&fp_v);
@@ -2360,15 +2390,19 @@ impl CorePqZkp {
 
         let mut cache = Vec::with_capacity(epoch_seen_nullifiers.len());
         for n in epoch_seen_nullifiers {
-            if n.len() == 32 {
-                let mut arr = [0u8; 32];
-                arr.copy_from_slice(&n);
-                cache.push(arr);
+            if n.len() != 32 {
+                return Err(PyValueError::new_err(
+                    "epoch_seen_nullifiers entries must each be 32 bytes",
+                ));
             }
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&n);
+            cache.push(arr);
         }
 
+        let enforce_strict_pq = strict_pq.unwrap_or_else(crate::policy::is_production_env);
         let proof = crate::pq_zkp::PqZkpIdentityProof::from_bytes(&wire_bytes).map_err(err)?;
-        let verified_clearance = if strict_pq.unwrap_or(false) {
+        let verified_clearance = if enforce_strict_pq {
             proof
                 .verify_strict_pq(&tr, &sn, expected_min_clearance, &mut cache)
                 .map_err(err)?
@@ -2389,7 +2423,10 @@ pub struct CoreSdrDsss;
 #[pymethods]
 impl CoreSdrDsss {
     #[staticmethod]
-    pub fn modulate_dsss_bits(bits: Vec<u8>, spreading_factor: usize) -> PyResult<(Vec<f32>, Vec<f32>)> {
+    pub fn modulate_dsss_bits(
+        bits: Vec<u8>,
+        spreading_factor: usize,
+    ) -> PyResult<(Vec<f32>, Vec<f32>)> {
         let mod_engine = crate::sdr_dsss::DsssModulator::new(spreading_factor);
         let iq = mod_engine.modulate_bits(&bits);
         let i_chan = iq.iter().map(|&(i, _)| i).collect();
@@ -2405,9 +2442,15 @@ impl CoreSdrDsss {
     }
 
     #[staticmethod]
-    pub fn to_cs16_pcm(i_channel: Vec<f32>, q_channel: Vec<f32>, amplitude: f32) -> PyResult<Vec<i16>> {
+    pub fn to_cs16_pcm(
+        i_channel: Vec<f32>,
+        q_channel: Vec<f32>,
+        amplitude: f32,
+    ) -> PyResult<Vec<i16>> {
         if i_channel.len() != q_channel.len() {
-            return Err(PyValueError::new_err("i_channel and q_channel must have equal length"));
+            return Err(PyValueError::new_err(
+                "i_channel and q_channel must have equal length",
+            ));
         }
         let iq: Vec<(f32, f32)> = i_channel.into_iter().zip(q_channel).collect();
         let mod_engine = crate::sdr_dsss::DsssModulator::new(127);
@@ -2448,7 +2491,11 @@ impl CoreBlindedCds {
     }
 
     #[staticmethod]
-    pub fn create_clearance_token(level: u8, compartments: u32, salt: Vec<u8>) -> PyResult<(Vec<u8>, Vec<u8>)> {
+    pub fn create_clearance_token(
+        level: u8,
+        compartments: u32,
+        salt: Vec<u8>,
+    ) -> PyResult<(Vec<u8>, Vec<u8>)> {
         let sec_level = crate::blinded_cds::SecurityLevel::from_u8(level)
             .ok_or_else(|| PyValueError::new_err("Invalid security level (0-5)"))?;
         let mut s = [0u8; 32];
@@ -2457,7 +2504,10 @@ impl CoreBlindedCds {
         }
         s.copy_from_slice(&salt);
         let token = crate::blinded_cds::BlindedClearanceToken::create(sec_level, compartments, s);
-        Ok((token.level_commitment.to_vec(), token.compartment_commitment.to_vec()))
+        Ok((
+            token.level_commitment.to_vec(),
+            token.compartment_commitment.to_vec(),
+        ))
     }
 
     pub fn scan_blinded_tokens(&self, tokens: Vec<Vec<u8>>) -> PyResult<()> {
@@ -2470,7 +2520,9 @@ impl CoreBlindedCds {
             arr.copy_from_slice(t);
             token_arrs.push(arr);
         }
-        self.inner.scan_blinded_tokens(&token_arrs).map_err(|e| PyValueError::new_err(e.to_string()))
+        self.inner
+            .scan_blinded_tokens(&token_arrs)
+            .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2513,22 +2565,30 @@ impl CoreBlindedCds {
             token_arrs.push(arr);
         }
 
-        let attestation = self.inner.inspect_and_attest(
-            &source_enclave,
-            &target_enclave,
-            &src_tok,
-            &tgt_tok,
-            &token_arrs,
-            &payload_ciphertext,
-            timestamp,
-        ).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let attestation = self
+            .inner
+            .inspect_and_attest(
+                &source_enclave,
+                &target_enclave,
+                &src_tok,
+                &tgt_tok,
+                &token_arrs,
+                &payload_ciphertext,
+                timestamp,
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
 
         serde_json::to_vec(&attestation).map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
-    pub fn verify_attestation(&self, attestation_json: Vec<u8>, payload_ciphertext: Vec<u8>) -> PyResult<bool> {
-        let att: crate::blinded_cds::CdsEgressAttestation = serde_json::from_slice(&attestation_json)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    pub fn verify_attestation(
+        &self,
+        attestation_json: Vec<u8>,
+        payload_ciphertext: Vec<u8>,
+    ) -> PyResult<bool> {
+        let att: crate::blinded_cds::CdsEgressAttestation =
+            serde_json::from_slice(&attestation_json)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
         match self.inner.verify_attestation(&att, &payload_ciphertext) {
             Ok(()) => Ok(true),
             Err(_) => Ok(false),
@@ -2543,26 +2603,60 @@ pub struct CoreFormalProofs;
 impl CoreFormalProofs {
     #[staticmethod]
     pub fn verify_constant_time(iterations: usize) -> (String, bool, usize, usize, String) {
-        let rep = crate::formal_proofs::FormalProofVerifier::verify_constant_time_contract(iterations);
-        (rep.contract_name, rep.verified, rep.iterations_checked, rep.failure_counterexamples, rep.proof_technique)
+        let rep =
+            crate::formal_proofs::FormalProofVerifier::verify_constant_time_contract(iterations);
+        (
+            rep.contract_name,
+            rep.verified,
+            rep.iterations_checked,
+            rep.failure_counterexamples,
+            rep.proof_technique,
+        )
     }
 
     #[staticmethod]
     pub fn verify_bounded_arithmetic(max_tests: usize) -> (String, bool, usize, usize, String) {
-        let rep = crate::formal_proofs::FormalProofVerifier::verify_bounded_arithmetic_contract(max_tests);
-        (rep.contract_name, rep.verified, rep.iterations_checked, rep.failure_counterexamples, rep.proof_technique)
+        let rep = crate::formal_proofs::FormalProofVerifier::verify_bounded_arithmetic_contract(
+            max_tests,
+        );
+        (
+            rep.contract_name,
+            rep.verified,
+            rep.iterations_checked,
+            rep.failure_counterexamples,
+            rep.proof_technique,
+        )
     }
 
     #[staticmethod]
-    pub fn verify_replay_invariant(window_size: u64, test_vectors: usize) -> (String, bool, usize, usize, String) {
-        let rep = crate::formal_proofs::FormalProofVerifier::verify_anti_replay_inductive_invariant(window_size, test_vectors);
-        (rep.contract_name, rep.verified, rep.iterations_checked, rep.failure_counterexamples, rep.proof_technique)
+    pub fn verify_replay_invariant(
+        window_size: u64,
+        test_vectors: usize,
+    ) -> (String, bool, usize, usize, String) {
+        let rep = crate::formal_proofs::FormalProofVerifier::verify_anti_replay_inductive_invariant(
+            window_size,
+            test_vectors,
+        );
+        (
+            rep.contract_name,
+            rep.verified,
+            rep.iterations_checked,
+            rep.failure_counterexamples,
+            rep.proof_technique,
+        )
     }
 
     #[staticmethod]
     pub fn verify_parser_no_panic(inputs: Vec<Vec<u8>>) -> (String, bool, usize, usize, String) {
-        let rep = crate::formal_proofs::FormalProofVerifier::verify_parser_no_panic_contract(&inputs);
-        (rep.contract_name, rep.verified, rep.iterations_checked, rep.failure_counterexamples, rep.proof_technique)
+        let rep =
+            crate::formal_proofs::FormalProofVerifier::verify_parser_no_panic_contract(&inputs);
+        (
+            rep.contract_name,
+            rep.verified,
+            rep.iterations_checked,
+            rep.failure_counterexamples,
+            rep.proof_technique,
+        )
     }
 
     #[staticmethod]
@@ -2577,8 +2671,14 @@ pub struct CoreFsoTransceiver;
 #[pymethods]
 impl CoreFsoTransceiver {
     #[staticmethod]
-    pub fn encode_fountain_packets(payload: Vec<u8>, symbol_len: usize, count: usize, block_id: u32) -> Vec<Vec<u8>> {
-        let mut encoder = crate::fso_transceiver::FountainEncoder::new(&payload, symbol_len, block_id);
+    pub fn encode_fountain_packets(
+        payload: Vec<u8>,
+        symbol_len: usize,
+        count: usize,
+        block_id: u32,
+    ) -> Vec<Vec<u8>> {
+        let mut encoder =
+            crate::fso_transceiver::FountainEncoder::new(&payload, symbol_len, block_id);
         let mut packets = Vec::with_capacity(count);
         for _ in 0..count {
             packets.push(encoder.produce_packet().to_bytes());
@@ -2587,7 +2687,12 @@ impl CoreFsoTransceiver {
     }
 
     #[staticmethod]
-    pub fn decode_fountain_packets(packets: Vec<Vec<u8>>, k_symbols: usize, symbol_len: usize, original_len: usize) -> PyResult<Option<Vec<u8>>> {
+    pub fn decode_fountain_packets(
+        packets: Vec<Vec<u8>>,
+        k_symbols: usize,
+        symbol_len: usize,
+        original_len: usize,
+    ) -> PyResult<Option<Vec<u8>>> {
         let mut decoder = crate::fso_transceiver::FountainDecoder::new(k_symbols, symbol_len);
         for p in packets {
             if let Some(pkt) = crate::fso_transceiver::FountainPacket::from_bytes(&p) {

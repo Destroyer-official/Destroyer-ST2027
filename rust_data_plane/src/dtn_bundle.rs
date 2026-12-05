@@ -152,11 +152,11 @@ pub struct DtnBundleAgeBlock {
 /// 0-RTT Post-Quantum Security Block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dtn0RttSecurityBlock {
-    pub kem_ct: Vec<u8>,              // 1568 bytes (ML-KEM-1024)
-    pub nonce: [u8; 12],              // 12 bytes AES-GCM nonce
-    pub ciphertext: Vec<u8>,          // Encrypted payload + 16B auth tag
-    pub sender_mldsa_pub: Vec<u8>,    // 2592 bytes (ML-DSA-87 public key)
-    pub mldsa_signature: Vec<u8>,     // 4627 bytes (ML-DSA-87 signature)
+    pub kem_ct: Vec<u8>,           // 1568 bytes (ML-KEM-1024)
+    pub nonce: [u8; 12],           // 12 bytes AES-GCM nonce
+    pub ciphertext: Vec<u8>,       // Encrypted payload + 16B auth tag
+    pub sender_mldsa_pub: Vec<u8>, // 2592 bytes (ML-DSA-87 public key)
+    pub mldsa_signature: Vec<u8>,  // 4627 bytes (ML-DSA-87 signature)
 }
 
 /// Custody Transfer Signal / Admin Record Status (RFC 9171 Section 6.1).
@@ -242,8 +242,8 @@ impl DtnBundle {
         let primary_hash = primary.transcript_hash();
 
         // 2. Perform 0-RTT ML-KEM-1024 Encapsulation to recipient's static public key
-        let (kem_ct, shared_secret) = crate::kem::encapsulate_mlkem(recipient_mlkem_pk)
-            .map_err(|_| CoreError::Malformed)?;
+        let (kem_ct, shared_secret) =
+            crate::kem::encapsulate_mlkem(recipient_mlkem_pk).map_err(|_| CoreError::Malformed)?;
 
         // 3. HKDF-SHA512 Key Derivation bound to Primary Block Hash
         let hk = Hkdf::<Sha512>::new(Some(&primary_hash), shared_secret.as_slice());
@@ -261,7 +261,13 @@ impl DtnBundle {
         let cipher = Aes256Gcm::new_from_slice(&key_bytes).map_err(|_| CoreError::Malformed)?;
         let nonce = Nonce::from(nonce_bytes);
         let ciphertext = cipher
-            .encrypt(&nonce, Payload { msg: payload, aad: &primary_hash })
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: payload,
+                    aad: &primary_hash,
+                },
+            )
             .map_err(|_| CoreError::Malformed)?;
         key_bytes.zeroize();
 
@@ -385,7 +391,10 @@ impl DtnBundle {
         recipient_dk: &DecapsulationKey<MlKem1024>,
     ) -> Result<Vec<u8>, CoreError> {
         let sec = self.security.as_ref().ok_or(CoreError::Malformed)?;
-        if sec.kem_ct.len() != MLKEM_CT || sec.sender_mldsa_pub.len() != MLDSA87_PK || sec.mldsa_signature.len() != MLDSA87_SIG {
+        if sec.kem_ct.len() != MLKEM_CT
+            || sec.sender_mldsa_pub.len() != MLDSA87_PK
+            || sec.mldsa_signature.len() != MLDSA87_SIG
+        {
             return Err(CoreError::Malformed);
         }
 
@@ -402,7 +411,11 @@ impl DtnBundle {
         sender_vk.verify(DOMAIN_0RTT_SIGN, &sig_msg, &sec.mldsa_signature)?;
 
         // 2. Decapsulate ML-KEM-1024 shared secret
-        let ct_arr: [u8; MLKEM_CT] = sec.kem_ct.as_slice().try_into().map_err(|_| CoreError::Malformed)?;
+        let ct_arr: [u8; MLKEM_CT] = sec
+            .kem_ct
+            .as_slice()
+            .try_into()
+            .map_err(|_| CoreError::Malformed)?;
         let ct: Ciphertext<MlKem1024> = ct_arr.into();
         let shared_secret: SharedKey<MlKem1024> = recipient_dk.decapsulate(&ct);
 
@@ -428,7 +441,13 @@ impl DtnBundle {
         let cipher = Aes256Gcm::new_from_slice(&key_bytes).map_err(|_| CoreError::Malformed)?;
         let nonce = Nonce::from(sec.nonce);
         let plaintext = cipher
-            .decrypt(&nonce, Payload { msg: &sec.ciphertext, aad: &primary_hash })
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: &sec.ciphertext,
+                    aad: &primary_hash,
+                },
+            )
             .map_err(|_| CoreError::Malformed)?;
         key_bytes.zeroize();
 
@@ -446,7 +465,11 @@ impl DtnBundle {
         current_node_eid: &str,
     ) -> Result<(), CoreError> {
         // 1. Lifetime check
-        let expiration = self.primary.creation_time.time_ms.saturating_add(self.primary.lifetime_ms);
+        let expiration = self
+            .primary
+            .creation_time
+            .time_ms
+            .saturating_add(self.primary.lifetime_ms);
         if current_time_ms > expiration {
             return Err(CoreError::Stale);
         }
@@ -592,7 +615,9 @@ impl DtnBundle {
                 b
             }
             None => {
-                let auto = min_needed.checked_next_power_of_two().ok_or(CoreError::Oversize)?;
+                let auto = min_needed
+                    .checked_next_power_of_two()
+                    .ok_or(CoreError::Oversize)?;
                 let target = auto.max(DTN_ANON_MIN_BUCKET);
                 if target > 32 * 1024 * 1024 {
                     return Err(CoreError::Oversize);
@@ -692,8 +717,13 @@ impl DtnBundle {
         if pt.len() < 4 {
             return Err(CoreError::Malformed);
         }
-        let inner_len = u32::from_be_bytes(pt[0..4].try_into().map_err(|_| CoreError::Malformed)?) as usize;
-        if inner_len == 0 || 4usize.checked_add(inner_len).is_none_or(|end| end > pt.len()) {
+        let inner_len =
+            u32::from_be_bytes(pt[0..4].try_into().map_err(|_| CoreError::Malformed)?) as usize;
+        if inner_len == 0
+            || 4usize
+                .checked_add(inner_len)
+                .is_none_or(|end| end > pt.len())
+        {
             return Err(CoreError::Malformed);
         }
         let bundle = Self::from_bytes(&pt[4..4 + inner_len])?;
@@ -851,7 +881,10 @@ impl DtnBundle {
                 creation_time: DtnCreationTimestamp { time_ms, sequence },
                 lifetime_ms,
             },
-            hop_count: DtnHopCountBlock { hop_limit, hop_count },
+            hop_count: DtnHopCountBlock {
+                hop_limit,
+                hop_count,
+            },
             bundle_age: DtnBundleAgeBlock { age_ms },
             previous_node,
             security,
@@ -868,7 +901,8 @@ pub fn generate_anonymous_decoy(bucket_bytes: usize) -> Result<Vec<u8>, CoreErro
         return Err(CoreError::Oversize);
     }
     let ephem = DtnMlKemKeypair::generate()?;
-    let (kem_ct, _) = crate::kem::encapsulate_mlkem(&ephem.ek_bytes).map_err(|_| CoreError::Malformed)?;
+    let (kem_ct, _) =
+        crate::kem::encapsulate_mlkem(&ephem.ek_bytes).map_err(|_| CoreError::Malformed)?;
     let mut out = vec![0u8; bucket_bytes];
     out[0..6].copy_from_slice(DTN_ANON_MAGIC);
     out[6..6 + MLKEM_CT].copy_from_slice(&kem_ct);
@@ -911,8 +945,14 @@ mod tests {
 
         // Deserialize from wire
         let deserialized = DtnBundle::from_bytes(&wire).unwrap();
-        assert_eq!(deserialized.primary.source_eid, "dtn://norad-silo-01/command");
-        assert_eq!(deserialized.primary.destination_eid, "dtn://stratcom-sub-04/ops");
+        assert_eq!(
+            deserialized.primary.source_eid,
+            "dtn://norad-silo-01/command"
+        );
+        assert_eq!(
+            deserialized.primary.destination_eid,
+            "dtn://stratcom-sub-04/ops"
+        );
         assert_eq!(deserialized.hop_count.hop_limit, 16);
         assert_eq!(deserialized.hop_count.hop_count, 0);
 
@@ -941,10 +981,14 @@ mod tests {
         )
         .unwrap();
 
-        assert!(bundle.process_hop(1700000001000, 50, "dtn://relay-node-1").is_ok());
+        assert!(bundle
+            .process_hop(1700000001000, 50, "dtn://relay-node-1")
+            .is_ok());
         assert_eq!(bundle.hop_count.hop_count, 1);
 
-        assert!(bundle.process_hop(1700000002000, 60, "dtn://relay-node-2").is_ok());
+        assert!(bundle
+            .process_hop(1700000002000, 60, "dtn://relay-node-2")
+            .is_ok());
         assert_eq!(bundle.hop_count.hop_count, 2);
 
         // Third hop must fail closed because hop_count (2) >= hop_limit (2)
@@ -1112,7 +1156,9 @@ mod tests {
 
         // Zero plaintext leakage of EIDs, inner magic, or sender ML-DSA-87 public key.
         assert!(!w_short.windows(DTN_MAGIC.len()).any(|w| w == DTN_MAGIC));
-        assert!(!w_short.windows(24).any(|w| w == b"dtn://secret-station-alp"));
+        assert!(!w_short
+            .windows(24)
+            .any(|w| w == b"dtn://secret-station-alp"));
         assert!(!w_short.windows(22).any(|w| w == b"dtn://secret-sub-bravo"));
         assert!(!w_short.windows(64).any(|w| w == &sender_pk[..64]));
 
@@ -1120,14 +1166,21 @@ mod tests {
         let (opened_bundle, pt) =
             DtnBundle::from_anonymous_bytes_pinned(&w_short, &recipient.dk, &sender_pk).unwrap();
         assert_eq!(pt, b"X");
-        assert_eq!(opened_bundle.primary.source_eid, "dtn://secret-station-alpha");
+        assert_eq!(
+            opened_bundle.primary.source_eid,
+            "dtn://secret-station-alpha"
+        );
 
         // Wrong recipient dk fails closed; wrong pinned sender PK fails closed; decoy fails closed.
-        assert!(DtnBundle::from_anonymous_bytes_pinned(&w_short, &recipient2.dk, &sender_pk).is_err());
         assert!(
-            DtnBundle::from_anonymous_bytes_pinned(&w_short, &recipient.dk, &attacker_vk.to_bytes())
-                .is_err()
+            DtnBundle::from_anonymous_bytes_pinned(&w_short, &recipient2.dk, &sender_pk).is_err()
         );
+        assert!(DtnBundle::from_anonymous_bytes_pinned(
+            &w_short,
+            &recipient.dk,
+            &attacker_vk.to_bytes()
+        )
+        .is_err());
         assert!(DtnBundle::from_anonymous_bytes_pinned(&decoy, &recipient.dk, &sender_pk).is_err());
     }
 
