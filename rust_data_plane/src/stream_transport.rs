@@ -122,12 +122,14 @@ pub async fn in_stream_kex_initiator<S: AsyncRead + AsyncWrite + Unpin>(
     expected_peer_pk: &[u8],
     deadline: Duration,
 ) -> Result<InStreamSessionKeys, CoreError> {
+    let mut psk = Zeroizing::new(psk);
     if expected_peer_pk.len() != MLDSA87_PK {
         return Err(CoreError::Malformed);
     }
     Mldsa87VerifyingKey::from_bytes(expected_peer_pk)?;
     let sig_pk = signer.verifying_bytes();
-    let mut hs = Handshake::initiator_external(sig_pk, Some(psk))?;
+    let mut hs = Handshake::initiator_external(sig_pk, Some(*psk))?;
+    psk.zeroize();
 
     let m1 = Zeroizing::new(hs.initiator_hello()?);
     timeout(
@@ -173,12 +175,14 @@ pub async fn in_stream_kex_responder<S: AsyncRead + AsyncWrite + Unpin>(
     expected_peer_pk: &[u8],
     deadline: Duration,
 ) -> Result<InStreamSessionKeys, CoreError> {
+    let mut psk = Zeroizing::new(psk);
     if expected_peer_pk.len() != MLDSA87_PK {
         return Err(CoreError::Malformed);
     }
     Mldsa87VerifyingKey::from_bytes(expected_peer_pk)?;
     let sig_pk = signer.verifying_bytes();
-    let mut hs = Handshake::responder_external(sig_pk, Some(psk))?;
+    let mut hs = Handshake::responder_external(sig_pk, Some(*psk))?;
+    psk.zeroize();
 
     let m1 = timeout(
         deadline,
@@ -422,7 +426,8 @@ pub async fn in_stream_kex_paced_initiator<S: AsyncRead + AsyncWrite + Unpin>(
     expected_peer_pk: &[u8],
     cfg: PacedKexConfig,
 ) -> Result<InStreamSessionKeys, CoreError> {
-    in_stream_kex_paced_initiator_ref(stream, &signer, psk, expected_peer_pk, cfg).await
+    let psk = Zeroizing::new(psk);
+    in_stream_kex_paced_initiator_ref(stream, &signer, *psk, expected_peer_pk, cfg).await
 }
 
 pub async fn in_stream_kex_paced_initiator_ref<S: AsyncRead + AsyncWrite + Unpin>(
@@ -432,12 +437,14 @@ pub async fn in_stream_kex_paced_initiator_ref<S: AsyncRead + AsyncWrite + Unpin
     expected_peer_pk: &[u8],
     cfg: PacedKexConfig,
 ) -> Result<InStreamSessionKeys, CoreError> {
+    let mut psk = Zeroizing::new(psk);
     if expected_peer_pk.len() != MLDSA87_PK || !is_valid_quantum(cfg.quantum) {
         return Err(CoreError::Malformed);
     }
     Mldsa87VerifyingKey::from_bytes(expected_peer_pk)?;
     let sig_pk = signer.verifying_bytes();
-    let mut hs = Handshake::initiator_external(sig_pk, Some(psk))?;
+    let mut hs = Handshake::initiator_external(sig_pk, Some(*psk))?;
+    psk.zeroize();
 
     let kex_fut = async {
         let m1 = Zeroizing::new(hs.initiator_hello()?);
@@ -490,7 +497,8 @@ pub async fn in_stream_kex_paced_responder<S: AsyncRead + AsyncWrite + Unpin>(
     expected_peer_pk: &[u8],
     cfg: PacedKexConfig,
 ) -> Result<InStreamSessionKeys, CoreError> {
-    in_stream_kex_paced_responder_ref(stream, &signer, psk, expected_peer_pk, cfg).await
+    let psk = Zeroizing::new(psk);
+    in_stream_kex_paced_responder_ref(stream, &signer, *psk, expected_peer_pk, cfg).await
 }
 
 pub async fn in_stream_kex_paced_responder_ref<S: AsyncRead + AsyncWrite + Unpin>(
@@ -500,12 +508,14 @@ pub async fn in_stream_kex_paced_responder_ref<S: AsyncRead + AsyncWrite + Unpin
     expected_peer_pk: &[u8],
     cfg: PacedKexConfig,
 ) -> Result<InStreamSessionKeys, CoreError> {
+    let mut psk = Zeroizing::new(psk);
     if expected_peer_pk.len() != MLDSA87_PK || !is_valid_quantum(cfg.quantum) {
         return Err(CoreError::Malformed);
     }
     Mldsa87VerifyingKey::from_bytes(expected_peer_pk)?;
     let sig_pk = signer.verifying_bytes();
-    let mut hs = Handshake::responder_external(sig_pk, Some(psk))?;
+    let mut hs = Handshake::responder_external(sig_pk, Some(*psk))?;
+    psk.zeroize();
 
     let kex_fut = async {
         let m1 = read_paced_kex_blob(stream, cfg.quantum).await?;

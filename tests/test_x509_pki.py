@@ -583,6 +583,100 @@ class TestAutomatedPostQuantumPki(unittest.TestCase):
         self.assertFalse((self.tmp / "resp_crl_ok.key.crl_seq.crl_seq").exists())
         self.assertFalse((self.tmp / "init_crl_ok.key.crl_seq.crl_seq").exists())
 
+    def test_08_channel_to_terminal_inband_crl_revocation_and_peer_subject(self):
+        """Phase 1 parity:
+        1) `--peer-subject` mismatch on UDP `channel` rejects `0x05` attestation fail-closed.
+        2) In-band `FTYPE_ATTESTATION_EVIDENCE` (0x05) + `FTYPE_REVOCATION` (0x06) from `channel`
+           to `terminal` verifies subject pin, applies CRL seq=10, and terminates `terminal`
+           early on peer cert revocation.
+        """
+        key_file = self.tmp / "chan_term_shared.key"
+        res_k = subprocess.run(
+            [str(BIN), "keygen", "--out", str(key_file)],
+            capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=10,
+        )
+        self.assertEqual(res_k.returncode, 0, res_k.stderr)
+
+        _, _, chan_pk_bytes = self._generate_identity("chan_node")
+        _, _, term_pk_bytes = self._generate_identity("term_node")
+        chan_cert, chan_der = self._issue_x509_cert("enclave-chan", chan_pk_bytes, self.custodian_handles[:3])
+        _, term_der = self._issue_x509_cert("enclave-term", term_pk_bytes, self.custodian_handles[:3])
+
+        chan_cert_file = self.tmp / "chan.der"
+        term_cert_file = self.tmp / "term.der"
+        chan_cert_file.write_bytes(chan_der)
+        term_cert_file.write_bytes(term_der)
+
+        # Part A: Wrong --peer-subject must NOT validate peer attestation evidence.
+        pa = _free_udp_port()
+        pb = _free_udp_port()
+        ch_resp = subprocess.Popen(
+            [str(BIN), "channel", "--lab", "--role", "responder",
+             "--bind", f"127.0.0.1:{pa}", "--to", f"127.0.0.1:{pb}",
+             "--key-file", str(key_file), "--state", str(self.tmp / "sub_a.state"),
+             "--ca-file", str(self.ca_file), "--peer-subject", "wrong-peer-cn",
+             "--interval-ms", "20", "--quantum", "512", "--timeout-ms", "2500"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=str(REPO_ROOT),
+        )
+        ch_init = subprocess.run(
+            [str(BIN), "channel", "--lab", "--role", "initiator",
+             "--bind", f"127.0.0.1:{pb}", "--to", f"127.0.0.1:{pa}",
+             "--key-file", str(key_file), "--state", str(self.tmp / "sub_b.state"),
+             "--cert-file", str(term_cert_file), "--ca-file", str(self.ca_file),
+             "--interval-ms", "20", "--quantum", "512", "--timeout-ms", "2200"],
+            capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=10,
+        )
+        ch_resp_out, _ = ch_resp.communicate(timeout=10)
+        self.assertEqual(ch_init.returncode, 0, ch_init.stderr)
+        self.assertNotIn("ATTESTATION_EVIDENCE_VALID", ch_resp_out)
+
+        # Part B: channel sends chan_cert (0x05) + CRL seq=10 revoking chan_cert (0x06) to terminal.
+        now = int(time.time())
+        rev_crl_der = ta.issue_x509_crl(
+            10, now - 60, now + 3600, [chan_cert.tbs.serial], self.custodian_handles[:3]
+        )
+        rev_crl_file = self.tmp / "chan_revoked.crl"
+        rev_crl_file.write_bytes(rev_crl_der)
+
+        pc = _free_udp_port()
+        pd = _free_udp_port()
+        term_state = self.tmp / "term_crl.state"
+        term_proc = subprocess.Popen(
+            [str(BIN), "terminal", "--lab", "--role", "initiator",
+             "--bind", f"127.0.0.1:{pc}", "--to", f"127.0.0.1:{pd}",
+             "--key-file", str(key_file), "--state", str(term_state),
+             "--ca-file", str(self.ca_file), "--peer-subject", "enclave-chan",
+             "--interval-ms", "20", "--quantum", "512", "--timeout-ms", "12000"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, cwd=str(REPO_ROOT),
+        )
+        t_start = time.monotonic()
+        chan_sender = subprocess.Popen(
+            [str(BIN), "channel", "--lab", "--role", "responder",
+             "--bind", f"127.0.0.1:{pd}", "--to", f"127.0.0.1:{pc}",
+             "--key-file", str(key_file), "--state", str(self.tmp / "chan_crl.state"),
+             "--cert-file", str(chan_cert_file), "--ca-file", str(self.ca_file),
+             "--crl-file", str(rev_crl_file),
+             "--interval-ms", "20", "--quantum", "512", "--timeout-ms", "4000"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=str(REPO_ROOT),
+        )
+        try:
+            term_out, _ = term_proc.communicate(timeout=12)
+            elapsed = time.monotonic() - t_start
+            self.assertEqual(term_proc.returncode, 0, term_out)
+            self.assertIn("ATTESTATION_EVIDENCE_VALID", term_out)
+            self.assertIn("REVOCATION_LIST_RECEIVED seq=10", term_out)
+            self.assertIn("TERMINATING_SESSION_PEER_CERT_REVOKED", term_out)
+            self.assertLess(elapsed, 8.0, "terminal should terminate promptly on CRL revocation")
+        finally:
+            if term_proc.poll() is None:
+                term_proc.kill()
+            if chan_sender.poll() is None:
+                chan_sender.kill()
+                chan_sender.wait(timeout=5)
+            else:
+                chan_sender.wait(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()

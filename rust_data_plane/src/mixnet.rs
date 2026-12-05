@@ -104,6 +104,15 @@ impl MixReplayCache {
         self.seen.contains(tag)
     }
 
+    /// Insert `tag` only if not already present, returning `true` if newly inserted.
+    pub fn insert_if_new(&mut self, tag: [u8; 32]) -> bool {
+        if self.seen.contains(&tag) {
+            return false;
+        }
+        self.insert(tag);
+        true
+    }
+
     pub fn insert(&mut self, tag: [u8; 32]) {
         if self.seen.contains(&tag) {
             return;
@@ -268,13 +277,13 @@ pub fn mix_seal_onion(hops: &[MixRouteHop], payload: &[u8]) -> Result<Vec<u8>, C
     Ok(out)
 }
 
-/// Peel one onion layer from a fixed-`32,768B` `STMIX1` packet, enforcing post-AEAD
-/// anti-replay via `replay_cache` before mutating replay state or returning instructions.
-pub fn mix_peel_hop(
+/// Peel one onion layer and validate all header/payload fields without mutating replay cache.
+/// Returns `(replay_digest, outcome)` so async relays can run CPU-heavy decapsulation off the
+/// replay-cache lock and commit `replay_digest` atomically.
+pub fn mix_peel_hop_verified(
     wire: &[u8],
     relay_dk: &DecapsulationKey<MlKem1024>,
-    replay_cache: &mut MixReplayCache,
-) -> Result<MixPeelOutcome, CoreError> {
+) -> Result<([u8; 32], MixPeelOutcome), CoreError> {
     if wire.len() != MIX_PACKET_BYTES || &wire[..6] != MIX_MAGIC {
         return Err(CoreError::Malformed);
     }
@@ -289,9 +298,6 @@ pub fn mix_peel_hop(
     let rem_hdr = &hdr[MIX_SLOT_BYTES..MIX_HDR_BYTES];
 
     let replay_digest: [u8; 32] = Sha3_256::digest(kem_ct_arr).into();
-    if replay_cache.contains(&replay_digest) {
-        return Err(CoreError::Stale);
-    }
 
     let ss: SharedKey<MlKem1024> = relay_dk.decapsulate(&kem_ct_arr.into());
     let mat = derive_hop_material(kem_ct_arr, ss.as_slice())?;
@@ -345,10 +351,7 @@ pub fn mix_peel_hop(
         return Err(CoreError::Malformed);
     }
 
-    // Mark anti-replay digest ONLY after both slot and body+header AEAD tags succeed.
-    replay_cache.insert(replay_digest);
-
-    match flags {
+    let outcome = match flags {
         FLAG_FINAL => {
             let plen =
                 u32::from_be_bytes([plain_body[0], plain_body[1], plain_body[2], plain_body[3]])
@@ -356,11 +359,11 @@ pub fn mix_peel_hop(
             if plen == 0 || plen > MIX_MAX_PAYLOAD_BYTES {
                 return Err(CoreError::Malformed);
             }
-            Ok(MixPeelOutcome::Final {
+            MixPeelOutcome::Final {
                 delay_ms,
                 destination: next_hop,
                 payload: plain_body[4..4 + plen].to_vec(),
-            })
+            }
         }
         FLAG_RELAY => {
             let mut next_hdr = vec![0u8; MIX_HDR_BYTES];
@@ -370,14 +373,41 @@ pub fn mix_peel_hop(
             out.extend_from_slice(MIX_MAGIC);
             out.extend_from_slice(&next_hdr);
             out.extend_from_slice(&plain_body);
-            Ok(MixPeelOutcome::Forward {
+            MixPeelOutcome::Forward {
                 delay_ms,
                 next_hop,
                 packet: out,
-            })
+            }
         }
-        _ => Err(CoreError::Malformed),
+        _ => return Err(CoreError::Malformed),
+    };
+
+    Ok((replay_digest, outcome))
+}
+
+/// Peel one onion layer from a fixed-`32,768B` `STMIX1` packet, enforcing post-AEAD
+/// anti-replay via `replay_cache` before mutating replay state or returning instructions.
+pub fn mix_peel_hop(
+    wire: &[u8],
+    relay_dk: &DecapsulationKey<MlKem1024>,
+    replay_cache: &mut MixReplayCache,
+) -> Result<MixPeelOutcome, CoreError> {
+    if wire.len() != MIX_PACKET_BYTES || &wire[..6] != MIX_MAGIC {
+        return Err(CoreError::Malformed);
     }
+    let hdr = &wire[6..6 + MIX_HDR_BYTES];
+    let kem_ct_arr: [u8; MLKEM_CT] = hdr[0..MLKEM_CT]
+        .try_into()
+        .map_err(|_| CoreError::Malformed)?;
+    let replay_digest: [u8; 32] = Sha3_256::digest(kem_ct_arr).into();
+    if replay_cache.contains(&replay_digest) {
+        return Err(CoreError::Stale);
+    }
+
+    let (verified_digest, outcome) = mix_peel_hop_verified(wire, relay_dk)?;
+    // Mark anti-replay digest ONLY after AEAD authentication AND header/payload field validation succeed.
+    replay_cache.insert(verified_digest);
+    Ok(outcome)
 }
 
 /// Generate a fixed-`32,768B` `STMIX1` cover decoy packet indistinguishable from live onion traffic.

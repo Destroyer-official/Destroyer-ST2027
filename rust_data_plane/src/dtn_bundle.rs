@@ -216,6 +216,9 @@ impl DtnBundle {
         if sender_mldsa_pk.len() != MLDSA87_PK {
             return Err(CoreError::Malformed);
         }
+        if hop_limit == 0 {
+            return Err(CoreError::Malformed);
+        }
 
         // 1. Construct Primary Block
         let primary = DtnPrimaryBlock {
@@ -700,164 +703,142 @@ impl DtnBundle {
 
     /// Deserializes a bundle from RFC 9171 Post-Quantum Wire Format.
     pub fn from_bytes(wire: &[u8]) -> Result<Self, CoreError> {
-        if wire.len() < 50 || &wire[..6] != DTN_MAGIC {
+        let mut offset = 0usize;
+
+        fn take_slice<'a>(
+            wire: &'a [u8],
+            offset: &mut usize,
+            len: usize,
+        ) -> Result<&'a [u8], CoreError> {
+            let end = offset.checked_add(len).ok_or(CoreError::Malformed)?;
+            if end > wire.len() {
+                return Err(CoreError::Malformed);
+            }
+            let slice = &wire[*offset..end];
+            *offset = end;
+            Ok(slice)
+        }
+
+        fn take_u8(wire: &[u8], offset: &mut usize) -> Result<u8, CoreError> {
+            Ok(take_slice(wire, offset, 1)?[0])
+        }
+
+        fn take_u16(wire: &[u8], offset: &mut usize) -> Result<u16, CoreError> {
+            let bytes: [u8; 2] = take_slice(wire, offset, 2)?
+                .try_into()
+                .map_err(|_| CoreError::Malformed)?;
+            Ok(u16::from_be_bytes(bytes))
+        }
+
+        fn take_u32(wire: &[u8], offset: &mut usize) -> Result<u32, CoreError> {
+            let bytes: [u8; 4] = take_slice(wire, offset, 4)?
+                .try_into()
+                .map_err(|_| CoreError::Malformed)?;
+            Ok(u32::from_be_bytes(bytes))
+        }
+
+        fn take_u64(wire: &[u8], offset: &mut usize) -> Result<u64, CoreError> {
+            let bytes: [u8; 8] = take_slice(wire, offset, 8)?
+                .try_into()
+                .map_err(|_| CoreError::Malformed)?;
+            Ok(u64::from_be_bytes(bytes))
+        }
+
+        if wire.len() < 50 || take_slice(wire, &mut offset, 6)? != DTN_MAGIC {
             return Err(CoreError::Malformed);
         }
-        let mut offset = 6;
 
-        let version = wire[offset];
-        offset += 1;
+        let version = take_u8(wire, &mut offset)?;
         if version != BP_VERSION_7 {
             return Err(CoreError::Malformed);
         }
 
-        let flags = u64::from_be_bytes(
-            wire[offset..offset + 8].try_into().map_err(|_| CoreError::Malformed)?
-        );
-        offset += 8;
-
-        let crc_type = wire[offset];
-        offset += 1;
+        let flags = take_u64(wire, &mut offset)?;
+        let crc_type = take_u8(wire, &mut offset)?;
 
         // Destination EID
-        let dst_len = u16::from_be_bytes(
-            wire[offset..offset + 2].try_into().map_err(|_| CoreError::Malformed)?
-        ) as usize;
-        offset += 2;
-        if offset + dst_len > wire.len() {
-            return Err(CoreError::Malformed);
-        }
-        let destination_eid = std::str::from_utf8(&wire[offset..offset + dst_len])
+        let dst_len = take_u16(wire, &mut offset)? as usize;
+        let destination_eid = std::str::from_utf8(take_slice(wire, &mut offset, dst_len)?)
             .map_err(|_| CoreError::Malformed)?
             .to_string();
-        offset += dst_len;
 
         // Source EID
-        let src_len = u16::from_be_bytes(
-            wire[offset..offset + 2].try_into().map_err(|_| CoreError::Malformed)?
-        ) as usize;
-        offset += 2;
-        if offset + src_len > wire.len() {
-            return Err(CoreError::Malformed);
-        }
-        let source_eid = std::str::from_utf8(&wire[offset..offset + src_len])
+        let src_len = take_u16(wire, &mut offset)? as usize;
+        let source_eid = std::str::from_utf8(take_slice(wire, &mut offset, src_len)?)
             .map_err(|_| CoreError::Malformed)?
             .to_string();
-        offset += src_len;
 
         // Report-To EID
-        let rep_len = u16::from_be_bytes(
-            wire[offset..offset + 2].try_into().map_err(|_| CoreError::Malformed)?
-        ) as usize;
-        offset += 2;
-        if offset + rep_len > wire.len() {
-            return Err(CoreError::Malformed);
-        }
-        let report_to_eid = std::str::from_utf8(&wire[offset..offset + rep_len])
+        let rep_len = take_u16(wire, &mut offset)? as usize;
+        let report_to_eid = std::str::from_utf8(take_slice(wire, &mut offset, rep_len)?)
             .map_err(|_| CoreError::Malformed)?
             .to_string();
-        offset += rep_len;
 
         // Creation Time & Lifetime
-        let time_ms = u64::from_be_bytes(
-            wire[offset..offset + 8].try_into().map_err(|_| CoreError::Malformed)?
-        );
-        offset += 8;
-        let sequence = u64::from_be_bytes(
-            wire[offset..offset + 8].try_into().map_err(|_| CoreError::Malformed)?
-        );
-        offset += 8;
-        let lifetime_ms = u64::from_be_bytes(
-            wire[offset..offset + 8].try_into().map_err(|_| CoreError::Malformed)?
-        );
-        offset += 8;
+        let time_ms = take_u64(wire, &mut offset)?;
+        let sequence = take_u64(wire, &mut offset)?;
+        let lifetime_ms = take_u64(wire, &mut offset)?;
+        if lifetime_ms == 0 {
+            return Err(CoreError::Malformed);
+        }
 
         // Canonical Blocks
-        let hop_limit = u32::from_be_bytes(
-            wire[offset..offset + 4].try_into().map_err(|_| CoreError::Malformed)?
-        );
-        offset += 4;
-        let hop_count = u32::from_be_bytes(
-            wire[offset..offset + 4].try_into().map_err(|_| CoreError::Malformed)?
-        );
-        offset += 4;
-        let age_ms = u64::from_be_bytes(
-            wire[offset..offset + 8].try_into().map_err(|_| CoreError::Malformed)?
-        );
-        offset += 8;
+        let hop_limit = take_u32(wire, &mut offset)?;
+        let hop_count = take_u32(wire, &mut offset)?;
+        if hop_limit == 0 || hop_count > hop_limit {
+            return Err(CoreError::Malformed);
+        }
+        let age_ms = take_u64(wire, &mut offset)?;
 
         // Previous Node
-        let pn_flag = wire[offset];
-        offset += 1;
-        let previous_node = if pn_flag == 1 {
-            let pn_len = u16::from_be_bytes(
-                wire[offset..offset + 2].try_into().map_err(|_| CoreError::Malformed)?
-            ) as usize;
-            offset += 2;
-            if offset + pn_len > wire.len() {
-                return Err(CoreError::Malformed);
+        let pn_flag = take_u8(wire, &mut offset)?;
+        let previous_node = match pn_flag {
+            0 => None,
+            1 => {
+                let pn_len = take_u16(wire, &mut offset)? as usize;
+                let pn = std::str::from_utf8(take_slice(wire, &mut offset, pn_len)?)
+                    .map_err(|_| CoreError::Malformed)?
+                    .to_string();
+                Some(pn)
             }
-            let pn = std::str::from_utf8(&wire[offset..offset + pn_len])
-                .map_err(|_| CoreError::Malformed)?
-                .to_string();
-            offset += pn_len;
-            Some(pn)
-        } else {
-            None
+            _ => return Err(CoreError::Malformed),
         };
 
         // Security Block or Payload
-        let sec_flag = wire[offset];
-        offset += 1;
+        let sec_flag = take_u8(wire, &mut offset)?;
+        let (security, payload) = match sec_flag {
+            1 => {
+                let kem_ct = take_slice(wire, &mut offset, MLKEM_CT)?.to_vec();
+                let nonce: [u8; 12] = take_slice(wire, &mut offset, 12)?
+                    .try_into()
+                    .map_err(|_| CoreError::Malformed)?;
+                let ct_len = take_u32(wire, &mut offset)? as usize;
+                let ciphertext = take_slice(wire, &mut offset, ct_len)?.to_vec();
+                let sender_mldsa_pub = take_slice(wire, &mut offset, MLDSA87_PK)?.to_vec();
+                let mldsa_signature = take_slice(wire, &mut offset, MLDSA87_SIG)?.to_vec();
 
-        let (security, payload) = if sec_flag == 1 {
-            if offset + MLKEM_CT + 12 + 4 > wire.len() {
-                return Err(CoreError::Malformed);
+                (
+                    Some(Dtn0RttSecurityBlock {
+                        kem_ct,
+                        nonce,
+                        ciphertext,
+                        sender_mldsa_pub,
+                        mldsa_signature,
+                    }),
+                    None,
+                )
             }
-            let kem_ct = wire[offset..offset + MLKEM_CT].to_vec();
-            offset += MLKEM_CT;
-
-            let mut nonce = [0u8; 12];
-            nonce.copy_from_slice(&wire[offset..offset + 12]);
-            offset += 12;
-
-            let ct_len = u32::from_be_bytes(
-                wire[offset..offset + 4].try_into().map_err(|_| CoreError::Malformed)?
-            ) as usize;
-            offset += 4;
-
-            if offset + ct_len + MLDSA87_PK + MLDSA87_SIG > wire.len() {
-                return Err(CoreError::Malformed);
+            0 => {
+                let pl_len = take_u32(wire, &mut offset)? as usize;
+                let payload = take_slice(wire, &mut offset, pl_len)?.to_vec();
+                (None, Some(payload))
             }
-            let ciphertext = wire[offset..offset + ct_len].to_vec();
-            offset += ct_len;
-
-            let sender_mldsa_pub = wire[offset..offset + MLDSA87_PK].to_vec();
-            offset += MLDSA87_PK;
-
-            let mldsa_signature = wire[offset..offset + MLDSA87_SIG].to_vec();
-
-            (
-                Some(Dtn0RttSecurityBlock {
-                    kem_ct,
-                    nonce,
-                    ciphertext,
-                    sender_mldsa_pub,
-                    mldsa_signature,
-                }),
-                None,
-            )
-        } else {
-            let pl_len = u32::from_be_bytes(
-                wire[offset..offset + 4].try_into().map_err(|_| CoreError::Malformed)?
-            ) as usize;
-            offset += 4;
-            if offset + pl_len > wire.len() {
-                return Err(CoreError::Malformed);
-            }
-            let payload = wire[offset..offset + pl_len].to_vec();
-            (None, Some(payload))
+            _ => return Err(CoreError::Malformed),
         };
+
+        if offset != wire.len() {
+            return Err(CoreError::Malformed);
+        }
 
         Ok(Self {
             primary: DtnPrimaryBlock {
@@ -1148,5 +1129,74 @@ mod tests {
                 .is_err()
         );
         assert!(DtnBundle::from_anonymous_bytes_pinned(&decoy, &recipient.dk, &sender_pk).is_err());
+    }
+
+    #[test]
+    fn from_bytes_rejects_malformed_and_truncated_inputs_without_panic() {
+        let recipient = DtnMlKemKeypair::generate().unwrap();
+        let (sender_sk, _sender_vk) = Mldsa87SigningKey::generate().unwrap();
+        let signer = AuthSigner::SoftwareOrTpmUnsealed(sender_sk);
+
+        assert!(DtnBundle::create_0rtt_with_signer(
+            "dtn://src",
+            "dtn://dst",
+            "dtn://rep",
+            1_700_000_000_000,
+            1,
+            60_000,
+            0,
+            &recipient.ek_bytes,
+            &signer,
+            b"hop-zero",
+        )
+        .is_err());
+
+        let valid = DtnBundle::create_0rtt_with_signer(
+            "dtn://src",
+            "dtn://dst",
+            "dtn://rep",
+            1_700_000_000_000,
+            2,
+            60_000,
+            8,
+            &recipient.ek_bytes,
+            &signer,
+            b"corpus",
+        )
+        .unwrap();
+        let wire = valid.to_bytes();
+
+        for prefix_len in 0..wire.len() {
+            assert!(
+                DtnBundle::from_bytes(&wire[..prefix_len]).is_err(),
+                "truncated prefix_len={prefix_len} must return Err without panic"
+            );
+        }
+
+        let mut trailing = wire.clone();
+        trailing.push(0xAA);
+        assert!(DtnBundle::from_bytes(&trailing).is_err());
+
+        // Set hop_count (bytes at primary + 4..8 before age) > hop_limit by crafting clean payload bundle.
+        let mut hop_bad = valid.clone();
+        hop_bad.hop_count.hop_limit = 2;
+        hop_bad.hop_count.hop_count = 3;
+        let hop_bad_wire = hop_bad.to_bytes();
+        assert!(DtnBundle::from_bytes(&hop_bad_wire).is_err());
+
+        let mut hop_zero = valid.clone();
+        hop_zero.hop_count.hop_limit = 0;
+        let hop_zero_wire = hop_zero.to_bytes();
+        assert!(DtnBundle::from_bytes(&hop_zero_wire).is_err());
+
+        // Find pn_flag offset (after EIDs + 24 bytes creation/lifetime + 16 bytes hop/age) and test invalid flag = 2.
+        let pn_flag_off = 6 + 1 + 8 + 1 + (2 + 9) + (2 + 9) + (2 + 9) + 24 + 16;
+        let mut bad_pn_flag = wire.clone();
+        bad_pn_flag[pn_flag_off] = 2;
+        assert!(DtnBundle::from_bytes(&bad_pn_flag).is_err());
+
+        let mut bad_sec_flag = wire;
+        bad_sec_flag[pn_flag_off + 1] = 2;
+        assert!(DtnBundle::from_bytes(&bad_sec_flag).is_err());
     }
 }

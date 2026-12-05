@@ -2631,3 +2631,381 @@ def test_phase2_pir_pack_and_encrypted_production_pir_mirrors(tmp_path: Path):
             if p.poll() is None:
                 p.kill()
                 p.wait(timeout=5)
+
+
+@pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
+def test_phase1_and_2_production_readiness_edge_cases(tmp_path: Path):
+    """Production readiness regressions across Phase 1 & Phase 2:
+    1) DTN future timestamp & u64::MAX lifetime refusal + dtn-seal invalid flag refusal.
+    2) mix-relay reports FORWARD_ERR cleanly on unreachable next_hop (never false FORWARD).
+    3) pir-pack --dir ignores OS metadata files (desktop.ini, .DS_Store, Thumbs.db).
+    4) UDP `node --transport udp --zero-footprint` operates in RAM with zero `.state`/`.nvck` files.
+    5) Pre-AEAD spoofed/wrong-size UDP packets do NOT trip ZeroTrust DoS lockout on `channel`.
+    6) `kex-listen --timeout-ms 0` waits indefinitely instead of timing out at 0ms.
+    7) `node --transport stream --burst-only` completes multi-epoch rekey rollovers.
+    """
+    import socket
+    import struct
+
+    def free_tcp_port() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def free_udp_port() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    env = _clean_lab_env()
+    psk_path, i_sk, i_pk, r_sk, r_pk = _provision_identity_and_psk(tmp_path, env)
+
+    # 1. DTN future timestamp, u64::MAX lifetime, and bad seal options refusal.
+    dtn_dk = tmp_path / "dtn.dk"
+    dtn_ek = tmp_path / "dtn.ek"
+    subprocess.run(
+        [str(RUST_BIN), "dtn-keygen", "--out-dk", str(dtn_dk), "--out-ek", str(dtn_ek)],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    for bad_args in (
+        ["--lifetime-ms", "not-a-number"],
+        ["--lifetime-ms", "0"],
+        ["--hop-limit", "0"],
+    ):
+        r_bad = subprocess.run(
+            [
+                str(RUST_BIN), "dtn-seal",
+                "--recipient-ek-file", str(dtn_ek),
+                "--out", str(tmp_path / "should_not_exist.bp7"),
+                "--msg", "bad",
+                "--auth-sk-file", str(i_sk),
+                *bad_args,
+            ],
+            env=env, capture_output=True, text=True, timeout=10,
+        )
+        assert r_bad.returncode != 0
+
+    good_bp7 = tmp_path / "good.bp7"
+    subprocess.run(
+        [
+            str(RUST_BIN), "dtn-seal",
+            "--src-eid", "dtn://a", "--dst-eid", "dtn://b",
+            "--recipient-ek-file", str(dtn_ek),
+            "--out", str(good_bp7),
+            "--msg", "timing-check",
+            "--auth-sk-file", str(i_sk),
+        ],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    wire = bytearray(good_bp7.read_bytes())
+    # Skip header (6 magic + 1 ver + 8 flags + 1 crc_type = 16) + 3 length-prefixed EIDs
+    off = 16
+    for _ in range(3):
+        eid_len = struct.unpack(">H", wire[off:off + 2])[0]
+        off += 2 + eid_len
+    future_wire = bytearray(wire)
+    future_ms = int(time.time() * 1000) + 3_600_000
+    future_wire[off:off + 8] = struct.pack(">Q", future_ms)
+    future_bp7 = tmp_path / "future.bp7"
+    future_bp7.write_bytes(future_wire)
+    r_fut = subprocess.run(
+        [
+            str(RUST_BIN), "dtn-open",
+            "--dk-file", str(dtn_dk),
+            "--sender-auth-pk-file", str(i_pk),
+            "--in", str(future_bp7),
+        ],
+        env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert r_fut.returncode != 0
+    assert "future clock skew" in (r_fut.stdout + r_fut.stderr)
+
+    max_life_wire = bytearray(wire)
+    max_life_wire[off + 16:off + 24] = struct.pack(">Q", (1 << 64) - 1)
+    max_life_bp7 = tmp_path / "max_life.bp7"
+    max_life_bp7.write_bytes(max_life_wire)
+    r_max = subprocess.run(
+        [
+            str(RUST_BIN), "dtn-open",
+            "--dk-file", str(dtn_dk),
+            "--sender-auth-pk-file", str(i_pk),
+            "--in", str(max_life_bp7),
+        ],
+        env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert r_max.returncode != 0
+    assert "lifetime_ms out of safe bounds" in (r_max.stdout + r_max.stderr)
+
+    # 2. mix-relay dead next-hop emits FORWARD_ERR and does not claim FORWARD.
+    m0_dk = tmp_path / "m0.dk"
+    m0_ek = tmp_path / "m0.ek"
+    m1_ek = tmp_path / "m1.ek"
+    subprocess.run(
+        [str(RUST_BIN), "mix-keygen", "--out-dk", str(m0_dk), "--out-ek", str(m0_ek)],
+        check=True, env=env, capture_output=True, text=True, timeout=10,
+    )
+    subprocess.run(
+        [str(RUST_BIN), "mix-keygen", "--out-dk", str(tmp_path / "m1.dk"), "--out-ek", str(m1_ek)],
+        check=True, env=env, capture_output=True, text=True, timeout=10,
+    )
+    dead_port = free_tcp_port()
+    mix_pkt = tmp_path / "dead_hop.stmix"
+    subprocess.run(
+        [
+            str(RUST_BIN), "mix-seal",
+            "--route", f"{m0_ek}@127.0.0.1:{dead_port},{m1_ek}@dest",
+            "--msg", "dead-hop-test",
+            "--delay-mean-ms", "0",
+            "--out", str(mix_pkt),
+        ],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    relay_proc = subprocess.Popen(
+        [
+            str(RUST_BIN), "mix-relay",
+            "--dk-file", str(m0_dk),
+            "--bind", "127.0.0.1:0",
+            "--allow-loopback-hops",
+            "--max-packets", "1",
+            "--timeout-ms", "8000",
+        ],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+    )
+    try:
+        relay_addr = None
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            ln = relay_proc.stdout.readline()
+            if not ln:
+                break
+            m = re.search(r"mix-relay:\s+LISTENING\s+(\S+)", ln)
+            if m:
+                relay_addr = m.group(1)
+                break
+        assert relay_addr is not None
+        rh, rp = relay_addr.rsplit(":", 1)
+        with socket.create_connection((rh, int(rp)), timeout=5) as s:
+            s.sendall(mix_pkt.read_bytes())
+        relay_out, _ = relay_proc.communicate(timeout=10)
+        assert "mix-relay: FORWARD_ERR" in relay_out
+        assert "mix-relay: FORWARD next=" not in relay_out
+    finally:
+        if relay_proc.poll() is None:
+            relay_proc.kill()
+            relay_proc.wait(timeout=5)
+
+    # 3. pir-pack --dir ignores OS metadata files.
+    pir_dir = tmp_path / "pir_dir"
+    pir_dir.mkdir()
+    (pir_dir / "rec0.bin").write_bytes(b"A" * 64)
+    (pir_dir / "rec1.bin").write_bytes(b"B" * 64)
+    (pir_dir / "desktop.ini").write_text("[.ShellClassInfo]\n", encoding="utf-8")
+    (pir_dir / ".DS_Store").write_bytes(b"\x00\x01\x02")
+    (pir_dir / "Thumbs.db").write_bytes(b"\x03\x04\x05")
+    pir_store = tmp_path / "pir_clean.store"
+    pack_res = subprocess.run(
+        [str(RUST_BIN), "pir-pack", "--dir", str(pir_dir), "--out", str(pir_store)],
+        env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert pack_res.returncode == 0, pack_res.stdout + pack_res.stderr
+    assert "records=2" in pack_res.stdout
+    assert pir_store.stat().st_size == 128
+
+    # 4. UDP `node --zero-footprint` leaves zero .state / .nvck / .crl_seq files & refuses --state.
+    zfp_dir = tmp_path / "zfp_udp_work"
+    zfp_dir.mkdir()
+    bad_zfp = subprocess.run(
+        [
+            str(RUST_BIN), "node",
+            "--role", "responder", "--transport", "udp", "--zero-footprint", "--headless",
+            "--bind", f"127.0.0.1:{free_udp_port()}",
+            "--to", f"127.0.0.1:{free_udp_port()}",
+            "--psk-file", str(psk_path),
+            "--auth-sk-file", str(r_sk),
+            "--peer-auth-pk-file", str(i_pk),
+            "--state", str(zfp_dir / "forbidden.state"),
+        ],
+        env=env, cwd=str(zfp_dir), capture_output=True, text=True, timeout=10,
+    )
+    assert bad_zfp.returncode != 0
+    assert "--state" in (bad_zfp.stdout + bad_zfp.stderr)
+
+    zkex_p = free_tcp_port()
+    z_a = free_udp_port()
+    z_b = free_udp_port()
+    zr = subprocess.Popen(
+        [
+            str(RUST_BIN), "node",
+            "--role", "responder", "--transport", "udp", "--zero-footprint", "--headless",
+            "--bind", f"127.0.0.1:{zkex_p}",
+            "--to", f"127.0.0.1:{z_a}",
+            "--psk-file", str(psk_path),
+            "--auth-sk-file", str(r_sk),
+            "--peer-auth-pk-file", str(i_pk),
+            "--quantum", "512", "--interval-ms", "20", "--count", "12", "--timeout-ms", "10000",
+        ],
+        env=env, cwd=str(zfp_dir), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    zi = None
+    try:
+        # Wait for KEX port to bind, note responder binds UDP only after KEX; so pass explicit UDP bind?
+        # Wait: cmd_node shares `--bind` between KEX and UDP (TCP & UDP ports can match!).
+        time.sleep(0.25)
+        zi = subprocess.run(
+            [
+                str(RUST_BIN), "node",
+                "--role", "initiator", "--transport", "udp", "--zero-footprint", "--headless",
+                "--bind", f"127.0.0.1:{z_a}",
+                "--to", f"127.0.0.1:{zkex_p}",
+                "--psk-file", str(psk_path),
+                "--auth-sk-file", str(i_sk),
+                "--peer-auth-pk-file", str(r_pk),
+                "--quantum", "512", "--interval-ms", "20", "--msg", "ZFP-UDP-OK",
+                "--count", "12", "--timeout-ms", "10000",
+            ],
+            env=env, cwd=str(zfp_dir), capture_output=True, text=True, timeout=15,
+        )
+        zr_out, _ = zr.communicate(timeout=15)
+        assert zi.returncode == 0, zi.stdout + zi.stderr
+        assert zr.returncode == 0, zr_out
+        assert "ZFP-UDP-OK" in zr_out
+        assert list(zfp_dir.glob("*.state*")) == []
+        assert list(zfp_dir.glob("*.nvck*")) == []
+        assert list(zfp_dir.glob("*.crl_seq*")) == []
+    finally:
+        if zr.poll() is None:
+            zr.kill()
+            zr.wait(timeout=5)
+
+    # 5. Pre-AEAD spoofed/wrong-size UDP packets do NOT trigger ZeroTrust lockout.
+    u_r_kex = free_tcp_port()
+    u_i_udp = free_udp_port()
+    ch_r = subprocess.Popen(
+        [
+            str(RUST_BIN), "channel",
+            "--role", "responder", "--zero-footprint",
+            "--bind", f"127.0.0.1:{u_r_kex}",
+            "--to", f"127.0.0.1:{u_i_udp}",
+            "--psk-file", str(psk_path),
+            "--auth-sk-file", str(r_sk),
+            "--peer-auth-pk-file", str(i_pk),
+            "--quantum", "512", "--interval-ms", "20", "--recv-count", "1", "--timeout-ms", "10000",
+        ],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+    )
+    ch_i = None
+    try:
+        ch_i = subprocess.Popen(
+            [
+                str(RUST_BIN), "channel",
+                "--role", "initiator", "--zero-footprint",
+                "--bind", f"127.0.0.1:{u_i_udp}",
+                "--to", f"127.0.0.1:{u_r_kex}",
+                "--psk-file", str(psk_path),
+                "--auth-sk-file", str(i_sk),
+                "--peer-auth-pk-file", str(r_pk),
+                "--quantum", "512", "--interval-ms", "30",
+                "--msg", "SURVIVED-PRE-AEAD-FLOOD",
+                "--count", "15", "--timeout-ms", "10000",
+            ],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        # Wait briefly until responder moves past KEX and binds UDP u_r_kex, then flood 10 spoofed packets.
+        time.sleep(0.6)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as atk:
+            for _ in range(5):
+                atk.sendto(b"SHORT-SPOOF", ("127.0.0.1", u_r_kex))
+                atk.sendto(os.urandom(512), ("127.0.0.1", u_r_kex))
+        ch_i_out, _ = ch_i.communicate(timeout=15)
+        ch_r_out, _ = ch_r.communicate(timeout=15)
+        assert ch_i.returncode == 0, ch_i_out
+        assert ch_r.returncode == 0, ch_r_out
+        assert "SURVIVED-PRE-AEAD-FLOOD" in ch_r_out
+        assert "ZERO_TRUST_INGRESS_DROP" not in ch_r_out
+    finally:
+        for p in (ch_r, ch_i):
+            if p is not None and p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)
+
+    # 6. `kex-listen --timeout-ms 0` (infinite) does not immediately time out at 0ms.
+    kex_inf_p = free_tcp_port()
+    k_listen = subprocess.Popen(
+        [
+            str(RUST_BIN), "kex-listen",
+            "--bind", f"127.0.0.1:{kex_inf_p}",
+            "--out-key", str(tmp_path / "inf_resp.key"),
+            "--psk-file", str(psk_path),
+            "--auth-sk-file", str(r_sk),
+            "--peer-auth-pk-file", str(i_pk),
+            "--timeout-ms", "0",
+        ],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        time.sleep(0.35)
+        assert k_listen.poll() is None, "kex-listen --timeout-ms 0 exited prematurely"
+        k_conn = subprocess.run(
+            [
+                str(RUST_BIN), "kex-connect",
+                "--to", f"127.0.0.1:{kex_inf_p}",
+                "--out-key", str(tmp_path / "inf_init.key"),
+                "--psk-file", str(psk_path),
+                "--auth-sk-file", str(i_sk),
+                "--peer-auth-pk-file", str(r_pk),
+                "--timeout-ms", "8000",
+            ],
+            env=env, capture_output=True, text=True, timeout=12,
+        )
+        kl_out, _ = k_listen.communicate(timeout=10)
+        assert k_conn.returncode == 0, k_conn.stdout + k_conn.stderr
+        assert k_listen.returncode == 0, kl_out
+    finally:
+        if k_listen.poll() is None:
+            k_listen.kill()
+            k_listen.wait(timeout=5)
+
+    # 7. `node --transport stream --burst-only` completes multi-epoch rekey rollover.
+    st_port = free_tcp_port()
+    st_r = subprocess.Popen(
+        [
+            str(RUST_BIN), "node",
+            "--role", "responder", "--transport", "stream", "--zero-footprint", "--headless",
+            "--bind", f"127.0.0.1:{st_port}",
+            "--psk-file", str(psk_path),
+            "--auth-sk-file", str(r_sk),
+            "--peer-auth-pk-file", str(i_pk),
+            "--quantum", "496", "--tamaraw-l", "4", "--burst-only",
+            "--interval-ms", "15", "--count", "60", "--timeout-ms", "12000",
+        ],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        st_i = subprocess.run(
+            [
+                str(RUST_BIN), "node",
+                "--role", "initiator", "--transport", "stream", "--zero-footprint", "--headless",
+                "--to", f"127.0.0.1:{st_port}",
+                "--psk-file", str(psk_path),
+                "--auth-sk-file", str(i_sk),
+                "--peer-auth-pk-file", str(r_pk),
+                "--quantum", "496", "--tamaraw-l", "4", "--burst-only",
+                "--interval-ms", "15", "--rekey-interval", "8", "--count", "60",
+                "--msg", "BURST-MULTI-EPOCH", "--timeout-ms", "12000",
+            ],
+            env=env, capture_output=True, text=True, timeout=20,
+        )
+        st_r_out, _ = st_r.communicate(timeout=15)
+        assert st_i.returncode == 0, st_i.stdout + st_i.stderr
+        assert st_r.returncode == 0, st_r_out
+        assert "BURST-MULTI-EPOCH" in st_r_out
+        assert "Stream epoch advanced to 1" in st_r_out
+        assert "Stream epoch advanced to 2" in st_r_out
+        assert "Stream epoch advanced to 1" in st_i.stdout
+        assert "Stream epoch advanced to 2" in st_i.stdout
+        assert "RATCHET_CONFIRM_RECV epoch=1" in st_i.stdout
+        assert "RATCHET_CONFIRM_RECV epoch=2" in st_i.stdout
+    finally:
+        if st_r.poll() is None:
+            st_r.kill()
+            st_r.wait(timeout=5)

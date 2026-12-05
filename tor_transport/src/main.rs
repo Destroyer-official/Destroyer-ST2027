@@ -489,15 +489,17 @@ async fn register_multipath_leg<S>(
     stream: S,
     writers: &std::sync::Arc<tokio::sync::Mutex<Vec<MultipathWriter<S>>>>,
     down_tx: tokio::sync::mpsc::Sender<MultipathRxItem>,
+    leg_notify: std::sync::Arc<tokio::sync::Notify>,
     enforced_quantum: Option<usize>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (mut sr, sw) = tokio::io::split(stream);
-    writers
-        .lock()
-        .await
-        .push(std::sync::Arc::new(tokio::sync::Mutex::new(sw)));
+    let writer_arc = std::sync::Arc::new(tokio::sync::Mutex::new(sw));
+    writers.lock().await.push(writer_arc.clone());
+    leg_notify.notify_waiters();
+    let writers_c = writers.clone();
+    let notify_c = leg_notify.clone();
     tokio::spawn(async move {
         loop {
             match read_multipath_frame(&mut sr, enforced_quantum).await {
@@ -513,6 +515,11 @@ async fn register_multipath_leg<S>(
                 }
             }
         }
+        writers_c
+            .lock()
+            .await
+            .retain(|entry| !std::sync::Arc::ptr_eq(entry, &writer_arc));
+        notify_c.notify_waiters();
     });
 }
 
@@ -530,37 +537,80 @@ where
 {
     let writers = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<MultipathWriter<S>>::new()));
     let (down_tx, mut down_rx) = tokio::sync::mpsc::channel::<MultipathRxItem>(128);
+    let leg_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+    let legs_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-    register_multipath_leg(first_stream, &writers, down_tx.clone(), enforced_quantum).await;
+    register_multipath_leg(
+        first_stream,
+        &writers,
+        down_tx.clone(),
+        leg_notify.clone(),
+        enforced_quantum,
+    )
+    .await;
     while let Ok(extra) = leg_rx.try_recv() {
-        register_multipath_leg(extra, &writers, down_tx.clone(), enforced_quantum).await;
+        register_multipath_leg(
+            extra,
+            &writers,
+            down_tx.clone(),
+            leg_notify.clone(),
+            enforced_quantum,
+        )
+        .await;
     }
     let accept_writers = writers.clone();
     let accept_dtx = down_tx.clone();
+    let accept_notify = leg_notify.clone();
+    let accept_done = legs_done.clone();
     drop(down_tx);
     let leg_join = tokio::spawn(async move {
         while let Some(extra) = leg_rx.recv().await {
-            register_multipath_leg(extra, &accept_writers, accept_dtx.clone(), enforced_quantum)
-                .await;
+            register_multipath_leg(
+                extra,
+                &accept_writers,
+                accept_dtx.clone(),
+                accept_notify.clone(),
+                enforced_quantum,
+            )
+            .await;
         }
+        accept_done.store(true, std::sync::atomic::Ordering::Release);
+        accept_notify.notify_waiters();
     });
 
+    let up_writers = writers.clone();
+    let up_notify = leg_notify.clone();
+    let up_done = legs_done.clone();
     let up = async {
         let mut next_seq = 0u32;
         let mut rr_idx = 0usize;
         while let Some(frame) = read_ipc_frame(&mut pipe_in, enforced_quantum).await? {
             loop {
-                let writer_arc = {
-                    let guard = writers.lock().await;
+                let maybe_writer = {
+                    let guard = up_writers.lock().await;
                     if guard.is_empty() {
-                        return Err(io::Error::new(
-                            io::ErrorKind::BrokenPipe,
-                            "all multipath Tor circuits closed",
-                        ));
+                        None
+                    } else {
+                        let idx = rr_idx % guard.len();
+                        rr_idx = rr_idx.wrapping_add(1);
+                        Some(guard[idx].clone())
                     }
-                    let idx = rr_idx % guard.len();
-                    rr_idx = rr_idx.wrapping_add(1);
-                    guard[idx].clone()
+                };
+                let Some(writer_arc) = maybe_writer else {
+                    if !up_done.load(std::sync::atomic::Ordering::Acquire)
+                        && tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            up_notify.notified(),
+                        )
+                        .await
+                        .is_ok()
+                    {
+                        continue;
+                    }
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "all multipath Tor circuits closed",
+                    ));
                 };
                 let write_ok = {
                     let mut w = writer_arc.lock().await;
@@ -571,12 +621,12 @@ where
                 if write_ok {
                     break;
                 }
-                let mut guard = writers.lock().await;
+                let mut guard = up_writers.lock().await;
                 guard.retain(|entry| !std::sync::Arc::ptr_eq(entry, &writer_arc));
             }
             next_seq = next_seq.wrapping_add(1);
         }
-        let snapshot = writers.lock().await.clone();
+        let snapshot = up_writers.lock().await.clone();
         for writer_arc in snapshot {
             let _ = writer_arc.lock().await.shutdown().await;
         }
@@ -621,9 +671,18 @@ where
         io::Result::<()>::Ok(())
     };
 
+    tokio::pin!(down);
     let res = tokio::select! {
-        res = up => res,
-        res = down => res,
+        res = up => match res {
+            Ok(()) => {
+                match tokio::time::timeout(std::time::Duration::from_millis(250), &mut down).await {
+                    Ok(r) => r,
+                    Err(_) => Ok(()),
+                }
+            }
+            Err(e) => Err(e),
+        },
+        res = &mut down => res,
     };
     leg_join.abort();
     res
@@ -1188,5 +1247,50 @@ mod tests {
         assert_eq!(got.as_slice(), &c0[..]);
 
         pump.abort();
+    }
+
+    #[tokio::test]
+    async fn multipath_prunes_dead_leg_and_continues_on_surviving_leg() {
+        let (leg0_local, leg0_remote) = tokio::io::duplex(8192);
+        let (leg1_local, mut leg1_remote) = tokio::io::duplex(8192);
+        let (mut pipe_in_w, pipe_in_r) = tokio::io::duplex(8192);
+        let (pipe_out_w, _pipe_out_r) = tokio::io::duplex(8192);
+        let (leg_tx, leg_rx) = tokio::sync::mpsc::channel(4);
+
+        leg_tx.send(leg1_local).await.unwrap();
+        drop(leg_tx);
+
+        let pump = tokio::spawn(async move {
+            pump_pipe_to_multipath_streams_io(leg0_local, leg_rx, pipe_in_r, pipe_out_w, Some(496))
+                .await
+        });
+
+        // Close leg0 from remote peer side so its reader task exits and prunes leg0's writer.
+        drop(leg0_remote);
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+        for tag in [0x11u8, 0x22u8, 0x33u8] {
+            let cell = [tag; 496];
+            write_ipc_frame(&mut pipe_in_w, &cell).await.unwrap();
+        }
+
+        let mut received = Vec::new();
+        for expected_seq in 0..3u32 {
+            let (seq, data) = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                read_multipath_frame(&mut leg1_remote, Some(496)),
+            )
+            .await
+            .expect("surviving leg must receive all frames after leg0 closed")
+            .unwrap()
+            .unwrap();
+            assert_eq!(seq, expected_seq);
+            received.push(data[0]);
+        }
+        assert_eq!(received, vec![0x11u8, 0x22u8, 0x33u8]);
+
+        drop(pipe_in_w);
+        drop(leg1_remote);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pump).await;
     }
 }

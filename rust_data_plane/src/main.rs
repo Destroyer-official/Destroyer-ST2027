@@ -116,6 +116,13 @@ fn launched_from_standalone_explorer() -> bool {
 }
 
 fn usage_with_pause(pause_if_explorer: bool) -> ! {
+    #[cfg(feature = "lab-surfaces")]
+    let lab_lines = "\
+         threat-eval --peer ID [--trigger TYPE] [--count N] [--threshold N]           simulate and evaluate DoD cATO ACD playbook\n\
+         zero-trust-eval --peer ID [--role ROLE] [--penalty N] [--reward N]           evaluate NIST SP 800-207 continuous trust score\n\
+         cot-beacon [--callsign CALL] [--lat LAT] [--lon LON] [--type TYPE] [--sk-file PATH] [--out PATH]  emit MIL-STD-6090 Cursor-on-Target event (demo formatter)\n";
+    #[cfg(not(feature = "lab-surfaces"))]
+    let lab_lines = "";
     eprintln!(
         "secure-transmit {VERSION} — standalone post-quantum secure core & data plane\n\
          \n\
@@ -137,14 +144,12 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          diode-recv --key-file PATH|--key-stdin --state PATH --bind ADDR --out PATH [--timeout-ms MS]\n\
          stream-chaff --key-file PATH|--key-stdin --state PATH --to ADDR [--interval-ms MS] [--count N] [--quantum 256|512|1232] [--tactical-profile high-throughput|satellite|covert] [--poisson]\n\
          channel --key-file PATH|--key-stdin --state PATH --bind ADDR --to ADDR [--role initiator|responder] [--interval-ms MS] [--quantum 256|512|1232] [--tactical-profile high-throughput|satellite|covert] [--poisson] [--msg TEXT] [--count N] [--recv-count N] [--timeout-ms MS]\n\
-         terminal --key-file PATH|--key-stdin --state PATH --bind ADDR --to ADDR [--role initiator|responder] [--interval-ms MS] [--quantum 256|512|1232] [--sas TEXT] [--callsign TEXT] [--count N] [--recv-count N] [--timeout-ms MS]\n\
+         terminal --key-file PATH|--key-stdin --state PATH --bind ADDR --to ADDR [--role initiator|responder] [--interval-ms MS] [--quantum 256|512|1232] [--tactical-profile high-throughput|satellite|covert] [--poisson] [--sas TEXT] [--callsign TEXT] [--count N] [--recv-count N] [--timeout-ms MS]\n\
          node   --role initiator|responder [--transport udp|tor|stream] [--tor] [--zero-footprint] [--bind ADDR] [--to ADDR|ONION:PORT] [--key-file PATH] [--psk-file PATH] [--state PATH] [--interval-ms MS] [--quantum 256|496|512|994|1232] [--headless]\n\
          cookie-challenge [--ip IP] [--port PORT] [--payload TEXT] [--difficulty N]  generate anti-amplification micro-PoW challenge\n\
          cookie-solve --challenge HEX [--max-iters N]                                solve anti-amplification PoW challenge\n\
          cookie-verify --solution HEX [--ip IP] [--port PORT] [--payload TEXT]        verify solved PoW cookie challenge\n\
-         threat-eval --peer ID [--trigger TYPE] [--count N] [--threshold N]           simulate and evaluate DoD cATO ACD playbook\n\
-         zero-trust-eval --peer ID [--role ROLE] [--penalty N] [--reward N]           evaluate NIST SP 800-207 continuous trust score\n\
-         cot-beacon [--callsign CALL] [--lat LAT] [--lon LON] [--type TYPE] [--sk-file PATH] [--out PATH]  emit MIL-STD-6090 Cursor-on-Target event (demo formatter)\n\
+         {lab_lines}\
          tactical-msg [--precedence (Y|Z|O|P|R)] [--clearance LEVEL] [--caveats CAVEAT] --msg TEXT  format classified military telegram (RTB scan always ON; --scan-rtb accepted as no-op)\n\
          eam-auth --directive TEXT --officer1-pk PATH --officer1-sig PATH --officer2-pk PATH --officer2-sig PATH [--officers-manifest PATH]  verify NC3 dual-officer EAM (optional roster manifest)\n\
          dtn-keygen --out-dk PATH --out-ek PATH                                         generate 0-RTT DTN ML-KEM-1024 identity keypair (0600 DK custody)\n\
@@ -160,8 +165,8 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          pir-query  --records N --index I [--servers K] --out-prefix PATH               generate k-server IT-XOR-PIR query shares\n\
          pir-serve  --store PATH --record-bytes B --query PATH --out PATH               evaluate IT-XOR-PIR share in constant-mask scan\n\
          pir-recover --in PATH1,PATH2[,...] --out PATH                                  XOR-recover fixed-size record from >= 2 mirror replies\n\
-         pir-server --store PATH --record-bytes B --bind ADDR [--psk-file PATH --auth-* --peer-auth-pk-file PATH] [--max-requests N] [--timeout-ms MS]  run networked IT-XOR-PIR mirror daemon\n\
-         pir-fetch  --mirrors HOST1:PORT1,HOST2:PORT2[,...] --records N --index I --out PATH [--psk-file PATH --auth-* (--mirror-auth-pk-files P1,P2 | --peer-auth-pk-file P)]  fetch private record across k >= 2 PIR mirrors\n\
+         pir-server --store PATH --record-bytes B --bind ADDR [--psk-file PATH (--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL) --peer-auth-pk-file PATH] [--max-requests N] [--timeout-ms MS]  run networked IT-XOR-PIR mirror daemon\n\
+         pir-fetch  --mirrors IP1:PORT1,IP2:PORT2[,...] --records N --index I --out PATH [--allow-loopback-mirrors] [--timeout-ms MS] [--psk-file PATH (--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL) (--mirror-auth-pk-files P1,P2 | --peer-auth-pk-file P)]  fetch private record across k >= 2 PIR mirrors\n\
          production-check [--strict-hardware] [--tor-bridge-bin PATH]                   verify CNSA 2.0 POST self-tests, build purity, OS hardening, and hardware TPM/PKCS#11 posture\n\
          zeroize --target PATH...|--state PATH|--key-file PATH  NIST SP 800-88 3-pass cryptographic media purge\n\
          selftest                        deterministic module self-checks\n\
@@ -762,9 +767,9 @@ fn reserve_send_seq(path: &str, key: &[u8; 32], key_id: &[u8; 16], count: u64) -
     if count == 0 {
         fail("reservation count must be >= 1");
     }
-    let state_fresh = tpm_nv::state_is_fresh(path);
     let jpath = seq_journal_path(path);
     let mut f = open_locked_state(path);
+    let state_fresh = f.metadata().map(|m| m.len() == 0).unwrap_or(true);
     let mut st = read_state_locked(&mut f, key, key_id);
     tpm_nv::guard_recv(path, key, st.send_seq, st.recv_last, state_fresh)
         .unwrap_or_else(|e| fail(&e));
@@ -800,8 +805,8 @@ fn reserve_send_seq(path: &str, key: &[u8; 32], key_id: &[u8; 16], count: u64) -
 }
 
 fn load_recv_window(path: &str, key: &[u8; 32], key_id: &[u8; 16]) -> (File, AntiReplayWindow) {
-    let state_fresh = tpm_nv::state_is_fresh(path);
     let mut f = open_locked_state(path);
+    let state_fresh = f.metadata().map(|m| m.len() == 0).unwrap_or(true);
     let st = read_state_locked(&mut f, key, key_id);
     tpm_nv::guard_recv(path, key, st.send_seq, st.recv_last, state_fresh)
         .unwrap_or_else(|e| fail(&e));
@@ -815,7 +820,7 @@ fn load_recv_window_snapshot(
     key_id: &[u8; 16],
 ) -> (u64, AntiReplayWindow) {
     let mut f = open_locked_state(path);
-    let state_fresh = tpm_nv::state_is_fresh(path);
+    let state_fresh = f.metadata().map(|m| m.len() == 0).unwrap_or(true);
     let st = read_state_locked(&mut f, key, key_id);
     tpm_nv::guard_recv(path, key, st.send_seq, st.recv_last, state_fresh)
         .unwrap_or_else(|e| fail(&e));
@@ -866,9 +871,10 @@ fn persist_recv_mark_brief(
     key_id: &[u8; 16],
     seq: u64,
     local_window: &mut AntiReplayWindow,
+    checkpoint_tpm: bool,
 ) -> bool {
-    let state_fresh = tpm_nv::state_is_fresh(state_path);
     let mut f = open_locked_state(state_path);
+    let state_fresh = f.metadata().map(|m| m.len() == 0).unwrap_or(true);
     let st = read_state_locked(&mut f, key, key_id);
     tpm_nv::guard_recv(state_path, key, st.send_seq, st.recv_last, state_fresh)
         .unwrap_or_else(|e| fail(&e));
@@ -887,7 +893,9 @@ fn persist_recv_mark_brief(
         recv_bitmap: bitmap,
     };
     write_state_locked(&mut f, &new_st, key);
-    tpm_nv::checkpoint_recv(state_path, key, st.send_seq, last).unwrap_or_else(|e| fail(&e));
+    if checkpoint_tpm {
+        tpm_nv::checkpoint_recv(state_path, key, st.send_seq, last).unwrap_or_else(|e| fail(&e));
+    }
     true
 }
 
@@ -1802,6 +1810,9 @@ impl DiodeHeader {
 }
 
 fn cmd_diode_send(args: &[String]) {
+    let _ = os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let (tx_dir, _) = get_role_dirs(args, true);
     let (kb, key_id) = load_key_material(args);
     let state = state_path(args);
@@ -1937,6 +1948,9 @@ fn cmd_diode_send(args: &[String]) {
 }
 
 fn cmd_diode_recv(args: &[String]) {
+    let _ = os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let (_, rx_dir) = get_role_dirs(args, false);
     let (kb, key_id) = load_key_material(args);
     let key_bytes: [u8; 32] = *kb.as_bytes();
@@ -1949,7 +1963,8 @@ fn cmd_diode_recv(args: &[String]) {
     let key = FrameKey::from_slice(kb.as_bytes());
     drop(kb);
 
-    let (_send_preserve, mut window) = load_recv_window_snapshot(&state, &key_bytes, &key_id);
+    let (send_preserve, mut window) = load_recv_window_snapshot(&state, &key_bytes, &key_id);
+    let mut chunks_persisted = false;
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -2003,10 +2018,18 @@ fn cmd_diode_recv(args: &[String]) {
                         ep.note_auth_drop();
                         continue;
                     }
-                    if !persist_recv_mark_brief(&state, &key_bytes, &key_id, seq2, &mut window) {
+                    if !persist_recv_mark_brief(
+                        &state,
+                        &key_bytes,
+                        &key_id,
+                        seq2,
+                        &mut window,
+                        false,
+                    ) {
                         ep.note_auth_drop();
                         continue;
                     }
+                    chunks_persisted = true;
 
                     let Some(hdr) = DiodeHeader::decode(&pt) else {
                         continue;
@@ -2130,6 +2153,11 @@ fn cmd_diode_recv(args: &[String]) {
         None
     });
 
+    if chunks_persisted {
+        let (last, _) = window.parts();
+        tpm_nv::checkpoint_recv(&state, &key_bytes, send_preserve, last)
+            .unwrap_or_else(|e| fail(&e));
+    }
     let Some((transfer_id, data, digest, chunks_got, total_chunks)) = result else {
         fail("diode-recv timed out: insufficient chunks received or hash mismatch");
     };
@@ -2369,6 +2397,23 @@ fn handle_inbound_rekey_bytes(
             Ok(_new_key) => {
                 let new_epoch = pcs_ratchet.epoch();
                 println!("{log_tag} IN_BAND_EPOCH_REKEY_RECV epoch={new_epoch}");
+                if let Ok(tag) = pcs_ratchet.compute_confirm_tag(new_epoch) {
+                    let conf_msg = ratchet::RekeyMessage::Confirm {
+                        epoch: new_epoch,
+                        auth_tag: tag,
+                    };
+                    if let Ok(frags) = fragment::fragment(&conf_msg.to_wire(), rekey_chunk_size) {
+                        for f in frags {
+                            outbound_rekeys.push_back(f.to_wire());
+                        }
+                    }
+                }
+                let adv_msg = ratchet::RekeyMessage::Advert(pcs_ratchet.advertise_bundle());
+                if let Ok(frags) = fragment::fragment(&adv_msg.to_wire(), rekey_chunk_size) {
+                    for f in frags {
+                        outbound_rekeys.push_back(f.to_wire());
+                    }
+                }
                 if let Ok(new_fk) = pcs_ratchet.current_frame_key() {
                     *prev_frame_key = Some(std::mem::replace(current_frame_key, new_fk));
                     *prev_key_remaining_ticks = grace_ticks;
@@ -2479,14 +2524,175 @@ fn cmd_channel(args: &[String]) {
     cmd_channel_core(args, kb, key_id);
 }
 
+struct InboundPkiContext<'a> {
+    ca_custodians: Option<&'a [Custodian]>,
+    peer_subject: Option<&'a str>,
+    state_path: Option<&'a str>,
+    last_crl_ram: &'a mut Option<u64>,
+    active_crl: &'a mut Option<x509::PqX509Crl>,
+    peer_cert_serial: &'a mut Option<[u8; 16]>,
+    inbound_attestation_buffers:
+        &'a mut std::collections::HashMap<[u8; 8], fragment::ReassemblyBuffer>,
+    inbound_revocation_buffers:
+        &'a mut std::collections::HashMap<[u8; 8], fragment::ReassemblyBuffer>,
+    zt_engine: &'a ZeroTrustEngine,
+    zt_peer_id: &'a str,
+    ep: &'a mut Endpoint,
+    log_tag: &'a str,
+}
+
+/// Handle post-AEAD authenticated `FTYPE_ATTESTATION_EVIDENCE` (`0x05`) and `FTYPE_REVOCATION` (`0x06`)
+/// consistently across UDP `channel` and `terminal`. Returns `Ok(true)` if the peer certificate is
+/// revoked and the session must terminate immediately.
+fn handle_inbound_pki_frame(
+    ftype: u8,
+    pt: &[u8],
+    ctx: &mut InboundPkiContext<'_>,
+) -> Result<bool, ()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+
+    if ftype == FTYPE_ATTESTATION_EVIDENCE {
+        match reassemble_fragment_chunk(ctx.inbound_attestation_buffers, 16, pt) {
+            Ok(Some(raw_cert)) => {
+                let Ok(peer_cert) = x509::PqX509Certificate::from_der(&raw_cert) else {
+                    ctx.ep.note_auth_drop();
+                    let _ = ctx.zt_engine.evaluate_ingress(ctx.zt_peer_id, &[], false);
+                    return Err(());
+                };
+                let mut verified = if let Some(custs) = ctx.ca_custodians {
+                    peer_cert.verify_threshold(custs, now).is_ok()
+                } else {
+                    false
+                };
+                if verified {
+                    if let Some(expected_subj) = ctx.peer_subject {
+                        let subj_ok = match (
+                            pki::norm_ident(expected_subj),
+                            pki::norm_ident(&peer_cert.subject),
+                        ) {
+                            (Ok(exp_norm), Ok(got_norm)) => got_norm == exp_norm,
+                            _ => false,
+                        };
+                        if !subj_ok {
+                            verified = false;
+                        }
+                    }
+                }
+                if verified {
+                    println!(
+                        "{} ATTESTATION_EVIDENCE_VALID serial={}",
+                        ctx.log_tag,
+                        hex_of(&peer_cert.serial)
+                    );
+                    *ctx.peer_cert_serial = Some(peer_cert.serial);
+                    if let Some(ref crl) = ctx.active_crl {
+                        if crl.revoked_serials.contains(&peer_cert.serial) {
+                            println!(
+                                "{} TERMINATING_SESSION_PEER_CERT_REVOKED serial={}",
+                                ctx.log_tag,
+                                hex_of(&peer_cert.serial)
+                            );
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                } else {
+                    ctx.ep.note_auth_drop();
+                    let _ = ctx.zt_engine.evaluate_ingress(ctx.zt_peer_id, &[], false);
+                    Err(())
+                }
+            }
+            Ok(None) => Ok(false),
+            Err(()) => {
+                ctx.ep.note_auth_drop();
+                Err(())
+            }
+        }
+    } else if ftype == FTYPE_REVOCATION {
+        match reassemble_fragment_chunk(ctx.inbound_revocation_buffers, 16, pt) {
+            Ok(Some(raw_crl)) => {
+                let Ok(crl) = x509::PqX509Crl::from_der(&raw_crl) else {
+                    ctx.ep.note_auth_drop();
+                    let _ = ctx.zt_engine.evaluate_ingress(ctx.zt_peer_id, &[], false);
+                    return Err(());
+                };
+                let verified = if let Some(custs) = ctx.ca_custodians {
+                    crl.verify_threshold(custs, now).is_ok()
+                } else {
+                    false
+                };
+                if verified {
+                    if let Some(sp) = ctx.state_path {
+                        if let Err(e) = tpm_nv::guard_crl_sequence(Some(sp), crl.crl_number) {
+                            eprintln!(
+                                "{} CRL rollback rejected by TPM 2.0 anti-rollback counter: {e}",
+                                ctx.log_tag
+                            );
+                            let _ = ctx.zt_engine.evaluate_ingress(ctx.zt_peer_id, &[], false);
+                            return Err(());
+                        }
+                    } else if ctx.last_crl_ram.is_some_and(|prev| crl.crl_number <= prev) {
+                        eprintln!(
+                            "{} CRL rollback rejected in RAM zero-footprint guard",
+                            ctx.log_tag
+                        );
+                        let _ = ctx.zt_engine.evaluate_ingress(ctx.zt_peer_id, &[], false);
+                        return Err(());
+                    } else {
+                        *ctx.last_crl_ram = Some(crl.crl_number);
+                    }
+                    println!(
+                        "{} REVOCATION_LIST_RECEIVED seq={}",
+                        ctx.log_tag, crl.crl_number
+                    );
+                    if let Some(ref serial) = ctx.peer_cert_serial {
+                        if crl.revoked_serials.contains(serial) {
+                            println!(
+                                "{} TERMINATING_SESSION_PEER_CERT_REVOKED serial={}",
+                                ctx.log_tag,
+                                hex_of(serial)
+                            );
+                            return Ok(true);
+                        }
+                    }
+                    *ctx.active_crl = Some(crl);
+                    Ok(false)
+                } else {
+                    ctx.ep.note_auth_drop();
+                    let _ = ctx.zt_engine.evaluate_ingress(ctx.zt_peer_id, &[], false);
+                    Err(())
+                }
+            }
+            Ok(None) => Ok(false),
+            Err(()) => {
+                ctx.ep.note_auth_drop();
+                Err(())
+            }
+        }
+    } else {
+        Ok(false)
+    }
+}
+
 #[allow(unused_variables, unused_mut)]
 fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let zero_footprint = has_flag(args, "--zero-footprint");
+    let _ =
+        destroyer_core::os_hardening::harden_process(policy::is_production_env() || zero_footprint);
+    if zero_footprint && get_flag(args, "--state").is_some() {
+        drop(kb);
+        fail("--zero-footprint refuses --state PATH (RAM-only state cannot touch disk)");
+    }
     let key_file_path = get_flag(args, "--key-file");
     let mut key_bytes: [u8; 32] = *kb.as_bytes();
-    let state = state_path(args);
+    let state_opt: Option<String> = if zero_footprint {
+        None
+    } else {
+        Some(state_path(args))
+    };
     let bind: SocketAddr = get_flag(args, "--bind")
         .unwrap_or_else(|| usage())
         .parse()
@@ -2589,7 +2795,9 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         None
     };
     let our_crl_data = crl_file.as_ref().map(|p| load_crl_file(p));
+    let peer_subject = get_flag(args, "--peer-subject");
     let mut active_crl: Option<x509::PqX509Crl> = our_crl_data.as_ref().map(|(_, c)| c.clone());
+    let mut last_crl_ram: Option<u64> = active_crl.as_ref().map(|c| c.crl_number);
     let mut peer_cert_serial: Option<[u8; 16]> = None;
 
     let mut outbound_attestations: std::collections::VecDeque<Vec<u8>> =
@@ -2629,28 +2837,39 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         }
     }
 
-    let state_fresh = tpm_nv::state_is_fresh(&state);
-    let mut state_file = open_locked_state(&state);
-    let initial_st = read_state_locked(&mut state_file, &key_bytes, &key_id);
-    tpm_nv::guard_recv(
-        &state,
-        &key_bytes,
-        initial_st.send_seq,
-        initial_st.recv_last,
-        state_fresh,
-    )
-    .unwrap_or_else(|e| fail(&e));
-    let mut next_send_seq = initial_st.send_seq;
-    let mut window = AntiReplayWindow::from_parts(initial_st.recv_last, initial_st.recv_bitmap);
+    let (mut state_file, mut next_send_seq, mut window, mut reserved_limit) =
+        if let Some(ref state) = state_opt {
+            let mut sf = open_locked_state(state);
+            let state_fresh = sf.metadata().map(|m| m.len() == 0).unwrap_or(true);
+            let initial_st = read_state_locked(&mut sf, &key_bytes, &key_id);
+            tpm_nv::guard_recv(
+                state,
+                &key_bytes,
+                initial_st.send_seq,
+                initial_st.recv_last,
+                state_fresh,
+            )
+            .unwrap_or_else(|e| fail(&e));
+            let next_seq = initial_st.send_seq;
+            let w = AntiReplayWindow::from_parts(initial_st.recv_last, initial_st.recv_bitmap);
 
-    let mut reserved_limit = next_send_seq
-        .checked_add(512)
-        .unwrap_or_else(|| fail("sequence exhausted"));
-    let mut st = read_state_locked(&mut state_file, &key_bytes, &key_id);
-    st.send_seq = reserved_limit;
-    write_state_locked(&mut state_file, &st, &key_bytes);
-    tpm_nv::checkpoint_recv(&state, &key_bytes, reserved_limit, initial_st.recv_last)
-        .unwrap_or_else(|e| fail(&e));
+            let res_limit = next_seq
+                .checked_add(512)
+                .unwrap_or_else(|| fail("sequence exhausted"));
+            let mut st = read_state_locked(&mut sf, &key_bytes, &key_id);
+            st.send_seq = res_limit;
+            write_state_locked(&mut sf, &st, &key_bytes);
+            tpm_nv::checkpoint_recv(state, &key_bytes, res_limit, initial_st.recv_last)
+                .unwrap_or_else(|e| fail(&e));
+            (Some(sf), next_seq, w, res_limit)
+        } else {
+            (
+                None,
+                1u64,
+                AntiReplayWindow::from_parts(0, [0u64; destroyer_core::replay::WINDOW_WORDS]),
+                u64::MAX,
+            )
+        };
 
     let zt_peer_id = format!("{:?}", to);
     let zt_engine = ZeroTrustEngine::new(50);
@@ -2811,24 +3030,28 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                     }
 
                     if next_send_seq >= reserved_limit {
-                        // Persisted send_seq is still the previous limit here
-                        // (fresh=false): guard the chain before moving it up.
-                        let (last_check, _) = window.parts();
-                        tpm_nv::guard_recv(&state, &key_bytes, reserved_limit, last_check, false)
-                            .unwrap_or_else(|e| fail(&e));
-                        reserved_limit = next_send_seq
-                            .checked_add(512)
-                            .unwrap_or_else(|| fail("sequence exhausted"));
-                        let (last, bitmap) = window.parts();
-                        let st = SessionState {
-                            key_id,
-                            send_seq: reserved_limit,
-                            recv_last: last,
-                            recv_bitmap: bitmap,
-                        };
-                        write_state_locked(&mut state_file, &st, &key_bytes);
-                        tpm_nv::checkpoint_recv(&state, &key_bytes, reserved_limit, last)
-                            .unwrap_or_else(|e| fail(&e));
+                        if let (Some(state), Some(sf)) =
+                            (state_opt.as_ref(), state_file.as_mut())
+                        {
+                            // Persisted send_seq is still the previous limit here
+                            // (fresh=false): guard the chain before moving it up.
+                            let (last_check, _) = window.parts();
+                            tpm_nv::guard_recv(state, &key_bytes, reserved_limit, last_check, false)
+                                .unwrap_or_else(|e| fail(&e));
+                            reserved_limit = next_send_seq
+                                .checked_add(512)
+                                .unwrap_or_else(|| fail("sequence exhausted"));
+                            let (last, bitmap) = window.parts();
+                            let st = SessionState {
+                                key_id,
+                                send_seq: reserved_limit,
+                                recv_last: last,
+                                recv_bitmap: bitmap,
+                            };
+                            write_state_locked(sf, &st, &key_bytes);
+                            tpm_nv::checkpoint_recv(state, &key_bytes, reserved_limit, last)
+                                .unwrap_or_else(|e| fail(&e));
+                        }
                     }
 
                     let seq = next_send_seq;
@@ -2874,7 +3097,6 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                     if let Some(Ok((bytes, _from))) = recv_opt {
                         if bytes.len() != quantum {
                             ep.note_auth_drop();
-                            let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
                             continue;
                         }
                         let (seq2, ftype, pt, matched_key_is_pending) = match try_open_session_frame(
@@ -2888,7 +3110,6 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             Ok(res) => res,
                             Err(_) => {
                                 ep.note_auth_drop();
-                                let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
                                 continue;
                             }
                         };
@@ -2915,14 +3136,16 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             if let Some(ref r) = reply_msg {
                                 outbound_msgs.push_back(r.as_bytes().to_vec());
                             }
-                            let (last, bitmap) = window.parts();
-                            let st = SessionState {
-                                key_id,
-                                send_seq: reserved_limit,
-                                recv_last: last,
-                                recv_bitmap: bitmap,
-                            };
-                            write_state_locked(&mut state_file, &st, &key_bytes);
+                            if let Some(ref mut sf) = state_file {
+                                let (last, bitmap) = window.parts();
+                                let st = SessionState {
+                                    key_id,
+                                    send_seq: reserved_limit,
+                                    recv_last: last,
+                                    recv_bitmap: bitmap,
+                                };
+                                write_state_locked(sf, &st, &key_bytes);
+                            }
                         } else if ftype == FTYPE_CHAFF {
                             chaff_received += 1;
                         } else if ftype == FTYPE_REKEY || ftype == FTYPE_IN_BAND_EPOCH_REKEY {
@@ -2989,144 +3212,24 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                 ep.note_auth_drop();
                                 let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
                             }
-                        } else if ftype == FTYPE_ATTESTATION_EVIDENCE {
-                            if let Ok(frag) = fragment::Fragment::from_wire(&pt) {
-                                let tx_id = frag.tx_id;
-                                let total = frag.total;
-                                let mut complete = false;
-                                let mut finished_payload = None;
-                                {
-                                    if inbound_attestation_buffers.len() > 16 {
-                                        inbound_attestation_buffers.clear();
-                                    }
-                                    let maybe_buffer = match inbound_attestation_buffers.entry(tx_id) {
-                                        std::collections::hash_map::Entry::Occupied(o) => Ok(o.into_mut()),
-                                        std::collections::hash_map::Entry::Vacant(v) => {
-                                            fragment::ReassemblyBuffer::new(tx_id, total).map(|b| v.insert(b))
-                                        }
-                                    };
-                                    let buffer = match maybe_buffer {
-                                        Ok(b) => b,
-                                        Err(_) => {
-                                            ep.note_auth_drop();
-                                            continue;
-                                        }
-                                    };
-                                    match buffer.insert(frag) {
-                                        Ok(is_done) => {
-                                            if is_done {
-                                                complete = true;
-                                                if let Ok(assembled) = buffer.reassemble() {
-                                                    finished_payload = Some(assembled);
-                                                }
-                                            }
-                                        }
-                                        Err(_) => {
-                                            ep.note_auth_drop();
-                                        }
-                                    }
-                                }
-                                if complete {
-                                    inbound_attestation_buffers.remove(&tx_id);
-                                }
-                                if let Some(raw_cert) = finished_payload {
-                                    if let Ok(peer_cert) = x509::PqX509Certificate::from_der(&raw_cert) {
-                                        let now = std::time::SystemTime::now()
-                                            .duration_since(std::time::UNIX_EPOCH)
-                                            .map(|d| d.as_secs_f64())
-                                            .unwrap_or(0.0);
-                                        let verified = if let Some(ref custs) = ca_custodians {
-                                            peer_cert.verify_threshold(custs, now).is_ok()
-                                        } else {
-                                            false
-                                        };
-                                        if verified {
-                                            println!("channel: ATTESTATION_EVIDENCE_VALID serial={}", hex_of(&peer_cert.serial));
-                                            peer_cert_serial = Some(peer_cert.serial);
-                                            if let Some(ref crl) = active_crl {
-                                                if crl.revoked_serials.contains(&peer_cert.serial) {
-                                                    println!("channel: TERMINATING_SESSION_PEER_CERT_REVOKED serial={}", hex_of(&peer_cert.serial));
-                                                    break;
-                                                }
-                                            }
-                                        } else {
-                                            ep.note_auth_drop();
-                                            let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
-                                        }
-                                    }
-                                }
-                            }
-                        } else if ftype == FTYPE_REVOCATION {
-                            if let Ok(frag) = fragment::Fragment::from_wire(&pt) {
-                                let tx_id = frag.tx_id;
-                                let total = frag.total;
-                                let mut complete = false;
-                                let mut finished_payload = None;
-                                {
-                                    if inbound_revocation_buffers.len() > 16 {
-                                        inbound_revocation_buffers.clear();
-                                    }
-                                    let maybe_buffer = match inbound_revocation_buffers.entry(tx_id) {
-                                        std::collections::hash_map::Entry::Occupied(o) => Ok(o.into_mut()),
-                                        std::collections::hash_map::Entry::Vacant(v) => {
-                                            fragment::ReassemblyBuffer::new(tx_id, total).map(|b| v.insert(b))
-                                        }
-                                    };
-                                    let buffer = match maybe_buffer {
-                                        Ok(b) => b,
-                                        Err(_) => {
-                                            ep.note_auth_drop();
-                                            continue;
-                                        }
-                                    };
-                                    match buffer.insert(frag) {
-                                        Ok(is_done) => {
-                                            if is_done {
-                                                complete = true;
-                                                if let Ok(assembled) = buffer.reassemble() {
-                                                    finished_payload = Some(assembled);
-                                                }
-                                            }
-                                        }
-                                        Err(_) => {
-                                            ep.note_auth_drop();
-                                        }
-                                    }
-                                }
-                                if complete {
-                                    inbound_revocation_buffers.remove(&tx_id);
-                                }
-                                if let Some(raw_crl) = finished_payload {
-                                    if let Ok(crl) = x509::PqX509Crl::from_der(&raw_crl) {
-                                        let verified = if let Some(ref custs) = ca_custodians {
-                                            let now = std::time::SystemTime::now()
-                                                .duration_since(std::time::UNIX_EPOCH)
-                                                .map(|d| d.as_secs_f64())
-                                                .unwrap_or(0.0);
-                                            crl.verify_threshold(custs, now).is_ok()
-                                        } else {
-                                            false
-                                        };
-                                        if verified {
-                                            if let Err(e) = tpm_nv::guard_crl_sequence(Some(&state), crl.crl_number) {
-                                                eprintln!("[CHANNEL] CRL rollback rejected by TPM 2.0 anti-rollback counter: {e}");
-                                                let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
-                                                continue;
-                                            }
-                                            println!("channel: REVOCATION_LIST_RECEIVED seq={}", crl.crl_number);
-                                            if let Some(ref serial) = peer_cert_serial {
-                                                if crl.revoked_serials.contains(serial) {
-                                                    println!("channel: TERMINATING_SESSION_PEER_CERT_REVOKED serial={}", hex_of(serial));
-                                                    break;
-                                                }
-                                            }
-                                            active_crl = Some(crl);
-                                        } else {
-                                            ep.note_auth_drop();
-                                            let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
-                                        }
-                                    }
-                                }
+                        } else if ftype == FTYPE_ATTESTATION_EVIDENCE || ftype == FTYPE_REVOCATION {
+                            let mut pki_ctx = InboundPkiContext {
+                                ca_custodians: ca_custodians.as_deref(),
+                                peer_subject: peer_subject.as_deref(),
+                                state_path: state_opt.as_deref(),
+                                last_crl_ram: &mut last_crl_ram,
+                                active_crl: &mut active_crl,
+                                peer_cert_serial: &mut peer_cert_serial,
+                                inbound_attestation_buffers: &mut inbound_attestation_buffers,
+                                inbound_revocation_buffers: &mut inbound_revocation_buffers,
+                                zt_engine: &zt_engine,
+                                zt_peer_id: &zt_peer_id,
+                                ep: &mut ep,
+                                log_tag: "channel:",
+                            };
+                            if matches!(handle_inbound_pki_frame(ftype, &pt, &mut pki_ctx), Ok(true))
+                            {
+                                break;
                             }
                         }
                     }
@@ -3134,19 +3237,21 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
             }
         }
 
-        let (last, bitmap) = window.parts();
-        let st = SessionState {
-            key_id,
-            send_seq: next_send_seq,
-            recv_last: last,
-            recv_bitmap: bitmap,
-        };
-        write_state_locked(&mut state_file, &st, &key_bytes);
-        // Final write gives unused reservations back (send_seq may drop to
-        // the consumed value): re-anchor the NV chain so the next guard
-        // sees sidecar == state instead of a false rollback.
-        tpm_nv::checkpoint_recv(&state, &key_bytes, next_send_seq, last)
-            .unwrap_or_else(|e| fail(&e));
+        if let (Some(state), Some(sf)) = (state_opt.as_ref(), state_file.as_mut()) {
+            let (last, bitmap) = window.parts();
+            let st = SessionState {
+                key_id,
+                send_seq: next_send_seq,
+                recv_last: last,
+                recv_bitmap: bitmap,
+            };
+            write_state_locked(sf, &st, &key_bytes);
+            // Final write gives unused reservations back (send_seq may drop to
+            // the consumed value): re-anchor the NV chain so the next guard
+            // sees sidecar == state instead of a false rollback.
+            tpm_nv::checkpoint_recv(state, &key_bytes, next_send_seq, last)
+                .unwrap_or_else(|e| fail(&e));
+        }
 
         (msgs_sent, msgs_received, chaff_received, ticks_emitted, ep.drops, zeroized)
     });
@@ -3155,15 +3260,17 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         drop(current_frame_key);
         drop(pending_frame_key.take());
         drop(prev_frame_key.take());
-        drop(state_file);
+        drop(state_file.take());
         if let Some(ref kf) = key_file_path {
             let _ = purge::purge_file(kf);
         }
-        let _ = purge::purge_file(&state);
-        for suffix in [".seqlog", ".nvck", ".crl_seq"] {
-            let side = format!("{state}{suffix}");
-            if std::path::Path::new(&side).exists() {
-                let _ = purge::purge_file(&side);
+        if let Some(ref state) = state_opt {
+            let _ = purge::purge_file(state);
+            for suffix in [".seqlog", ".nvck", ".crl_seq"] {
+                let side = format!("{state}{suffix}");
+                if std::path::Path::new(&side).exists() {
+                    let _ = purge::purge_file(&side);
+                }
             }
         }
         key_bytes.zeroize();
@@ -3172,18 +3279,21 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     }
 
     let (msgs_sent, msgs_received, chaff_received, ticks_emitted, ep_drops, _) = channel_stats;
-    let (last, bitmap) = window.parts();
-    let st = SessionState {
-        key_id,
-        send_seq: next_send_seq,
-        recv_last: last,
-        recv_bitmap: bitmap,
-    };
-    write_state_locked(&mut state_file, &st, &key_bytes);
-    // Final write gives unused reservations back (send_seq may drop to
-    // the consumed value): re-anchor the NV chain so the next guard
-    // sees sidecar == state instead of a false rollback.
-    tpm_nv::checkpoint_recv(&state, &key_bytes, next_send_seq, last).unwrap_or_else(|e| fail(&e));
+    if let (Some(state), Some(sf)) = (state_opt.as_ref(), state_file.as_mut()) {
+        let (last, bitmap) = window.parts();
+        let st = SessionState {
+            key_id,
+            send_seq: next_send_seq,
+            recv_last: last,
+            recv_bitmap: bitmap,
+        };
+        write_state_locked(sf, &st, &key_bytes);
+        // Final write gives unused reservations back (send_seq may drop to
+        // the consumed value): re-anchor the NV chain so the next guard
+        // sees sidecar == state instead of a false rollback.
+        tpm_nv::checkpoint_recv(state, &key_bytes, next_send_seq, last)
+            .unwrap_or_else(|e| fail(&e));
+    }
     key_bytes.zeroize();
 
     println!(
@@ -3223,6 +3333,9 @@ fn negotiate_ephemeral_kex_in_memory(args: &[String], role: &str) -> (LockedKey3
     if has_flag(args, "--require-mutual-auth") {
         kex_args.push("--require-mutual-auth".to_string());
     }
+    if has_flag(args, "--zero-footprint") {
+        kex_args.push("--zero-footprint".to_string());
+    }
     for flag in &[
         "--cert-file",
         "--cert",
@@ -3232,17 +3345,25 @@ fn negotiate_ephemeral_kex_in_memory(args: &[String], role: &str) -> (LockedKey3
         "--crl",
         "--peer-subject",
         "--auth-tpm-sealed",
+        "--tpm-sealed",
         "--auth-tpm-pub",
         "--pcrs",
         "--tpm-owner",
         "--auth-pkcs11-label",
         "--auth-pkcs11-id",
         "--auth-pk-file",
+        "--sk-file",
         "--state",
         "--timeout-ms",
     ] {
         if let Some(val) = get_flag(args, flag) {
             kex_args.push((*flag).to_string());
+            kex_args.push(val);
+        }
+    }
+    if get_flag(args, "--timeout-ms").is_none() {
+        if let Some(val) = get_flag(args, "--kex-timeout-ms") {
+            kex_args.push("--timeout-ms".to_string());
             kex_args.push(val);
         }
     }
@@ -3275,12 +3396,20 @@ fn cmd_terminal(args: &[String]) {
 }
 
 fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let zero_footprint = has_flag(args, "--zero-footprint");
+    let _ =
+        destroyer_core::os_hardening::harden_process(policy::is_production_env() || zero_footprint);
+    if zero_footprint && get_flag(args, "--state").is_some() {
+        drop(kb);
+        fail("--zero-footprint refuses --state PATH (RAM-only state cannot touch disk)");
+    }
     let key_file_path = get_flag(args, "--key-file");
     let mut key_bytes: [u8; 32] = *kb.as_bytes();
-    let state = state_path(args);
+    let state_opt: Option<String> = if zero_footprint {
+        None
+    } else {
+        Some(state_path(args))
+    };
     let bind: SocketAddr = get_flag(args, "--bind")
         .unwrap_or_else(|| usage())
         .parse()
@@ -3293,15 +3422,19 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     if role != "initiator" && role != "responder" {
         fail("bad --role: must be 'initiator' or 'responder'");
     }
+    let profile = get_flag(args, "--tactical-profile")
+        .or_else(|| get_flag(args, "--profile"))
+        .or_else(|| std::env::var("P2P_TACTICAL_PROFILE").ok())
+        .and_then(|s| TacticalProfile::parse(&s));
     let interval_ms: u64 = get_flag(args, "--interval-ms")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --interval-ms")))
-        .unwrap_or(50);
+        .unwrap_or_else(|| profile.map(|p| p.default_interval_ms()).unwrap_or(50));
     let quantum: usize = get_flag(args, "--quantum")
         .map(|s| {
             s.parse()
                 .unwrap_or_else(|_| fail("bad --quantum (must be 256, 512, or 1232)"))
         })
-        .unwrap_or(1232);
+        .unwrap_or_else(|| profile.map(|p| p.default_quantum()).unwrap_or(1232));
     if quantum != 256 && quantum != 512 && quantum != 1232 {
         drop(kb);
         fail("bad --quantum: must be 256, 512, or 1232");
@@ -3320,6 +3453,14 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let drain_ticks: u64 = get_flag(args, "--drain-ticks")
         .map(|s| s.parse().unwrap_or(0))
         .unwrap_or(3);
+    let rekey_interval: u64 = get_flag(args, "--rekey-interval")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(200);
+    let use_poisson = has_flag(args, "--poisson")
+        || profile.map(|p| p.default_poisson()).unwrap_or(false)
+        || std::env::var("P2P_POISSON_CHAFF")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
 
     let (tx_dir, rx_dir) = if role == "responder" {
         (DIR_RECV, DIR_SEND)
@@ -3339,41 +3480,95 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         std::collections::VecDeque::new();
     let mut inbound_rekey_buffers: std::collections::HashMap<[u8; 8], fragment::ReassemblyBuffer> =
         std::collections::HashMap::new();
-    let rekey_chunk_size = quantum.saturating_sub(64).min(512);
+    let rekey_chunk_size =
+        (quantum.saturating_sub(frame::FRAME_OVERHEAD + fragment::FRAGMENT_HEADER_LEN)).min(600);
 
-    if role == "responder" {
-        let adv_msg = ratchet::RekeyMessage::Advert(pcs_ratchet.advertise_bundle());
-        if let Ok(frags) = fragment::fragment(&adv_msg.to_wire(), rekey_chunk_size) {
+    let cert_file = get_flag(args, "--cert-file").or_else(|| get_flag(args, "--cert"));
+    let ca_file = get_flag(args, "--ca-file").or_else(|| get_flag(args, "--ca"));
+    let crl_file = get_flag(args, "--crl-file").or_else(|| get_flag(args, "--crl"));
+    let peer_subject = get_flag(args, "--peer-subject");
+    let is_pki = cert_file.is_some() || ca_file.is_some();
+
+    let our_cert_data = cert_file.as_ref().map(|p| load_cert_file(p));
+    let ca_custodians = if is_pki {
+        Some(load_ca_custodians(ca_file.as_deref()))
+    } else {
+        None
+    };
+    let our_crl_data = crl_file.as_ref().map(|p| load_crl_file(p));
+    let mut active_crl: Option<x509::PqX509Crl> = our_crl_data.as_ref().map(|(_, c)| c.clone());
+    let mut last_crl_ram: Option<u64> = active_crl.as_ref().map(|c| c.crl_number);
+    let mut peer_cert_serial: Option<[u8; 16]> = None;
+
+    let mut outbound_attestations: std::collections::VecDeque<Vec<u8>> =
+        std::collections::VecDeque::new();
+    let mut outbound_revocations: std::collections::VecDeque<Vec<u8>> =
+        std::collections::VecDeque::new();
+    let mut inbound_attestation_buffers: std::collections::HashMap<
+        [u8; 8],
+        fragment::ReassemblyBuffer,
+    > = std::collections::HashMap::new();
+    let mut inbound_revocation_buffers: std::collections::HashMap<
+        [u8; 8],
+        fragment::ReassemblyBuffer,
+    > = std::collections::HashMap::new();
+
+    if let Some((ref der, _)) = our_cert_data {
+        if let Ok(frags) = fragment::fragment(der, rekey_chunk_size) {
             for f in frags {
-                outbound_rekeys.push_back(f.to_wire());
+                outbound_attestations.push_back(f.to_wire());
             }
+        }
+    }
+    if let Some((ref der, _)) = our_crl_data {
+        if let Ok(frags) = fragment::fragment(der, rekey_chunk_size) {
+            for f in frags {
+                outbound_revocations.push_back(f.to_wire());
+            }
+        }
+    }
+
+    let adv_msg = ratchet::RekeyMessage::Advert(pcs_ratchet.advertise_bundle());
+    if let Ok(frags) = fragment::fragment(&adv_msg.to_wire(), rekey_chunk_size) {
+        for f in frags {
+            outbound_rekeys.push_back(f.to_wire());
         }
     }
     drop(kb);
 
-    let state_fresh = tpm_nv::state_is_fresh(&state);
-    let mut state_file = open_locked_state(&state);
-    let initial_st = read_state_locked(&mut state_file, &key_bytes, &key_id);
-    tpm_nv::guard_recv(
-        &state,
-        &key_bytes,
-        initial_st.send_seq,
-        initial_st.recv_last,
-        state_fresh,
-    )
-    .unwrap_or_else(|e| fail(&e));
-    let mut next_send_seq = initial_st.send_seq;
-    let mut window = AntiReplayWindow::from_parts(initial_st.recv_last, initial_st.recv_bitmap);
+    let (mut term_state_file, mut next_send_seq, mut window, mut reserved_limit) =
+        if let Some(ref state) = state_opt {
+            let mut sf = open_locked_state(state);
+            let state_fresh = sf.metadata().map(|m| m.len() == 0).unwrap_or(true);
+            let initial_st = read_state_locked(&mut sf, &key_bytes, &key_id);
+            tpm_nv::guard_recv(
+                state,
+                &key_bytes,
+                initial_st.send_seq,
+                initial_st.recv_last,
+                state_fresh,
+            )
+            .unwrap_or_else(|e| fail(&e));
+            let next_seq = initial_st.send_seq;
+            let w = AntiReplayWindow::from_parts(initial_st.recv_last, initial_st.recv_bitmap);
 
-    let mut reserved_limit = next_send_seq
-        .checked_add(512)
-        .unwrap_or_else(|| fail("sequence exhausted"));
-    let mut st = read_state_locked(&mut state_file, &key_bytes, &key_id);
-    st.send_seq = reserved_limit;
-    write_state_locked(&mut state_file, &st, &key_bytes);
-    let mut term_state_file: Option<std::fs::File> = Some(state_file);
-    tpm_nv::checkpoint_recv(&state, &key_bytes, reserved_limit, initial_st.recv_last)
-        .unwrap_or_else(|e| fail(&e));
+            let res_limit = next_seq
+                .checked_add(512)
+                .unwrap_or_else(|| fail("sequence exhausted"));
+            let mut st = read_state_locked(&mut sf, &key_bytes, &key_id);
+            st.send_seq = res_limit;
+            write_state_locked(&mut sf, &st, &key_bytes);
+            tpm_nv::checkpoint_recv(state, &key_bytes, res_limit, initial_st.recv_last)
+                .unwrap_or_else(|e| fail(&e));
+            (Some(sf), next_seq, w, res_limit)
+        } else {
+            (
+                None,
+                1u64,
+                AntiReplayWindow::from_parts(0, [0u64; destroyer_core::replay::WINDOW_WORDS]),
+                u64::MAX,
+            )
+        };
 
     let zt_peer_id = format!("{:?}", to);
     let zt_engine = ZeroTrustEngine::new(50);
@@ -3452,8 +3647,19 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         let _ = std::io::stdout().flush();
 
         let start_time = Instant::now();
-        let mut tick_timer = tokio::time::interval(Duration::from_millis(interval_ms));
-        tick_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let next_tick_delay = if use_poisson {
+            match pacing::sample_poisson_interval(
+                1000.0 / interval_ms.max(1) as f64,
+                Duration::from_millis(5),
+                Duration::from_millis((interval_ms * 3).max(15)),
+            ) {
+                Ok(d) => d,
+                Err(e) => fail(&format!("CSPRNG failure sampling Poisson interval: {e}")),
+            }
+        } else {
+            Duration::from_millis(interval_ms)
+        };
+        let mut tick_sleep = std::pin::pin!(tokio::time::sleep(next_tick_delay));
 
         loop {
             if count > 0 && ticks_emitted >= count {
@@ -3552,11 +3758,13 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             if let Some(ref kf) = key_file_path {
                                 let _ = purge::purge_file(kf);
                             }
-                            let _ = purge::purge_file(&state);
-                            for suffix in [".seqlog", ".nvck", ".crl_seq"] {
-                                let side = format!("{state}{suffix}");
-                                if std::path::Path::new(&side).exists() {
-                                    let _ = purge::purge_file(&side);
+                            if let Some(ref state) = state_opt {
+                                let _ = purge::purge_file(state);
+                                for suffix in [".seqlog", ".nvck", ".crl_seq"] {
+                                    let side = format!("{state}{suffix}");
+                                    if std::path::Path::new(&side).exists() {
+                                        let _ = purge::purge_file(&side);
+                                    }
                                 }
                             }
                             print!("\x1b[2J\x1b[3J\x1b[H");
@@ -3575,7 +3783,23 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                         stdin_open = false;
                     }
                 }
-                _ = tick_timer.tick() => {
+                _ = &mut tick_sleep => {
+                    let next_d = if use_poisson {
+                        match pacing::sample_poisson_interval(
+                            1000.0 / interval_ms.max(1) as f64,
+                            Duration::from_millis(5),
+                            Duration::from_millis((interval_ms * 3).max(15)),
+                        ) {
+                            Ok(d) => d,
+                            Err(e) => {
+                                eprintln!("terminal: CSPRNG_FAILURE_FATAL {e}");
+                                break;
+                            }
+                        }
+                    } else {
+                        Duration::from_millis(interval_ms)
+                    };
+                    tick_sleep.as_mut().reset(tokio::time::Instant::now() + next_d);
                     if let Some(ref _old_key) = prev_frame_key {
                         if prev_key_remaining_ticks > 0 {
                             prev_key_remaining_ticks -= 1;
@@ -3584,8 +3808,23 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                         }
                     }
 
-                    let trigger_step = ticks_emitted > 0
-                        && ticks_emitted.is_multiple_of(200)
+                    if role == "initiator"
+                        && pcs_ratchet.peer_bundle().is_none()
+                        && outbound_rekeys.is_empty()
+                        && ticks_emitted > 0
+                        && ticks_emitted.is_multiple_of(8)
+                    {
+                        let adv_msg = ratchet::RekeyMessage::Advert(pcs_ratchet.advertise_bundle());
+                        if let Ok(frags) = fragment::fragment(&adv_msg.to_wire(), rekey_chunk_size) {
+                            for f in frags {
+                                outbound_rekeys.push_back(f.to_wire());
+                            }
+                        }
+                    }
+
+                    let trigger_step = rekey_interval > 0
+                        && ticks_emitted > 0
+                        && ticks_emitted.is_multiple_of(rekey_interval)
                         && role == "initiator";
                     if role == "initiator" {
                         maybe_queue_cer_or_step(
@@ -3599,30 +3838,50 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                     }
 
                     if next_send_seq >= reserved_limit {
-                        let (last_check, _) = window.parts();
-                        tpm_nv::guard_recv(&state, &key_bytes, reserved_limit, last_check, false)
-                            .unwrap_or_else(|e| fail(&e));
-                        reserved_limit = next_send_seq
-                            .checked_add(512)
-                            .unwrap_or_else(|| fail("sequence exhausted"));
-                        let (last, bitmap) = window.parts();
-                        let st = SessionState {
-                            key_id,
-                            send_seq: reserved_limit,
-                            recv_last: last,
-                            recv_bitmap: bitmap,
-                        };
-                        if let Some(ref mut sf) = term_state_file {
+                        if let (Some(state), Some(sf)) =
+                            (state_opt.as_ref(), term_state_file.as_mut())
+                        {
+                            let (last_check, _) = window.parts();
+                            tpm_nv::guard_recv(state, &key_bytes, reserved_limit, last_check, false)
+                                .unwrap_or_else(|e| fail(&e));
+                            reserved_limit = next_send_seq
+                                .checked_add(512)
+                                .unwrap_or_else(|| fail("sequence exhausted"));
+                            let (last, bitmap) = window.parts();
+                            let st = SessionState {
+                                key_id,
+                                send_seq: reserved_limit,
+                                recv_last: last,
+                                recv_bitmap: bitmap,
+                            };
                             write_state_locked(sf, &st, &key_bytes);
+                            tpm_nv::checkpoint_recv(state, &key_bytes, reserved_limit, last)
+                                .unwrap_or_else(|e| fail(&e));
                         }
-                        tpm_nv::checkpoint_recv(&state, &key_bytes, reserved_limit, last)
-                            .unwrap_or_else(|e| fail(&e));
                     }
 
                     let seq = next_send_seq;
                     next_send_seq += 1;
 
-                    let frame = if let Some(rekey_payload) = outbound_rekeys.pop_front() {
+                    let frame = if let Some(attest_frag) = outbound_attestations.pop_front() {
+                        pacing::build_attestation_frame_directed(
+                            &current_frame_key,
+                            seq,
+                            tx_dir,
+                            quantum,
+                            &attest_frag,
+                        )
+                        .unwrap_or_else(|_| fail("build attestation frame failed"))
+                    } else if let Some(rev_frag) = outbound_revocations.pop_front() {
+                        pacing::build_revocation_frame_directed(
+                            &current_frame_key,
+                            seq,
+                            tx_dir,
+                            quantum,
+                            &rev_frag,
+                        )
+                        .unwrap_or_else(|_| fail("build revocation frame failed"))
+                    } else if let Some(rekey_payload) = outbound_rekeys.pop_front() {
                         pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, &rekey_payload)
                             .unwrap_or_else(|_| fail("build rekey frame failed"))
                     } else if let Some(payload) = outbound_msgs.pop_front() {
@@ -3658,7 +3917,6 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                     if let Some(Ok((bytes, _from))) = recv_opt {
                         if bytes.len() != quantum {
                             ep.note_auth_drop();
-                            let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
                             auth_drops += 1;
                             continue;
                         }
@@ -3674,13 +3932,11 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             Err(OpenFrameError::Replay) => {
                                 replay_drops += 1;
                                 ep.note_auth_drop();
-                                let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
                                 auth_drops += 1;
                                 continue;
                             }
                             Err(OpenFrameError::Auth) => {
                                 ep.note_auth_drop();
-                                let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
                                 auth_drops += 1;
                                 continue;
                             }
@@ -3771,25 +4027,47 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                 let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
                                 auth_drops += 1;
                             }
+                        } else if ftype == FTYPE_ATTESTATION_EVIDENCE || ftype == FTYPE_REVOCATION {
+                            let mut pki_ctx = InboundPkiContext {
+                                ca_custodians: ca_custodians.as_deref(),
+                                peer_subject: peer_subject.as_deref(),
+                                state_path: state_opt.as_deref(),
+                                last_crl_ram: &mut last_crl_ram,
+                                active_crl: &mut active_crl,
+                                peer_cert_serial: &mut peer_cert_serial,
+                                inbound_attestation_buffers: &mut inbound_attestation_buffers,
+                                inbound_revocation_buffers: &mut inbound_revocation_buffers,
+                                zt_engine: &zt_engine,
+                                zt_peer_id: &zt_peer_id,
+                                ep: &mut ep,
+                                log_tag: "terminal:",
+                            };
+                            match handle_inbound_pki_frame(ftype, &pt, &mut pki_ctx) {
+                                Ok(true) => break,
+                                Ok(false) => {}
+                                Err(()) => {
+                                    auth_drops += 1;
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        let (last, bitmap) = window.parts();
-        let st = SessionState {
-            key_id,
-            send_seq: next_send_seq,
-            recv_last: last,
-            recv_bitmap: bitmap,
-        };
-        if let Some(ref mut sf) = term_state_file {
-            write_state_locked(sf, &st, &key_bytes);
+        if let (Some(state), Some(mut sf)) = (state_opt.as_ref(), term_state_file.take()) {
+            let (last, bitmap) = window.parts();
+            let st = SessionState {
+                key_id,
+                send_seq: next_send_seq,
+                recv_last: last,
+                recv_bitmap: bitmap,
+            };
+            write_state_locked(&mut sf, &st, &key_bytes);
+            drop(sf);
+            tpm_nv::checkpoint_recv(state, &key_bytes, next_send_seq, last)
+                .unwrap_or_else(|e| fail(&e));
         }
-        drop(term_state_file.take());
-        tpm_nv::checkpoint_recv(&state, &key_bytes, next_send_seq, last)
-            .unwrap_or_else(|e| fail(&e));
         key_bytes.zeroize();
 
         println!(
@@ -3872,6 +4150,9 @@ fn cmd_node(args: &[String]) {
     if zero_footprint && (get_flag(args, "--key-file").is_some() || has_flag(args, "--key-stdin")) {
         fail("--zero-footprint refuses static --key-file/--key-stdin (requires fresh ephemeral Noise_XXhfs KEX per session)");
     }
+    if zero_footprint && get_flag(args, "--state").is_some() {
+        fail("--zero-footprint refuses --state PATH (RAM-only state cannot touch disk)");
+    }
 
     let to_flag = get_flag(args, "--to").unwrap_or_default();
     let explicit_transport = get_flag(args, "--transport").map(|s| s.to_ascii_lowercase());
@@ -3893,7 +4174,7 @@ fn cmd_node(args: &[String]) {
     let _ = os_hardening::harden_process(policy::is_production_env() || zero_footprint);
 
     let mut forwarded: Vec<String> = args.to_vec();
-    if get_flag(&forwarded, "--state").is_none() {
+    if !zero_footprint && get_flag(&forwarded, "--state").is_none() {
         forwarded.push("--state".to_string());
         forwarded.push(format!("node_{role}.state"));
     }
@@ -4120,7 +4401,7 @@ fn persist_verified_doc(
 }
 
 fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bool) {
-    let report = os_hardening::harden_process(zero_footprint);
+    let report = os_hardening::harden_process(policy::is_production_env() || zero_footprint);
     let callsign = get_flag(args, "--callsign").unwrap_or_else(|| "TACTICAL-NODE".to_string());
     let is_headless = has_flag(args, "--headless");
     let use_stdin = has_flag(args, "--stdin") || !is_headless;
@@ -4822,7 +5103,6 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         }
                     };
                     if bytes.len() != quantum {
-                        let _ = zt_engine.evaluate_ingress(&peer_label, &[], false);
                         auth_drops += 1;
                         continue;
                     }
@@ -4836,7 +5116,6 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     ) {
                         Ok(res) => res,
                         Err(_) => {
-                            let _ = zt_engine.evaluate_ingress(&peer_label, &[], false);
                             auth_drops += 1;
                             continue;
                         }
@@ -5231,10 +5510,17 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
             Ok::<([u8; 32], String), &'static str>((frame_key, sas))
         };
 
-        match tokio::time::timeout(Duration::from_millis(timeout_ms), accept_fut).await {
-            Ok(Ok(pair)) => pair,
-            Ok(Err(e)) => fail(e),
-            Err(_) => fail("kex-listen timed out waiting for peer"),
+        if timeout_ms == 0 {
+            match accept_fut.await {
+                Ok(pair) => pair,
+                Err(e) => fail(e),
+            }
+        } else {
+            match tokio::time::timeout(Duration::from_millis(timeout_ms), accept_fut).await {
+                Ok(Ok(pair)) => pair,
+                Ok(Err(e)) => fail(e),
+                Err(_) => fail("kex-listen timed out waiting for peer"),
+            }
         }
     });
 
@@ -5345,12 +5631,11 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
     let (mut raw_key, sas) = rt.block_on(async {
         let connect_fut = async {
             let start = tokio::time::Instant::now();
-            let deadline = tokio::time::Duration::from_millis(timeout_ms);
             let mut socket = loop {
                 match tokio::net::TcpStream::connect(to).await {
                     Ok(s) => break s,
                     Err(_) => {
-                        if start.elapsed() >= deadline {
+                        if timeout_ms > 0 && start.elapsed() >= tokio::time::Duration::from_millis(timeout_ms) {
                             return Err("connect failed: connection timed out waiting for responder");
                         }
                         tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
@@ -5536,10 +5821,17 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
             Ok::<([u8; 32], String), &'static str>((frame_key, sas))
         };
 
-        match tokio::time::timeout(Duration::from_millis(timeout_ms), connect_fut).await {
-            Ok(Ok(pair)) => pair,
-            Ok(Err(e)) => fail(e),
-            Err(_) => fail("kex-connect timed out"),
+        if timeout_ms == 0 {
+            match connect_fut.await {
+                Ok(pair) => pair,
+                Err(e) => fail(e),
+            }
+        } else {
+            match tokio::time::timeout(Duration::from_millis(timeout_ms), connect_fut).await {
+                Ok(Ok(pair)) => pair,
+                Ok(Err(e)) => fail(e),
+                Err(_) => fail("kex-connect timed out"),
+            }
         }
     });
 
@@ -6066,8 +6358,15 @@ fn write_exclusive_regular_file(path: &str, data: &[u8], label: &str) {
     let _ = f.sync_all();
 }
 
+const DTN_MAX_FUTURE_SKEW_MS: u64 = 300_000;
+const DTN_MAX_LIFETIME_MS: u64 = 365 * 86_400_000;
+const MIX_REPLAY_CACHE_CAP: usize = 1_048_576;
+
 fn cmd_dtn_keygen(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let out_dk = get_flag(args, "--out-dk").unwrap_or_else(|| fail("missing --out-dk PATH"));
     let out_ek = get_flag(args, "--out-ek").unwrap_or_else(|| fail("missing --out-ek PATH"));
     let kp = destroyer_core::dtn_bundle::DtnMlKemKeypair::generate()
@@ -6091,13 +6390,12 @@ fn parse_dtn_bucket_bytes(raw: &str) -> usize {
 
 fn check_and_record_dtn_replay(
     replay_db: &str,
-    bundle_id: &str,
+    bundle: &destroyer_core::dtn_bundle::DtnBundle,
     sender_vk: &[u8],
     exp_ms: u64,
     now_ms: u64,
 ) -> Result<(), String> {
     use sha3::{Digest, Sha3_256};
-    use std::io::{Read, Seek, SeekFrom, Write};
 
     if let Ok(meta) = std::fs::symlink_metadata(replay_db) {
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -6105,20 +6403,39 @@ fn check_and_record_dtn_replay(
         }
     }
 
+    let bundle_id = bundle.bundle_id();
+    let primary_hash = bundle.primary.transcript_hash();
     let mut hasher = Sha3_256::new();
-    hasher.update(b"ST2027-DTN-REPLAY-V1");
+    hasher.update(b"ST2027-DTN-REPLAY-V2");
     hasher.update((bundle_id.len() as u32).to_be_bytes());
     hasher.update(bundle_id.as_bytes());
+    hasher.update(primary_hash);
     hasher.update((sender_vk.len() as u32).to_be_bytes());
     hasher.update(sender_vk);
+    if let Some(ref sec) = bundle.security {
+        hasher.update([1u8]);
+        hasher.update(&sec.kem_ct);
+        hasher.update(sec.nonce);
+        hasher.update((sec.ciphertext.len() as u32).to_be_bytes());
+        hasher.update(&sec.ciphertext);
+        hasher.update((sec.mldsa_signature.len() as u32).to_be_bytes());
+        hasher.update(&sec.mldsa_signature);
+    } else if let Some(ref pl) = bundle.payload {
+        hasher.update([0u8]);
+        hasher.update((pl.len() as u32).to_be_bytes());
+        hasher.update(pl);
+    }
     let digest: [u8; 32] = hasher.finalize().into();
     let digest_hex = hex_of(&digest).trim().to_string();
 
-    let mut f = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
         .open(replay_db)
         .map_err(|e| format!("open DTN --replay-db: {e}"))?;
     #[cfg(unix)]
@@ -6150,6 +6467,9 @@ fn check_and_record_dtn_replay(
         let Some((h, ts_s)) = trimmed.split_once(':') else {
             return Err("corrupt entry in DTN --replay-db".to_string());
         };
+        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("corrupt digest in DTN --replay-db".to_string());
+        }
         let entry_exp: u64 = ts_s
             .parse()
             .map_err(|_| "corrupt timestamp in DTN --replay-db".to_string())?;
@@ -6157,10 +6477,10 @@ fn check_and_record_dtn_replay(
             had_expired = true;
             continue;
         }
-        if h == digest_hex {
+        if h.eq_ignore_ascii_case(&digest_hex) {
             return Err("dtn-open REFUSED: replay detected (bundle already opened)".to_string());
         }
-        live_entries.push((h.to_string(), entry_exp));
+        live_entries.push((h.to_ascii_lowercase(), entry_exp));
     }
 
     if live_entries.len() >= 131_072 {
@@ -6168,36 +6488,80 @@ fn check_and_record_dtn_replay(
     }
 
     if had_expired {
-        f.set_len(0)
-            .map_err(|e| format!("compact DTN --replay-db: {e}"))?;
+        use std::fmt::Write as _;
+        let mut compacted = String::with_capacity((live_entries.len() + 1) * 86);
+        for (h, ts) in &live_entries {
+            let _ = writeln!(compacted, "{h}:{ts}");
+        }
+        let _ = writeln!(compacted, "{digest_hex}:{exp_ms}");
         f.seek(SeekFrom::Start(0))
             .map_err(|e| format!("seek DTN --replay-db: {e}"))?;
-        for (h, ts) in &live_entries {
-            writeln!(f, "{h}:{ts}").map_err(|e| format!("rewrite DTN --replay-db: {e}"))?;
-        }
+        f.write_all(compacted.as_bytes())
+            .map_err(|e| format!("rewrite DTN --replay-db: {e}"))?;
+        f.flush()
+            .map_err(|e| format!("flush DTN --replay-db: {e}"))?;
+        f.set_len(compacted.len() as u64)
+            .map_err(|e| format!("truncate DTN --replay-db: {e}"))?;
     } else {
         f.seek(SeekFrom::End(0))
             .map_err(|e| format!("seek end DTN --replay-db: {e}"))?;
+        writeln!(f, "{digest_hex}:{exp_ms}").map_err(|e| format!("write DTN --replay-db: {e}"))?;
+        f.flush()
+            .map_err(|e| format!("flush DTN --replay-db: {e}"))?;
     }
-    writeln!(f, "{digest_hex}:{exp_ms}").map_err(|e| format!("write DTN --replay-db: {e}"))?;
     f.sync_all()
         .map_err(|e| format!("sync DTN --replay-db: {e}"))?;
     Ok(())
 }
 
+fn validate_dtn_open_timing(
+    b: &destroyer_core::dtn_bundle::DtnBundle,
+    now_ms: u64,
+) -> Result<u64, &'static str> {
+    if b.hop_count.hop_limit == 0 || b.hop_count.hop_count > b.hop_count.hop_limit {
+        return Err("dtn-open REFUSED: invalid bundle hop limit/count");
+    }
+    if b.primary.lifetime_ms == 0 || b.primary.lifetime_ms > DTN_MAX_LIFETIME_MS {
+        return Err("dtn-open REFUSED: bundle lifetime_ms out of safe bounds");
+    }
+    if b.primary.creation_time.time_ms > now_ms.saturating_add(DTN_MAX_FUTURE_SKEW_MS) {
+        return Err("dtn-open REFUSED: bundle creation timestamp exceeds future clock skew limit");
+    }
+    let exp_ms = b
+        .primary
+        .creation_time
+        .time_ms
+        .saturating_add(b.primary.lifetime_ms);
+    if now_ms > exp_ms {
+        return Err("dtn-open REFUSED: bundle lifetime expired (stale)");
+    }
+    Ok(exp_ms)
+}
+
 fn cmd_dtn_seal(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let src_eid = get_flag(args, "--src-eid").unwrap_or_else(|| "dtn://sender".to_string());
     let dst_eid = get_flag(args, "--dst-eid").unwrap_or_else(|| "dtn://recipient".to_string());
     let ek_path = get_flag(args, "--recipient-ek-file")
         .unwrap_or_else(|| fail("missing --recipient-ek-file PATH"));
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
-    let lifetime_ms: u64 = get_flag(args, "--lifetime-ms")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(destroyer_core::dtn_bundle::DEFAULT_BUNDLE_LIFETIME_MS);
-    let hop_limit: u32 = get_flag(args, "--hop-limit")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(destroyer_core::dtn_bundle::DEFAULT_HOP_LIMIT);
+    let lifetime_ms: u64 = match get_flag(args, "--lifetime-ms") {
+        Some(s) => s.parse().unwrap_or_else(|_| fail("bad --lifetime-ms")),
+        None => destroyer_core::dtn_bundle::DEFAULT_BUNDLE_LIFETIME_MS,
+    };
+    if lifetime_ms == 0 || lifetime_ms > DTN_MAX_LIFETIME_MS {
+        fail("--lifetime-ms must be between 1 and 31536000000 ms (365 days)");
+    }
+    let hop_limit: u32 = match get_flag(args, "--hop-limit") {
+        Some(s) => s.parse().unwrap_or_else(|_| fail("bad --hop-limit")),
+        None => destroyer_core::dtn_bundle::DEFAULT_HOP_LIMIT,
+    };
+    if hop_limit == 0 {
+        fail("--hop-limit must be >= 1");
+    }
 
     ensure_non_symlink_regular_input(&ek_path, "--recipient-ek-file");
     let ek_str = std::fs::read_to_string(&ek_path)
@@ -6267,6 +6631,9 @@ fn cmd_dtn_seal(args: &[String]) {
 
 fn cmd_dtn_open(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let dk_path = get_flag(args, "--dk-file").unwrap_or_else(|| fail("missing --dk-file PATH"));
     let sender_pk_path = get_flag(args, "--sender-auth-pk-file")
         .unwrap_or_else(|| fail("missing --sender-auth-pk-file PATH (pinning mandatory)"));
@@ -6301,23 +6668,17 @@ fn cmd_dtn_open(args: &[String]) {
         )
         .unwrap_or_else(|e| fail(&format!("anonymous DTN 0-RTT open/pinning failed: {e:?}")));
         let pt = Zeroizing::new(pt);
-        let exp_ms = b
-            .primary
-            .creation_time
-            .time_ms
-            .saturating_add(b.primary.lifetime_ms);
-        if now_ms > exp_ms {
-            drop(pt);
-            fail("dtn-open REFUSED: bundle lifetime expired (stale)");
-        }
+        let exp_ms = match validate_dtn_open_timing(&b, now_ms) {
+            Ok(exp) => exp,
+            Err(msg) => {
+                drop(pt);
+                fail(msg);
+            }
+        };
         if let Some(ref rdb) = replay_db_opt {
-            if let Err(e) = check_and_record_dtn_replay(
-                rdb,
-                &b.bundle_id(),
-                &sender_vk.to_bytes(),
-                exp_ms,
-                now_ms,
-            ) {
+            if let Err(e) =
+                check_and_record_dtn_replay(rdb, &b, &sender_vk.to_bytes(), exp_ms, now_ms)
+            {
                 drop(pt);
                 fail(&e);
             }
@@ -6328,26 +6689,15 @@ fn cmd_dtn_open(args: &[String]) {
     } else {
         let b = destroyer_core::dtn_bundle::DtnBundle::from_bytes(&wire)
             .unwrap_or_else(|e| fail(&format!("malformed DTN bundle: {e:?}")));
-        let exp_ms = b
-            .primary
-            .creation_time
-            .time_ms
-            .saturating_add(b.primary.lifetime_ms);
-        if now_ms > exp_ms {
-            fail("dtn-open REFUSED: bundle lifetime expired (stale)");
-        }
+        let exp_ms = validate_dtn_open_timing(&b, now_ms).unwrap_or_else(|msg| fail(msg));
         let pt = Zeroizing::new(
             b.open_0rtt_pinned(&dk, &sender_vk.to_bytes())
                 .unwrap_or_else(|e| fail(&format!("DTN 0-RTT open/pinning failed: {e:?}"))),
         );
         if let Some(ref rdb) = replay_db_opt {
-            if let Err(e) = check_and_record_dtn_replay(
-                rdb,
-                &b.bundle_id(),
-                &sender_vk.to_bytes(),
-                exp_ms,
-                now_ms,
-            ) {
+            if let Err(e) =
+                check_and_record_dtn_replay(rdb, &b, &sender_vk.to_bytes(), exp_ms, now_ms)
+            {
                 drop(pt);
                 fail(&e);
             }
@@ -6376,6 +6726,9 @@ fn cmd_dtn_open(args: &[String]) {
 
 fn cmd_dtn_decoy(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let bucket_bytes = match get_flag(args, "--bucket-bytes") {
         Some(raw) => parse_dtn_bucket_bytes(&raw),
@@ -6402,6 +6755,9 @@ fn sample_exp_delay_ms(mean_ms: u64) -> u32 {
 
 fn cmd_mix_keygen(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let out_dk = get_flag(args, "--out-dk").unwrap_or_else(|| fail("missing --out-dk PATH"));
     let out_ek = get_flag(args, "--out-ek").unwrap_or_else(|| fail("missing --out-ek PATH"));
     let kp = destroyer_core::dtn_bundle::DtnMlKemKeypair::generate()
@@ -6417,6 +6773,9 @@ fn cmd_mix_keygen(args: &[String]) {
 
 fn cmd_mix_seal(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let route_spec = get_flag(args, "--route").unwrap_or_else(|| fail("missing --route SPEC"));
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let delay_mean_ms: u64 = get_flag(args, "--delay-mean-ms")
@@ -6472,18 +6831,28 @@ fn cmd_mix_seal(args: &[String]) {
 }
 
 fn load_mix_replay_cache(replay_db_opt: Option<&str>) -> destroyer_core::mixnet::MixReplayCache {
-    let mut cache = destroyer_core::mixnet::MixReplayCache::new(65_536);
+    let mut cache = destroyer_core::mixnet::MixReplayCache::new(MIX_REPLAY_CACHE_CAP);
     if let Some(db_path) = replay_db_opt {
         if let Ok(meta) = std::fs::symlink_metadata(db_path) {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                 fail("--replay-db must be a regular non-symlink file");
             }
-            let raw_db = std::fs::read_to_string(db_path)
+            let mut f = OpenOptions::new()
+                .read(true)
+                .open(db_path)
+                .unwrap_or_else(|e| fail(&format!("open --replay-db: {e}")));
+            f.lock_shared()
+                .unwrap_or_else(|e| fail(&format!("lock --replay-db: {e}")));
+            let mut raw_db = String::new();
+            f.read_to_string(&mut raw_db)
                 .unwrap_or_else(|e| fail(&format!("read --replay-db: {e}")));
             for line in raw_db.lines() {
                 let h = line.trim();
                 if h.is_empty() {
                     continue;
+                }
+                if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    fail("corrupt digest length/hex in --replay-db");
                 }
                 let bytes = decode_hex(h).unwrap_or_else(|_| fail("corrupt entry in --replay-db"));
                 let tag: [u8; 32] = bytes
@@ -6496,30 +6865,55 @@ fn load_mix_replay_cache(replay_db_opt: Option<&str>) -> destroyer_core::mixnet:
     cache
 }
 
-fn append_mix_replay_digest(replay_db_opt: Option<&str>, wire: &[u8]) {
+fn append_mix_replay_digest(replay_db_opt: Option<&str>, wire: &[u8]) -> Result<(), String> {
     use sha3::{Digest, Sha3_256};
-    use std::io::Write;
     let Some(db_path) = replay_db_opt else {
-        return;
+        return Ok(());
     };
     if let Ok(meta) = std::fs::symlink_metadata(db_path) {
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            fail("--replay-db must be a regular non-symlink file");
+            return Err("--replay-db must be a regular non-symlink file".to_string());
         }
     }
-    let kem_digest: [u8; 32] = Sha3_256::digest(&wire[6..6 + destroyer_core::kem::MLKEM_CT]).into();
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
+    if wire.len() < 6 + MLKEM_CT {
+        return Err("truncated mix packet for replay digest".to_string());
+    }
+    let kem_digest: [u8; 32] = Sha3_256::digest(&wire[6..6 + MLKEM_CT]).into();
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
         .open(db_path)
-        .unwrap_or_else(|e| fail(&format!("append --replay-db: {e}")));
-    writeln!(f, "{}", hex_of(&kem_digest).trim())
-        .unwrap_or_else(|e| fail(&format!("write --replay-db: {e}")));
-    let _ = f.sync_all();
+        .map_err(|e| format!("append --replay-db: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = f.metadata() {
+            let mode = meta.permissions().mode();
+            if mode & 0o077 != 0 {
+                let _ = f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
+            }
+        }
+    }
+    f.lock_exclusive()
+        .map_err(|e| format!("lock --replay-db: {e}"))?;
+    f.seek(SeekFrom::End(0))
+        .map_err(|e| format!("seek --replay-db: {e}"))?;
+    writeln!(f, "{}", hex_of(&kem_digest).trim()).map_err(|e| format!("write --replay-db: {e}"))?;
+    f.flush().map_err(|e| format!("flush --replay-db: {e}"))?;
+    f.sync_all().map_err(|e| format!("sync --replay-db: {e}"))?;
+    Ok(())
 }
 
 fn cmd_mix_peel(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let dk_path = get_flag(args, "--dk-file").unwrap_or_else(|| fail("missing --dk-file PATH"));
     let in_path = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
@@ -6539,7 +6933,7 @@ fn cmd_mix_peel(args: &[String]) {
     let mut cache = load_mix_replay_cache(replay_db_opt.as_deref());
     let outcome = destroyer_core::mixnet::mix_peel_hop(&wire, &dk, &mut cache)
         .unwrap_or_else(|e| fail(&format!("mix-peel REFUSED: {e:?}")));
-    append_mix_replay_digest(replay_db_opt.as_deref(), &wire);
+    append_mix_replay_digest(replay_db_opt.as_deref(), &wire).unwrap_or_else(|e| fail(&e));
 
     match outcome {
         destroyer_core::mixnet::MixPeelOutcome::Forward {
@@ -6569,6 +6963,9 @@ fn cmd_mix_peel(args: &[String]) {
 
 fn cmd_mix_decoy(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let wire = destroyer_core::mixnet::generate_mix_decoy()
         .unwrap_or_else(|e| fail(&format!("mix-decoy failed: {e:?}")));
@@ -6798,19 +7195,61 @@ fn cmd_mix_relay(args: &[String]) {
                 }
                 drop(sock);
 
-                let peel_res = {
-                    let mut guard = cache_c.lock().await;
-                    let r = destroyer_core::mixnet::mix_peel_hop(&buf, &dk_c, &mut guard);
-                    if r.is_ok() {
-                        if let Some(ref db) = replay_c {
-                            append_mix_replay_digest(Some(db.as_str()), &buf);
-                        }
-                    }
-                    r
+                let buf_bytes = buf.to_vec();
+                drop(buf);
+                if buf_bytes.len() != destroyer_core::mixnet::MIX_PACKET_BYTES
+                    || &buf_bytes[..6] != destroyer_core::mixnet::MIX_MAGIC
+                {
+                    return;
+                }
+                let quick_digest: [u8; 32] = {
+                    use sha3::{Digest as _, Sha3_256};
+                    Sha3_256::digest(&buf_bytes[6..6 + MLKEM_CT]).into()
                 };
-                let Ok(outcome) = peel_res else {
+                {
+                    let guard = cache_c.lock().await;
+                    if guard.contains(&quick_digest) {
+                        return;
+                    }
+                }
+
+                let dk_peel = dk_c.clone();
+                let buf_for_peel = buf_bytes.clone();
+                let peel_res = tokio::task::spawn_blocking(move || {
+                    let guarded = Zeroizing::new(buf_for_peel);
+                    destroyer_core::mixnet::mix_peel_hop_verified(&guarded, &dk_peel)
+                })
+                .await;
+                let Ok(Ok((verified_digest, outcome))) = peel_res else {
                     return;
                 };
+
+                {
+                    let mut guard = cache_c.lock().await;
+                    if !guard.insert_if_new(verified_digest) {
+                        return;
+                    }
+                }
+
+                if let Some(db_path) = replay_c {
+                    let wire_arc = buf_bytes;
+                    let db_res = tokio::task::spawn_blocking(move || {
+                        let guarded = Zeroizing::new(wire_arc);
+                        append_mix_replay_digest(Some(db_path.as_str()), &guarded)
+                    })
+                    .await;
+                    match db_res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            eprintln!("mix-relay: REPLAY_DB_ERR {e}");
+                            return;
+                        }
+                        Err(e) => {
+                            eprintln!("mix-relay: REPLAY_DB_PANIC {e}");
+                            return;
+                        }
+                    }
+                }
                 let prev = handled_c.fetch_add(1, Ordering::AcqRel);
                 if max_packets > 0 && prev + 1 >= max_packets {
                     notify_c.notify_one();
@@ -6833,16 +7272,45 @@ fn cmd_mix_relay(args: &[String]) {
                         if wait_ms > 0 {
                             tokio::time::sleep(Duration::from_millis(wait_ms as u64)).await;
                         }
-                        if let Ok(Ok(mut out_sock)) = tokio::time::timeout(
+                        match tokio::time::timeout(
                             Duration::from_secs(5),
                             tokio::net::TcpStream::connect(target_sa),
                         )
                         .await
                         {
-                            let _ = out_sock.write_all(&packet).await;
-                            let _ = out_sock.flush().await;
-                            let _ = out_sock.shutdown().await;
-                            println!("mix-relay: FORWARD next={target_sa} delay_ms={wait_ms}");
+                            Ok(Ok(mut out_sock)) => {
+                                let write_ok =
+                                    tokio::time::timeout(Duration::from_secs(5), async {
+                                        out_sock.write_all(&packet).await?;
+                                        out_sock.flush().await?;
+                                        out_sock.shutdown().await?;
+                                        Ok::<(), std::io::Error>(())
+                                    })
+                                    .await;
+                                match write_ok {
+                                    Ok(Ok(())) => {
+                                        println!(
+                                            "mix-relay: FORWARD next={target_sa} delay_ms={wait_ms}"
+                                        );
+                                    }
+                                    Ok(Err(e)) => {
+                                        eprintln!("mix-relay: FORWARD_ERR next={target_sa} io={e}");
+                                    }
+                                    Err(_) => {
+                                        eprintln!(
+                                            "mix-relay: FORWARD_ERR next={target_sa} timeout"
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(Err(e)) => {
+                                eprintln!("mix-relay: FORWARD_ERR next={target_sa} connect={e}");
+                            }
+                            Err(_) => {
+                                eprintln!(
+                                    "mix-relay: FORWARD_ERR next={target_sa} connect_timeout"
+                                );
+                            }
                         }
                     }
                     destroyer_core::mixnet::MixPeelOutcome::Final {
@@ -6886,6 +7354,9 @@ fn cmd_mix_relay(args: &[String]) {
 
 fn cmd_pir_query(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let num_records: usize = get_flag(args, "--records")
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| fail("missing or bad --records N"));
@@ -6911,6 +7382,9 @@ fn cmd_pir_query(args: &[String]) {
 
 fn cmd_pir_serve(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let store_path = get_flag(args, "--store").unwrap_or_else(|| fail("missing --store PATH"));
     let record_bytes: usize = get_flag(args, "--record-bytes")
         .and_then(|s| s.parse().ok())
@@ -6935,6 +7409,9 @@ fn cmd_pir_serve(args: &[String]) {
 
 fn cmd_pir_recover(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let in_spec = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH1,PATH2"));
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let mut replies = Vec::new();
@@ -6994,6 +7471,9 @@ async fn read_pir_wire<R: tokio::io::AsyncRead + Unpin>(
 
 fn cmd_pir_pack(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let in_spec = get_flag(args, "--in");
     let dir_opt = get_flag(args, "--dir");
@@ -7031,6 +7511,14 @@ fn cmd_pir_pack(args: &[String]) {
                 fail("--dir contains a symlink (refused)");
             }
             if meta.file_type().is_file() {
+                if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
+                    if fname.eq_ignore_ascii_case("desktop.ini")
+                        || fname.eq_ignore_ascii_case(".DS_Store")
+                        || fname.eq_ignore_ascii_case("Thumbs.db")
+                    {
+                        continue;
+                    }
+                }
                 entries.push(path);
             }
         }
@@ -7252,9 +7740,21 @@ fn cmd_pir_server(args: &[String]) {
 
         let start = std::time::Instant::now();
         let handled = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let in_flight = std::rc::Rc::new(std::cell::Cell::new(0u64));
         let done_notify = std::rc::Rc::new(tokio::sync::Notify::new());
         let conn_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
         let mut tasks = Vec::new();
+
+        struct PirFlightGuard {
+            in_flight: std::rc::Rc<std::cell::Cell<u64>>,
+            notify: std::rc::Rc<tokio::sync::Notify>,
+        }
+        impl Drop for PirFlightGuard {
+            fn drop(&mut self) {
+                self.in_flight.set(self.in_flight.get().saturating_sub(1));
+                self.notify.notify_one();
+            }
+        }
 
         loop {
             if max_requests > 0 && handled.get() >= max_requests {
@@ -7265,7 +7765,29 @@ fn cmd_pir_server(args: &[String]) {
             }
             tasks.retain(|h: &tokio::task::JoinHandle<()>| !h.is_finished());
 
-            let accept_res = if timeout_ms > 0 {
+            let budget_saturated =
+                max_requests > 0 && handled.get().saturating_add(in_flight.get()) >= max_requests;
+
+            let accept_res = if budget_saturated {
+                if timeout_ms > 0 {
+                    let rem = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
+                    if rem.is_zero() {
+                        break;
+                    }
+                    if tokio::time::timeout(rem, done_notify.notified())
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                } else {
+                    tokio::select! {
+                        _ = done_notify.notified() => {}
+                        _ = tokio::signal::ctrl_c() => break,
+                    }
+                }
+                continue;
+            } else if timeout_ms > 0 {
                 let rem = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
                 if rem.is_zero() {
                     break;
@@ -7303,6 +7825,11 @@ fn cmd_pir_server(args: &[String]) {
                 drop(sock);
                 continue;
             };
+            in_flight.set(in_flight.get().saturating_add(1));
+            let flight_guard = PirFlightGuard {
+                in_flight: in_flight.clone(),
+                notify: done_notify.clone(),
+            };
             let store_c = store_arc.clone();
             let auth_c = encrypted_auth.clone();
             let handled_c = handled.clone();
@@ -7310,6 +7837,7 @@ fn cmd_pir_server(args: &[String]) {
 
             tasks.push(tokio::task::spawn_local(async move {
                 let _permit = permit;
+                let _flight_guard = flight_guard;
                 let (query, fk_opt) = if let Some((psk, expected_peer_pk, signer_rc)) = auth_c {
                     let kex_cfg = stream_transport::PacedKexConfig {
                         quantum: TOR_QUANTUM_SINGLE,
@@ -7366,13 +7894,18 @@ fn cmd_pir_server(args: &[String]) {
                 }
 
                 if let Some(fk) = fk_opt {
-                    if write_encrypted_pir_blob(&mut sock, &fk, DIR_RECV, &reply)
-                        .await
-                        .is_ok()
+                    if let Ok(Ok(())) = tokio::time::timeout(
+                        Duration::from_secs(10),
+                        write_encrypted_pir_blob(&mut sock, &fk, DIR_RECV, &reply),
+                    )
+                    .await
                     {
                         let _ = sock.shutdown().await;
                     }
-                } else if write_pir_wire(&mut sock, &reply).await.is_ok() {
+                } else if let Ok(Ok(())) =
+                    tokio::time::timeout(Duration::from_secs(10), write_pir_wire(&mut sock, &reply))
+                        .await
+                {
                     let _ = sock.shutdown().await;
                 }
             }));
@@ -7398,6 +7931,11 @@ fn cmd_pir_fetch(args: &[String]) {
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| fail("missing or bad --index I"));
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
+    let timeout_ms: u64 = get_flag(args, "--timeout-ms")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --timeout-ms")))
+        .unwrap_or(10_000)
+        .max(100);
+    let io_timeout = Duration::from_millis(timeout_ms);
     let allow_loopback =
         has_flag(args, "--allow-loopback-hops") || has_flag(args, "--allow-loopback-mirrors");
 
@@ -7466,13 +8004,11 @@ fn cmd_pir_fetch(args: &[String]) {
         for (idx, (addr, q)) in mirror_addrs.into_iter().zip(queries).enumerate() {
             let auth_item = mirror_auth_list.as_ref().map(|v| v[idx].clone());
             handles.push(tokio::task::spawn_local(async move {
-                let mut sock = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    tokio::net::TcpStream::connect(addr),
-                )
-                .await
-                .map_err(|_| format!("timeout connecting to PIR mirror '{addr}'"))?
-                .map_err(|e| format!("failed connecting to PIR mirror '{addr}': {e}"))?;
+                let mut sock =
+                    tokio::time::timeout(io_timeout, tokio::net::TcpStream::connect(addr))
+                        .await
+                        .map_err(|_| format!("timeout connecting to PIR mirror '{addr}'"))?
+                        .map_err(|e| format!("failed connecting to PIR mirror '{addr}': {e}"))?;
 
                 if let Some((psk, expected_peer_pk, signer_rc)) = auth_item {
                     let kex_cfg = stream_transport::PacedKexConfig {
@@ -7480,7 +8016,7 @@ fn cmd_pir_fetch(args: &[String]) {
                         tamaraw_l: 1,
                         cell_interval: Duration::from_millis(1),
                         poisson: false,
-                        deadline: Some(Duration::from_secs(10)),
+                        deadline: Some(io_timeout),
                     };
                     let keys = stream_transport::in_stream_kex_paced_initiator_ref(
                         &mut sock,
@@ -7492,28 +8028,30 @@ fn cmd_pir_fetch(args: &[String]) {
                     .await
                     .map_err(|e| format!("encrypted PIR KEX with '{addr}' failed: {e}"))?;
                     let fk = FrameKey::from_slice(keys.frame_key.as_bytes());
-                    write_encrypted_pir_blob(&mut sock, &fk, DIR_SEND, &q)
-                        .await
-                        .map_err(|e| format!("failed sending encrypted query to '{addr}': {e}"))?;
                     tokio::time::timeout(
-                        Duration::from_secs(10),
+                        io_timeout,
+                        write_encrypted_pir_blob(&mut sock, &fk, DIR_SEND, &q),
+                    )
+                    .await
+                    .map_err(|_| format!("timeout sending encrypted query to '{addr}'"))?
+                    .map_err(|e| format!("failed sending encrypted query to '{addr}': {e}"))?;
+                    tokio::time::timeout(
+                        io_timeout,
                         read_encrypted_pir_blob(&mut sock, &fk, DIR_RECV, 2 * 1024 * 1024),
                     )
                     .await
                     .map_err(|_| format!("timeout reading encrypted reply from '{addr}'"))?
                     .map_err(|e| format!("failed reading encrypted reply from '{addr}': {e}"))
                 } else {
-                    write_pir_wire(&mut sock, &q)
+                    tokio::time::timeout(io_timeout, write_pir_wire(&mut sock, &q))
                         .await
+                        .map_err(|_| format!("timeout sending query to '{addr}'"))?
                         .map_err(|e| format!("failed sending query to '{addr}': {e}"))?;
 
-                    tokio::time::timeout(
-                        Duration::from_secs(10),
-                        read_pir_wire(&mut sock, 2 * 1024 * 1024),
-                    )
-                    .await
-                    .map_err(|_| format!("timeout reading reply from PIR mirror '{addr}'"))?
-                    .map_err(|e| format!("failed reading reply from '{addr}': {e}"))
+                    tokio::time::timeout(io_timeout, read_pir_wire(&mut sock, 2 * 1024 * 1024))
+                        .await
+                        .map_err(|_| format!("timeout reading reply from PIR mirror '{addr}'"))?
+                        .map_err(|e| format!("failed reading reply from '{addr}': {e}"))
                 }
             }));
         }

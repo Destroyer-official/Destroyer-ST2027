@@ -681,6 +681,7 @@ impl PcsRatchet {
         self.send_seq = next_seq;
         self.epoch = next_epoch;
         self.bundle = fresh;
+        self.reset_rollover_counters();
     }
 
     /// Message key for a candidate chain and sequence number.
@@ -1171,5 +1172,41 @@ mod tests {
         assert_eq!(authentic.len(), crate::frame::IN_BAND_REKEY_AUTH_PAYLOAD_LEN);
         assert!(bob.process_in_band_epoch_rekey(&authentic).is_ok());
         assert_eq!(bob.epoch(), 1);
+    }
+
+    #[test]
+    fn in_band_cer_rollover_resets_counters_and_supports_multi_epoch() {
+        let initial_sk = [0x3Au8; 32];
+        let mut alice = PcsRatchet::new(&initial_sk).unwrap();
+        let mut bob = PcsRatchet::new(&initial_sk).unwrap();
+        alice.set_rollover_thresholds(2, 1024);
+        bob.set_rollover_thresholds(2, 1024);
+        alice.set_peer_bundle(bob.advertise_bundle());
+        bob.set_peer_bundle(alice.advertise_bundle());
+
+        alice.note_transmission(32);
+        alice.note_transmission(32);
+        assert!(alice.needs_rollover());
+
+        let cer1 = alice.build_in_band_epoch_rekey_auto().unwrap();
+        assert!(!alice.needs_rollover());
+        assert_eq!(alice.rollover_counters(), (0, 0));
+
+        bob.process_in_band_epoch_rekey(&cer1).unwrap();
+        assert_eq!((alice.epoch(), bob.epoch()), (1, 1));
+        assert_eq!(alice.chain(), bob.chain());
+        alice.set_peer_bundle(bob.advertise_bundle());
+
+        // Trigger second automatic CER rollover after two more transmissions.
+        alice.note_transmission(48);
+        alice.note_transmission(48);
+        assert!(alice.needs_rollover());
+
+        let cer2 = alice.build_in_band_epoch_rekey_auto().unwrap();
+        assert!(!alice.needs_rollover());
+        bob.process_in_band_epoch_rekey(&cer2).unwrap();
+        assert_eq!((alice.epoch(), bob.epoch()), (2, 2));
+        assert_eq!(alice.chain(), bob.chain());
+        assert_eq!(alice.root(), bob.root());
     }
 }
