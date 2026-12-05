@@ -163,7 +163,7 @@ class MilitarySecurityEnforcement:
             from production_gate import is_production
             is_prod = is_production()
         except Exception:
-            is_prod = os.environ.get("P2P_PRODUCTION", "").lower() in ("1", "true", "yes")
+            is_prod = True
 
         forbidden_markers = ("fallback", "simulat", "mock", "dummy", "stub")
         comp_l = str(component).lower()

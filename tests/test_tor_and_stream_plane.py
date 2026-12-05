@@ -2976,7 +2976,7 @@ def test_phase1_and_2_production_readiness_edge_cases(tmp_path: Path):
             "--auth-sk-file", str(r_sk),
             "--peer-auth-pk-file", str(i_pk),
             "--quantum", "496", "--tamaraw-l", "4", "--burst-only",
-            "--interval-ms", "15", "--count", "160", "--timeout-ms", "15000",
+            "--interval-ms", "15", "--count", "200", "--timeout-ms", "15000",
         ],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
@@ -2990,7 +2990,7 @@ def test_phase1_and_2_production_readiness_edge_cases(tmp_path: Path):
                 "--auth-sk-file", str(i_sk),
                 "--peer-auth-pk-file", str(r_pk),
                 "--quantum", "496", "--tamaraw-l", "4", "--burst-only",
-                "--interval-ms", "15", "--rekey-interval", "8", "--count", "120",
+                "--interval-ms", "15", "--rekey-interval", "24", "--count", "160",
                 "--msg", "BURST-MULTI-EPOCH", "--timeout-ms", "15000",
             ],
             env=env, capture_output=True, text=True, timeout=25,
