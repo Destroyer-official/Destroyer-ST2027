@@ -2678,6 +2678,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         let mut chaff_received = 0u64;
         let mut draining: Option<u64> = None;
         let mut zeroized = false;
+        let mut stdin_open = use_stdin;
 
         let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<String>(32);
         if use_stdin {
@@ -2714,6 +2715,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         println!(
             "channel: ACTIVE role={role} bind={bind} to={to} interval={interval_ms}ms quantum={quantum}B{prof_str}{mode_suffix}"
         );
+        let _ = std::io::stdout().flush();
 
         loop {
             if count > 0 && ticks_emitted >= count {
@@ -2732,7 +2734,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
             }
 
             tokio::select! {
-                line_opt = stdin_rx.recv(), if use_stdin => {
+                line_opt = stdin_rx.recv(), if stdin_open => {
                     if let Some(line) = line_opt {
                         let trimmed = line.trim();
                         if trimmed == "/zeroize" || trimmed == "ZEROIZE" {
@@ -2748,6 +2750,8 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                         } else if !trimmed.is_empty() {
                             outbound_msgs.push_back(trimmed.as_bytes().to_vec());
                         }
+                    } else {
+                        stdin_open = false;
                     }
                 }
                 _ = &mut tick_sleep => {
@@ -3406,6 +3410,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         let mut auth_drops = 0u64;
         let mut draining: Option<u64> = None;
         let mut quitting = false;
+        let mut stdin_open = true;
 
         let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<String>(32);
         std::thread::spawn(move || {
@@ -3467,7 +3472,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
             }
 
             tokio::select! {
-                line_opt = stdin_rx.recv() => {
+                line_opt = stdin_rx.recv(), if stdin_open => {
                     if let Some(line) = line_opt {
                         let trimmed = line.trim();
                         if trimmed == "/quit" || trimmed == "/exit" {
@@ -3566,6 +3571,8 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                 println!("[OUTGOING] Queued message: {trimmed}");
                             }
                         }
+                    } else {
+                        stdin_open = false;
                     }
                 }
                 _ = tick_timer.tick() => {

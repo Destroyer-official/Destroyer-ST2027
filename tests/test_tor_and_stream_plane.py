@@ -2157,14 +2157,13 @@ def test_phase1_udp_channel_terminal_interop_and_channel_psk_kex(tmp_path: Path)
         "--auth-sk-file", str(i_sk),
         "--peer-auth-pk-file", str(r_pk),
         "--interval-ms", "25",
-        "--msg", "PHASE1-EPOCH0-INTEROP-OK",
-        "--count", "12",
         "--timeout-ms", "15000",
     ]
 
     resp = subprocess.Popen(
-        resp_cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        resp_cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
     )
+    init = None
     try:
         # Wait until KEX listener owns p_resp without consuming single-shot accept().
         deadline = time.monotonic() + 10.0
@@ -2176,15 +2175,38 @@ def test_phase1_udp_channel_terminal_interop_and_channel_psk_kex(tmp_path: Path)
                     break
             time.sleep(0.05)
 
-        init_res = subprocess.run(
-            init_cmd, env=env, input="/quit\n", capture_output=True, text=True, timeout=20,
+        init = subprocess.Popen(
+            init_cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
         )
-        assert init_res.returncode == 0, init_res.stdout + init_res.stderr
-        resp_out, _ = resp.communicate(timeout=20)
+        assert resp.stdout is not None and init.stdin is not None
+        resp_lines: list[str] = []
+        deadline = time.monotonic() + 12.0
+        resp_active = False
+        while time.monotonic() < deadline:
+            ln = resp.stdout.readline()
+            if not ln:
+                break
+            resp_lines.append(ln.strip())
+            if "channel: ACTIVE" in ln:
+                resp_active = True
+                break
+        assert resp_active, "\n".join(resp_lines)
+
+        # Now that responder UDP socket is bound, send message from interactive terminal stdin.
+        init.stdin.write("PHASE1-EPOCH0-INTEROP-OK\n")
+        init.stdin.flush()
+
+        resp_tail, _ = resp.communicate(timeout=15)
+        resp_out = "\n".join(resp_lines) + "\n" + (resp_tail or "")
+        init_out, _ = init.communicate("/quit\n", timeout=15)
+        assert init.returncode == 0, init_out
         assert resp.returncode == 0, resp_out
         assert "RECV_MSG" in resp_out, resp_out
         assert "PHASE1-EPOCH0-INTEROP-OK" in resp_out, resp_out
     finally:
+        if init is not None and init.poll() is None:
+            init.kill()
+            init.wait(timeout=5)
         if resp.poll() is None:
             resp.kill()
             resp.wait(timeout=5)
