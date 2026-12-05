@@ -310,7 +310,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq ocaml gcc make curl
-          curl -fsSL --connect-timeout 20 --max-time 120 --retry 3 --retry-delay 5 https://proverif.inria.fr/proverif2.05.tar.gz -o /tmp/proverif2.05.tar.gz
+          curl -fsSL --connect-timeout 20 --max-time 120 --retry 2 --retry-delay 5 https://proverif.inria.fr/proverif2.05.tar.gz -o /tmp/proverif2.05.tar.gz || curl -fsSL --connect-timeout 20 --max-time 120 --retry 3 --retry-delay 5 https://opam.ocaml.org/cache/sha256/48/4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4 -o /tmp/proverif2.05.tar.gz
           echo "4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  /tmp/proverif2.05.tar.gz" | sha256sum -c -
           rm -rf /tmp/proverif2.05
           tar -xzf /tmp/proverif2.05.tar.gz -C /tmp
