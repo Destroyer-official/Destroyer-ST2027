@@ -29,7 +29,7 @@ use ml_kem::{
 };
 use sha2::Sha512;
 use sha3::{Digest, Sha3_256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::dtn_bundle::DtnMlKemKeypair;
 use crate::kem::{encapsulate_mlkem, MLKEM_CT, MLKEM_PK};
@@ -118,6 +118,7 @@ impl MixReplayCache {
     }
 }
 
+#[derive(Zeroize, ZeroizeOnDrop)]
 struct HopMaterial {
     kem_ct: [u8; MLKEM_CT],
     k_hdr: [u8; 32],
@@ -349,12 +350,9 @@ pub fn mix_peel_hop(
 
     match flags {
         FLAG_FINAL => {
-            let plen = u32::from_be_bytes([
-                plain_body[0],
-                plain_body[1],
-                plain_body[2],
-                plain_body[3],
-            ]) as usize;
+            let plen =
+                u32::from_be_bytes([plain_body[0], plain_body[1], plain_body[2], plain_body[3]])
+                    as usize;
             if plen == 0 || plen > MIX_MAX_PAYLOAD_BYTES {
                 return Err(CoreError::Malformed);
             }
@@ -470,7 +468,10 @@ mod tests {
         else {
             panic!("hop 0 must forward");
         };
-        assert_eq!((d0, n0.as_str(), p1.len()), (120, "relay1.onion:9101", MIX_PACKET_BYTES));
+        assert_eq!(
+            (d0, n0.as_str(), p1.len()),
+            (120, "relay1.onion:9101", MIX_PACKET_BYTES)
+        );
         assert_ne!(&p0[6..128], &p1[6..128]);
 
         // Replay of p0 fails closed at hop 0.
@@ -487,7 +488,10 @@ mod tests {
         else {
             panic!("hop 1 must forward");
         };
-        assert_eq!((d1, n1.as_str(), p2.len()), (240, "relay2.onion:9102", MIX_PACKET_BYTES));
+        assert_eq!(
+            (d1, n1.as_str(), p2.len()),
+            (240, "relay2.onion:9102", MIX_PACKET_BYTES)
+        );
 
         let MixPeelOutcome::Forward {
             delay_ms: d2,
@@ -497,7 +501,10 @@ mod tests {
         else {
             panic!("hop 2 must forward");
         };
-        assert_eq!((d2, n2.as_str(), p3.len()), (360, "relay3.onion:9103", MIX_PACKET_BYTES));
+        assert_eq!(
+            (d2, n2.as_str(), p3.len()),
+            (360, "relay3.onion:9103", MIX_PACKET_BYTES)
+        );
 
         // Corrupting trailing header bytes before final peel fails AEAD and does NOT poison replay cache.
         let mut tampered_p3 = p3.clone();

@@ -2229,3 +2229,383 @@ def test_phase1_tor_stdin_without_trailing_newline_does_not_deadlock(tmp_path: P
     combined = res.stdout + res.stderr
     assert res.returncode != 0
     assert "[TOR-BRIDGE] Bootstrapping" in combined, combined
+
+
+@pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
+def test_phase2_dtn_open_replay_db_and_mix_bucket_alignment(tmp_path: Path):
+    """Phase 2 regression:
+    1) `dtn-seal --anonymous --bucket-bytes mix` fits >6 KiB payloads (`26,118B`)
+       cleanly inside `32,768B STMIX1` without hitting the 32 KiB power-of-2 cliff.
+    2) `dtn-open --replay-db PATH` rejects duplicate opens within `lifetime_ms`,
+       and `P2P_PRODUCTION=1` refuses `dtn-open` without `--replay-db`.
+    """
+    env = _clean_lab_env()
+    _, i_sk, i_pk, _r_sk, _r_pk = _provision_identity_and_psk(tmp_path, env)
+    dtn_dk = tmp_path / "recip.dk"
+    dtn_ek = tmp_path / "recip.ek"
+    subprocess.run(
+        [str(RUST_BIN), "dtn-keygen", "--out-dk", str(dtn_dk), "--out-ek", str(dtn_ek)],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    mix_dk = tmp_path / "mix.dk"
+    mix_ek = tmp_path / "mix.ek"
+    subprocess.run(
+        [str(RUST_BIN), "mix-keygen", "--out-dk", str(mix_dk), "--out-ek", str(mix_ek)],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+
+    # 8,500B payload would normally cross 16 KiB BP7AN1 and jump to 32,768B (> 26,118B STMIX1 max),
+    # whereas `--bucket-bytes mix` aligns cleanly to 26,118B.
+    big_msg = tmp_path / "big_order.bin"
+    payload = b"PHASE2-DTN-MIX-ALIGN:" + (b"Z" * 8479)
+    big_msg.write_bytes(payload)
+
+    bp7_mix = tmp_path / "aligned.bp7an1"
+    seal_res = subprocess.run(
+        [
+            str(RUST_BIN), "dtn-seal",
+            "--src-eid", "dtn://cmd-a",
+            "--dst-eid", "dtn://cmd-b",
+            "--recipient-ek-file", str(dtn_ek),
+            "--auth-sk-file", str(i_sk),
+            "--in", str(big_msg),
+            "--out", str(bp7_mix),
+            "--anonymous",
+            "--bucket-bytes", "mix",
+        ],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert seal_res.returncode == 0, seal_res.stdout + seal_res.stderr
+    assert len(bp7_mix.read_bytes()) == 26118
+
+    stmix_path = tmp_path / "wrapped.stmix1"
+    subprocess.run(
+        [
+            str(RUST_BIN), "mix-seal",
+            "--route", f"{mix_ek}@final.drop",
+            "--in", str(bp7_mix),
+            "--out", str(stmix_path),
+            "--delay-mean-ms", "0",
+        ],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    peeled_path = tmp_path / "peeled.bp7an1"
+    subprocess.run(
+        [
+            str(RUST_BIN), "mix-peel",
+            "--dk-file", str(mix_dk),
+            "--in", str(stmix_path),
+            "--out", str(peeled_path),
+        ],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert peeled_path.read_bytes() == bp7_mix.read_bytes()
+
+    replay_db = tmp_path / "dtn_open.replay"
+    opened_out = tmp_path / "opened.bin"
+    o1 = subprocess.run(
+        [
+            str(RUST_BIN), "dtn-open",
+            "--dk-file", str(dtn_dk),
+            "--sender-auth-pk-file", str(i_pk),
+            "--in", str(peeled_path),
+            "--out", str(opened_out),
+            "--replay-db", str(replay_db),
+            "--anonymous",
+        ],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert o1.returncode == 0, o1.stdout + o1.stderr
+    assert opened_out.read_bytes() == payload
+
+    # Replaying exact same bundle within lifetime must fail closed.
+    o2 = subprocess.run(
+        [
+            str(RUST_BIN), "dtn-open",
+            "--dk-file", str(dtn_dk),
+            "--sender-auth-pk-file", str(i_pk),
+            "--in", str(peeled_path),
+            "--out", str(tmp_path / "opened_dup.bin"),
+            "--replay-db", str(replay_db),
+            "--anonymous",
+        ],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert o2.returncode != 0
+    assert "replay detected" in (o2.stdout + o2.stderr)
+
+    # Production mode refuses stateless dtn-open without --replay-db.
+    prod_env = env.copy()
+    prod_env["P2P_PRODUCTION"] = "1"
+    prod_env.pop("P2P_LAB_MODE", None)
+    no_db = subprocess.run(
+        [
+            str(RUST_BIN), "dtn-open",
+            "--dk-file", str(dtn_dk),
+            "--sender-auth-pk-file", str(i_pk),
+            "--in", str(peeled_path),
+            "--anonymous",
+        ],
+        env=prod_env, capture_output=True, text=True, timeout=15,
+    )
+    assert no_db.returncode != 0
+    assert "--replay-db" in (no_db.stdout + no_db.stderr)
+
+
+@pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
+def test_phase2_mix_relay_ssrf_and_slowloris_do_not_stall_accept(tmp_path: Path):
+    """Phase 2 regression:
+    1) Slowloris TCP client holding an incomplete connection open does NOT block
+       subsequent valid `STMIX1` packet delivery in `mix-relay`.
+    2) Link-local cloud metadata `next_hop` (`169.254.169.254:80`) is dropped by SSRF policy.
+    """
+    import socket
+
+    env = _clean_lab_env()
+    dk = tmp_path / "relay.dk"
+    ek = tmp_path / "relay.ek"
+    subprocess.run(
+        [str(RUST_BIN), "mix-keygen", "--out-dk", str(dk), "--out-ek", str(ek)],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    final_dir = tmp_path / "final_drop"
+    final_dir.mkdir()
+    replay_db = tmp_path / "relay.replay"
+
+    pkt_valid = tmp_path / "valid.stmix1"
+    subprocess.run(
+        [
+            str(RUST_BIN), "mix-seal",
+            "--route", f"{ek}@final.drop",
+            "--msg", "NON-BLOCKING-MIX-WORKER-OK",
+            "--out", str(pkt_valid),
+            "--delay-mean-ms", "0",
+        ],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+
+    dk2 = tmp_path / "relay2.dk"
+    ek2 = tmp_path / "relay2.ek"
+    subprocess.run(
+        [str(RUST_BIN), "mix-keygen", "--out-dk", str(dk2), "--out-ek", str(ek2)],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    pkt_ssrf = tmp_path / "ssrf.stmix1"
+    subprocess.run(
+        [
+            str(RUST_BIN), "mix-seal",
+            "--route", f"{ek}@169.254.169.254:80,{ek2}@final.drop",
+            "--msg", "SSRF-BLOCKED",
+            "--out", str(pkt_ssrf),
+            "--delay-mean-ms", "0",
+        ],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+
+    relay = subprocess.Popen(
+        [
+            str(RUST_BIN), "mix-relay",
+            "--dk-file", str(dk),
+            "--bind", "127.0.0.1:0",
+            "--replay-db", str(replay_db),
+            "--final-dir", str(final_dir),
+            "--max-packets", "2",
+            "--timeout-ms", "12000",
+        ],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+    )
+    slow_sock = None
+    try:
+        assert relay.stdout is not None
+        listen_addr = None
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            ln = relay.stdout.readline()
+            if not ln:
+                break
+            m = re.search(r"mix-relay:\s+LISTENING\s+(\S+)", ln)
+            if m:
+                listen_addr = m.group(1)
+                break
+        assert listen_addr is not None
+        host, port_s = listen_addr.rsplit(":", 1)
+        port = int(port_s)
+
+        # Open a slowloris connection and keep it open with 6 partial bytes.
+        slow_sock = socket.create_connection((host, port), timeout=5)
+        slow_sock.sendall(b"STMIX1")
+
+        # While slowloris socket is still stalled, send SSRF packet + valid packet.
+        with socket.create_connection((host, port), timeout=5) as s1:
+            s1.sendall(pkt_ssrf.read_bytes())
+        with socket.create_connection((host, port), timeout=5) as s2:
+            s2.sendall(pkt_valid.read_bytes())
+
+        out, _ = relay.communicate(timeout=15)
+        assert relay.returncode == 0, out
+        assert "SSRF/POLICY_DROP" in out, out
+        delivered = list(final_dir.glob("mix_*.bin"))
+        assert len(delivered) == 1
+        assert delivered[0].read_bytes() == b"NON-BLOCKING-MIX-WORKER-OK"
+    finally:
+        if slow_sock is not None:
+            slow_sock.close()
+        if relay.poll() is None:
+            relay.kill()
+            relay.wait(timeout=5)
+
+
+@pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
+def test_phase2_pir_pack_and_encrypted_production_pir_mirrors(tmp_path: Path):
+    """Phase 2 regression:
+    1) `pir-pack --dir` packs uniform 16 KiB `BP7AN1` records into a flat store.
+    2) Encrypted PIR (`--psk-file` + ML-DSA-87 mutual auth) retrieves index 2 over
+       live TCP mirrors without exposing plaintext `PIRQ1`/`PIRR1` on the wire.
+    3) `P2P_PRODUCTION=1` refuses plaintext `pir-server`/`pir-fetch` and rejects
+       IPv4-mapped loopback aliases (`127.0.0.1:P,[::ffff:127.0.0.1]:P`) as duplicates.
+    """
+    env = _clean_lab_env()
+    psk_path, i_sk, i_pk, r_sk, r_pk = _provision_identity_and_psk(tmp_path, env)
+    dtn_dk = tmp_path / "recip.dk"
+    dtn_ek = tmp_path / "recip.ek"
+    subprocess.run(
+        [str(RUST_BIN), "dtn-keygen", "--out-dk", str(dtn_dk), "--out-ek", str(dtn_ek)],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+
+    board_dir = tmp_path / "board_records"
+    board_dir.mkdir()
+    for slot in range(4):
+        p = board_dir / f"0{slot}_rec.bp7"
+        if slot == 2:
+            subprocess.run(
+                [
+                    str(RUST_BIN), "dtn-seal",
+                    "--src-eid", "dtn://pir-enc-src",
+                    "--dst-eid", "dtn://pir-enc-dst",
+                    "--recipient-ek-file", str(dtn_ek),
+                    "--out", str(p),
+                    "--msg", "ENCRYPTED-PIR-CHANNEL-VERIFIED",
+                    "--auth-sk-file", str(i_sk),
+                    "--anonymous",
+                ],
+                check=True, env=env, capture_output=True, text=True, timeout=15,
+            )
+        else:
+            subprocess.run(
+                [str(RUST_BIN), "dtn-decoy", "--out", str(p), "--bucket-bytes", "16384"],
+                check=True, env=env, capture_output=True, text=True, timeout=15,
+            )
+
+    store_path = tmp_path / "packed_store.bin"
+    pack_res = subprocess.run(
+        [str(RUST_BIN), "pir-pack", "--dir", str(board_dir), "--out", str(store_path)],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert pack_res.returncode == 0, pack_res.stdout + pack_res.stderr
+    assert store_path.stat().st_size == 4 * 16384
+
+    servers = []
+    addrs = []
+    try:
+        for _ in range(2):
+            p = subprocess.Popen(
+                [
+                    str(RUST_BIN), "pir-server",
+                    "--store", str(store_path),
+                    "--record-bytes", "16384",
+                    "--bind", "127.0.0.1:0",
+                    "--psk-file", str(psk_path),
+                    "--auth-sk-file", str(r_sk),
+                    "--peer-auth-pk-file", str(i_pk),
+                    "--max-requests", "1",
+                    "--timeout-ms", "15000",
+                ],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            )
+            servers.append(p)
+            assert p.stdout is not None
+            listen_addr = None
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                ln = p.stdout.readline()
+                if not ln:
+                    break
+                m = re.search(r"pir-server:\s+LISTENING\s+(\S+)", ln)
+                if m:
+                    listen_addr = m.group(1)
+                    break
+            assert listen_addr is not None
+            addrs.append(listen_addr)
+
+        rec_out = tmp_path / "fetched_enc.bp7"
+        f_res = subprocess.run(
+            [
+                str(RUST_BIN), "pir-fetch",
+                "--mirrors", ",".join(addrs),
+                "--records", "4",
+                "--index", "2",
+                "--out", str(rec_out),
+                "--psk-file", str(psk_path),
+                "--auth-sk-file", str(i_sk),
+                "--mirror-auth-pk-files", f"{r_pk},{r_pk}",
+            ],
+            env=env, capture_output=True, text=True, timeout=20,
+        )
+        assert f_res.returncode == 0, f_res.stdout + f_res.stderr
+        assert rec_out.read_bytes() == (board_dir / "02_rec.bp7").read_bytes()
+
+        for p in servers:
+            out, _ = p.communicate(timeout=10)
+            assert p.returncode == 0, out
+
+        opened = subprocess.run(
+            [
+                str(RUST_BIN), "dtn-open",
+                "--dk-file", str(dtn_dk),
+                "--sender-auth-pk-file", str(i_pk),
+                "--in", str(rec_out),
+                "--replay-db", str(tmp_path / "pir_dtn.replay"),
+                "--anonymous",
+            ],
+            env=env, capture_output=True, text=True, timeout=15,
+        )
+        assert opened.returncode == 0, opened.stdout + opened.stderr
+        assert "ENCRYPTED-PIR-CHANNEL-VERIFIED" in opened.stdout
+
+        # Production posture checks: refuse plaintext PIR + IPv4-mapped duplicate mirrors.
+        prod_env = env.copy()
+        prod_env["P2P_PRODUCTION"] = "1"
+        prod_env.pop("P2P_LAB_MODE", None)
+        no_psk_srv = subprocess.run(
+            [
+                str(RUST_BIN), "pir-server",
+                "--store", str(store_path),
+                "--record-bytes", "16384",
+                "--bind", "127.0.0.1:0",
+                "--timeout-ms", "1000",
+            ],
+            env=prod_env, capture_output=True, text=True, timeout=10,
+        )
+        assert no_psk_srv.returncode != 0
+        assert "--psk-file" in (no_psk_srv.stdout + no_psk_srv.stderr)
+
+        p0 = addrs[0].rsplit(":", 1)[1]
+        v6_alias_dup = subprocess.run(
+            [
+                str(RUST_BIN), "pir-fetch",
+                "--mirrors", f"127.0.0.1:{p0},[::ffff:127.0.0.1]:{p0}",
+                "--records", "4",
+                "--index", "2",
+                "--out", str(tmp_path / "alias_dup.bp7"),
+                "--allow-loopback-mirrors",
+            ],
+            env=prod_env, capture_output=True, text=True, timeout=10,
+        )
+        assert v6_alias_dup.returncode != 0
+        assert "distinct" in (v6_alias_dup.stdout + v6_alias_dup.stderr)
+    finally:
+        for p in servers:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)

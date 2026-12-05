@@ -148,19 +148,20 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          tactical-msg [--precedence (Y|Z|O|P|R)] [--clearance LEVEL] [--caveats CAVEAT] --msg TEXT  format classified military telegram (RTB scan always ON; --scan-rtb accepted as no-op)\n\
          eam-auth --directive TEXT --officer1-pk PATH --officer1-sig PATH --officer2-pk PATH --officer2-sig PATH [--officers-manifest PATH]  verify NC3 dual-officer EAM (optional roster manifest)\n\
          dtn-keygen --out-dk PATH --out-ek PATH                                         generate 0-RTT DTN ML-KEM-1024 identity keypair (0600 DK custody)\n\
-         dtn-seal   --src-eid EID --dst-eid EID --recipient-ek-file PATH --out PATH (--msg TEXT | --in PATH) [--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL] [--lifetime-ms MS] [--hop-limit N] [--anonymous [--bucket-bytes BYTES]]\n\
-         dtn-open   --dk-file PATH --sender-auth-pk-file PATH --in PATH [--out PATH] [--anonymous]  verify pinned sender ML-DSA-87, check lifetime, and decapsulate 0-RTT DTN bundle\n\
-         dtn-decoy  --out PATH [--bucket-bytes BYTES]                                   generate Key-Private ML-KEM-1024 cover decoy indistinguishable from BP7AN1\n\
+         dtn-seal   --src-eid EID --dst-eid EID --recipient-ek-file PATH --out PATH (--msg TEXT | --in PATH) [--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL] [--lifetime-ms MS] [--hop-limit N] [--anonymous [--bucket-bytes BYTES|mix]]\n\
+         dtn-open   --dk-file PATH --sender-auth-pk-file PATH --in PATH [--out PATH] [--replay-db PATH] [--anonymous]  verify pinned sender ML-DSA-87, check lifetime/replay, and decapsulate 0-RTT DTN bundle\n\
+         dtn-decoy  --out PATH [--bucket-bytes BYTES|mix]                               generate Key-Private ML-KEM-1024 cover decoy indistinguishable from BP7AN1\n\
          mix-keygen --out-dk PATH --out-ek PATH                                         generate ML-KEM-1024 mix relay keypair (0600 DK seed custody)\n\
          mix-seal   --route EK@HOP[,...] (--msg TEXT | --in PATH) --out PATH [--delay-mean-ms MS]  wrap 32 KiB 1..4 hop PQ Outfox/Sphinx onion packet\n\
          mix-peel   --dk-file PATH --in PATH --out PATH [--replay-db PATH]              peel one PQ onion hop (anti-replay + AEAD) and output next hop or plaintext\n\
          mix-decoy  --out PATH                                                          generate 32 KiB STMIX1 cover decoy packet indistinguishable from live hops\n\
-         mix-relay  --dk-file PATH --bind ADDR [--replay-db PATH] [--final-dir DIR] [--min-delay-ms MS] [--max-packets N] [--timeout-ms MS]  Stop-and-Go Poisson TCP mix relay\n\
+         mix-relay  --dk-file PATH --bind ADDR [--replay-db PATH] [--final-dir DIR] [--allowed-next-hops A,B] [--allow-loopback-hops] [--min-delay-ms MS] [--max-packets N] [--timeout-ms MS]  Stop-and-Go Poisson TCP mix relay\n\
+         pir-pack   (--in P1,P2[,...] | --dir DIR) --out PATH [--record-bytes B] [--pad]  pack uniform DTN/mixnet artifacts into flat PIR store\n\
          pir-query  --records N --index I [--servers K] --out-prefix PATH               generate k-server IT-XOR-PIR query shares\n\
          pir-serve  --store PATH --record-bytes B --query PATH --out PATH               evaluate IT-XOR-PIR share in constant-mask scan\n\
          pir-recover --in PATH1,PATH2[,...] --out PATH                                  XOR-recover fixed-size record from >= 2 mirror replies\n\
-         pir-server --store PATH --record-bytes B --bind ADDR [--max-requests N] [--timeout-ms MS]  run networked IT-XOR-PIR mirror daemon\n\
-         pir-fetch  --mirrors HOST1:PORT1,HOST2:PORT2[,...] --records N --index I --out PATH  fetch private record across k >= 2 PIR mirrors\n\
+         pir-server --store PATH --record-bytes B --bind ADDR [--psk-file PATH --auth-* --peer-auth-pk-file PATH] [--max-requests N] [--timeout-ms MS]  run networked IT-XOR-PIR mirror daemon\n\
+         pir-fetch  --mirrors HOST1:PORT1,HOST2:PORT2[,...] --records N --index I --out PATH [--psk-file PATH --auth-* (--mirror-auth-pk-files P1,P2 | --peer-auth-pk-file P)]  fetch private record across k >= 2 PIR mirrors\n\
          production-check [--strict-hardware] [--tor-bridge-bin PATH]                   verify CNSA 2.0 POST self-tests, build purity, OS hardening, and hardware TPM/PKCS#11 posture\n\
          zeroize --target PATH...|--state PATH|--key-file PATH  NIST SP 800-88 3-pass cryptographic media purge\n\
          selftest                        deterministic module self-checks\n\
@@ -2426,7 +2427,9 @@ fn handle_inbound_rekey_bytes(
                                 println!("channel: RATCHET_STEP_RECV epoch={new_epoch}");
                                 println!("channel: EPOCH_ADVANCED epoch={new_epoch}");
                             } else {
-                                println!("{log_tag} Step accepted. Stream epoch advanced to {new_epoch}");
+                                println!(
+                                    "{log_tag} Step accepted. Stream epoch advanced to {new_epoch}"
+                                );
                             }
                         }
                         Ok(())
@@ -6071,6 +6074,110 @@ fn cmd_dtn_keygen(args: &[String]) {
     println!("dtn-keygen: SUCCESS dk={out_dk} ek={out_ek} (ML-KEM-1024 64B seed / 1568B EK)");
 }
 
+fn parse_dtn_bucket_bytes(raw: &str) -> usize {
+    if raw.eq_ignore_ascii_case("mix") || raw.eq_ignore_ascii_case("stmix1") {
+        return destroyer_core::mixnet::MIX_MAX_PAYLOAD_BYTES;
+    }
+    raw.parse::<usize>()
+        .unwrap_or_else(|_| fail("--bucket-bytes must be a positive integer or 'mix'"))
+}
+
+fn check_and_record_dtn_replay(
+    replay_db: &str,
+    bundle_id: &str,
+    sender_vk: &[u8],
+    exp_ms: u64,
+    now_ms: u64,
+) -> Result<(), String> {
+    use sha3::{Digest, Sha3_256};
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    if let Ok(meta) = std::fs::symlink_metadata(replay_db) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err("--replay-db must be a regular non-symlink file".to_string());
+        }
+    }
+
+    let mut hasher = Sha3_256::new();
+    hasher.update(b"ST2027-DTN-REPLAY-V1");
+    hasher.update((bundle_id.len() as u32).to_be_bytes());
+    hasher.update(bundle_id.as_bytes());
+    hasher.update((sender_vk.len() as u32).to_be_bytes());
+    hasher.update(sender_vk);
+    let digest: [u8; 32] = hasher.finalize().into();
+    let digest_hex = hex_of(&digest).trim().to_string();
+
+    let mut f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(replay_db)
+        .map_err(|e| format!("open DTN --replay-db: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = f.metadata() {
+            let mode = meta.permissions().mode();
+            if mode & 0o077 != 0 {
+                let _ = f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
+            }
+        }
+    }
+    f.lock_exclusive()
+        .map_err(|e| format!("lock DTN --replay-db: {e}"))?;
+
+    let mut contents = String::new();
+    f.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("seek DTN --replay-db: {e}"))?;
+    f.read_to_string(&mut contents)
+        .map_err(|e| format!("read DTN --replay-db: {e}"))?;
+
+    let mut live_entries: Vec<(String, u64)> = Vec::new();
+    let mut had_expired = false;
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((h, ts_s)) = trimmed.split_once(':') else {
+            return Err("corrupt entry in DTN --replay-db".to_string());
+        };
+        let entry_exp: u64 = ts_s
+            .parse()
+            .map_err(|_| "corrupt timestamp in DTN --replay-db".to_string())?;
+        if entry_exp < now_ms {
+            had_expired = true;
+            continue;
+        }
+        if h == digest_hex {
+            return Err("dtn-open REFUSED: replay detected (bundle already opened)".to_string());
+        }
+        live_entries.push((h.to_string(), entry_exp));
+    }
+
+    if live_entries.len() >= 131_072 {
+        return Err("DTN --replay-db capacity limit reached (rotate replay archive)".to_string());
+    }
+
+    if had_expired {
+        f.set_len(0)
+            .map_err(|e| format!("compact DTN --replay-db: {e}"))?;
+        f.seek(SeekFrom::Start(0))
+            .map_err(|e| format!("seek DTN --replay-db: {e}"))?;
+        for (h, ts) in &live_entries {
+            writeln!(f, "{h}:{ts}").map_err(|e| format!("rewrite DTN --replay-db: {e}"))?;
+        }
+    } else {
+        f.seek(SeekFrom::End(0))
+            .map_err(|e| format!("seek end DTN --replay-db: {e}"))?;
+    }
+    writeln!(f, "{digest_hex}:{exp_ms}").map_err(|e| format!("write DTN --replay-db: {e}"))?;
+    f.sync_all()
+        .map_err(|e| format!("sync DTN --replay-db: {e}"))?;
+    Ok(())
+}
+
 fn cmd_dtn_seal(args: &[String]) {
     reject_forbidden_cli(args);
     let src_eid = get_flag(args, "--src-eid").unwrap_or_else(|| "dtn://sender".to_string());
@@ -6134,8 +6241,7 @@ fn cmd_dtn_seal(args: &[String]) {
         if !anonymous_mode {
             fail("--bucket-bytes is only valid with --anonymous");
         }
-        raw.parse::<usize>()
-            .unwrap_or_else(|_| fail("--bucket-bytes must be a positive integer"))
+        parse_dtn_bucket_bytes(&raw)
     });
     let wire = if anonymous_mode {
         bundle
@@ -6159,6 +6265,10 @@ fn cmd_dtn_open(args: &[String]) {
         .unwrap_or_else(|| fail("missing --sender-auth-pk-file PATH (pinning mandatory)"));
     let in_path = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
     let require_anon = args.iter().any(|a| a == "--anonymous");
+    let replay_db_opt = get_flag(args, "--replay-db");
+    if policy::is_production_env() && replay_db_opt.is_none() {
+        fail("PRODUCTION REFUSAL: dtn-open requires persistent --replay-db PATH under P2P_PRODUCTION=1");
+    }
 
     let dk_seed = keystore::read_secret_hex_file(&dk_path, 64)
         .unwrap_or_else(|e| fail(&format!("--dk-file custody failure: {e:?}")));
@@ -6193,6 +6303,18 @@ fn cmd_dtn_open(args: &[String]) {
             drop(pt);
             fail("dtn-open REFUSED: bundle lifetime expired (stale)");
         }
+        if let Some(ref rdb) = replay_db_opt {
+            if let Err(e) = check_and_record_dtn_replay(
+                rdb,
+                &b.bundle_id(),
+                &sender_vk.to_bytes(),
+                exp_ms,
+                now_ms,
+            ) {
+                drop(pt);
+                fail(&e);
+            }
+        }
         (b, pt)
     } else if require_anon {
         fail("dtn-open --anonymous REFUSED unsealed BP7PQC envelope (metadata downgrade rejected)");
@@ -6211,6 +6333,18 @@ fn cmd_dtn_open(args: &[String]) {
             b.open_0rtt_pinned(&dk, &sender_vk.to_bytes())
                 .unwrap_or_else(|e| fail(&format!("DTN 0-RTT open/pinning failed: {e:?}"))),
         );
+        if let Some(ref rdb) = replay_db_opt {
+            if let Err(e) = check_and_record_dtn_replay(
+                rdb,
+                &b.bundle_id(),
+                &sender_vk.to_bytes(),
+                exp_ms,
+                now_ms,
+            ) {
+                drop(pt);
+                fail(&e);
+            }
+        }
         (b, pt)
     };
 
@@ -6237,9 +6371,7 @@ fn cmd_dtn_decoy(args: &[String]) {
     reject_forbidden_cli(args);
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let bucket_bytes = match get_flag(args, "--bucket-bytes") {
-        Some(raw) => raw
-            .parse::<usize>()
-            .unwrap_or_else(|_| fail("--bucket-bytes must be a positive integer")),
+        Some(raw) => parse_dtn_bucket_bytes(&raw),
         None => destroyer_core::dtn_bundle::DTN_ANON_MIN_BUCKET,
     };
     let wire = destroyer_core::dtn_bundle::generate_anonymous_decoy(bucket_bytes)
@@ -6437,8 +6569,76 @@ fn cmd_mix_decoy(args: &[String]) {
     println!("mix-decoy: SUCCESS bytes={} out={out_path}", wire.len());
 }
 
+fn canonicalize_socket_addr(sa: SocketAddr) -> SocketAddr {
+    match sa.ip() {
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                SocketAddr::new(std::net::IpAddr::V4(v4), sa.port())
+            } else {
+                sa
+            }
+        }
+        std::net::IpAddr::V4(_) => sa,
+    }
+}
+
+fn is_forbidden_ssrf_ip(ip: std::net::IpAddr) -> bool {
+    if ip.is_unspecified() || ip.is_multicast() {
+        return true;
+    }
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_link_local() || v4.is_broadcast() || v4.is_documentation()
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_forbidden_ssrf_ip(std::net::IpAddr::V4(v4));
+            }
+            let seg0 = v6.segments()[0];
+            // fe80::/10 link-local or ff00::/8 multicast
+            (seg0 & 0xffc0) == 0xfe80 || (seg0 & 0xff00) == 0xff00
+        }
+    }
+}
+
+fn validate_endpoint_socket_addr(
+    raw: &str,
+    allowed: Option<&std::collections::HashSet<SocketAddr>>,
+    allow_loopback: bool,
+) -> Result<SocketAddr, &'static str> {
+    let parsed: SocketAddr = raw
+        .trim()
+        .parse()
+        .map_err(|_| "invalid IP:PORT socket address")?;
+    let sa = canonicalize_socket_addr(parsed);
+    if sa.port() == 0 || is_forbidden_ssrf_ip(sa.ip()) {
+        return Err("forbidden SSRF/unspecified/link-local/multicast endpoint");
+    }
+    let explicitly_allowed = if let Some(set) = allowed {
+        if !set.contains(&sa) {
+            return Err("endpoint not in explicit --allowed-next-hops allowlist");
+        }
+        true
+    } else {
+        false
+    };
+    if policy::is_production_env()
+        && !allow_loopback
+        && !explicitly_allowed
+        && sa.ip().is_loopback()
+    {
+        return Err(
+            "loopback relay/mirror target refused in production without explicit allowlist",
+        );
+    }
+    Ok(sa)
+}
+
 fn cmd_mix_relay(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let dk_path = get_flag(args, "--dk-file").unwrap_or_else(|| fail("missing --dk-file PATH"));
     let bind_addr = get_flag(args, "--bind").unwrap_or_else(|| fail("missing --bind ADDR"));
     let replay_db_opt = get_flag(args, "--replay-db");
@@ -6446,6 +6646,25 @@ fn cmd_mix_relay(args: &[String]) {
         fail("PRODUCTION REFUSAL: mix-relay requires persistent --replay-db PATH under P2P_PRODUCTION=1");
     }
     let final_dir = get_flag(args, "--final-dir");
+    let allow_loopback = has_flag(args, "--allow-loopback-hops");
+    let allowed_next_hops: Option<std::collections::HashSet<SocketAddr>> =
+        get_flag(args, "--allowed-next-hops").map(|spec| {
+            let mut set = std::collections::HashSet::new();
+            for item in spec.split(',') {
+                let t = item.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                let parsed: SocketAddr = t
+                    .parse()
+                    .unwrap_or_else(|_| fail("--allowed-next-hops requires IP:PORT entries"));
+                set.insert(canonicalize_socket_addr(parsed));
+            }
+            if set.is_empty() {
+                fail("--allowed-next-hops cannot be empty");
+            }
+            set
+        });
     let min_delay_ms: u32 = get_flag(args, "--min-delay-ms")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --min-delay-ms")))
         .unwrap_or(0)
@@ -6478,6 +6697,8 @@ fn cmd_mix_relay(args: &[String]) {
     let cache = std::sync::Arc::new(tokio::sync::Mutex::new(load_mix_replay_cache(
         replay_db_opt.as_deref(),
     )));
+    let replay_db_arc = replay_db_opt.map(std::sync::Arc::new);
+    let allowed_arc = allowed_next_hops.map(std::sync::Arc::new);
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -6486,6 +6707,7 @@ fn cmd_mix_relay(args: &[String]) {
 
     rt.block_on(async move {
         use std::io::Write as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind(&bind_addr)
@@ -6498,11 +6720,13 @@ fn cmd_mix_relay(args: &[String]) {
         let _ = std::io::stdout().flush();
 
         let start = std::time::Instant::now();
-        let mut handled: u64 = 0;
+        let handled = std::sync::Arc::new(AtomicU64::new(0));
+        let done_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let worker_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
         let mut tasks = Vec::new();
 
         loop {
-            if max_packets > 0 && handled >= max_packets {
+            if max_packets > 0 && handled.load(Ordering::Acquire) >= max_packets {
                 break;
             }
             if timeout_ms > 0 && start.elapsed() >= Duration::from_millis(timeout_ms) {
@@ -6515,13 +6739,27 @@ fn cmd_mix_relay(args: &[String]) {
                 if rem.is_zero() {
                     break;
                 }
-                match tokio::time::timeout(rem, listener.accept()).await {
-                    Ok(r) => r,
-                    Err(_) => break,
+                tokio::select! {
+                    r = tokio::time::timeout(rem, listener.accept()) => match r {
+                        Ok(pair) => pair,
+                        Err(_) => break,
+                    },
+                    _ = done_notify.notified() => {
+                        if max_packets > 0 && handled.load(Ordering::Acquire) >= max_packets {
+                            break;
+                        }
+                        continue;
+                    }
                 }
             } else {
                 tokio::select! {
                     r = listener.accept() => r,
+                    _ = done_notify.notified() => {
+                        if max_packets > 0 && handled.load(Ordering::Acquire) >= max_packets {
+                            break;
+                        }
+                        continue;
+                    }
                     _ = tokio::signal::ctrl_c() => break,
                 }
             };
@@ -6530,47 +6768,74 @@ fn cmd_mix_relay(args: &[String]) {
                 Ok(pair) => pair,
                 Err(_) => continue,
             };
-
-            let mut buf = vec![0u8; destroyer_core::mixnet::MIX_PACKET_BYTES];
-            match tokio::time::timeout(Duration::from_secs(5), sock.read_exact(&mut buf)).await {
-                Ok(Ok(_)) => {}
-                _ => continue,
-            }
-            let peel_res = {
-                let mut guard = cache.lock().await;
-                let r = destroyer_core::mixnet::mix_peel_hop(&buf, &dk, &mut guard);
-                if r.is_ok() {
-                    append_mix_replay_digest(replay_db_opt.as_deref(), &buf);
-                }
-                r
-            };
-            let Ok(outcome) = peel_res else {
+            let Ok(permit) = worker_sem.clone().try_acquire_owned() else {
+                drop(sock);
                 continue;
             };
-            handled += 1;
 
+            let dk_c = dk.clone();
+            let cache_c = cache.clone();
+            let replay_c = replay_db_arc.clone();
             let fd_clone = final_dir.clone();
+            let allowed_c = allowed_arc.clone();
+            let handled_c = handled.clone();
+            let notify_c = done_notify.clone();
+
             tasks.push(tokio::spawn(async move {
+                let _permit = permit;
+                let mut buf = Zeroizing::new(vec![0u8; destroyer_core::mixnet::MIX_PACKET_BYTES]);
+                match tokio::time::timeout(Duration::from_secs(5), sock.read_exact(&mut buf)).await
+                {
+                    Ok(Ok(_)) => {}
+                    _ => return,
+                }
+                drop(sock);
+
+                let peel_res = {
+                    let mut guard = cache_c.lock().await;
+                    let r = destroyer_core::mixnet::mix_peel_hop(&buf, &dk_c, &mut guard);
+                    if r.is_ok() {
+                        if let Some(ref db) = replay_c {
+                            append_mix_replay_digest(Some(db.as_str()), &buf);
+                        }
+                    }
+                    r
+                };
+                let Ok(outcome) = peel_res else {
+                    return;
+                };
+                let prev = handled_c.fetch_add(1, Ordering::AcqRel);
+                if max_packets > 0 && prev + 1 >= max_packets {
+                    notify_c.notify_one();
+                }
+
                 match outcome {
                     destroyer_core::mixnet::MixPeelOutcome::Forward {
                         delay_ms,
                         next_hop,
                         packet,
                     } => {
+                        let allowed_ref = allowed_c.as_deref();
+                        let Ok(target_sa) =
+                            validate_endpoint_socket_addr(&next_hop, allowed_ref, allow_loopback)
+                        else {
+                            eprintln!("mix-relay: SSRF/POLICY_DROP next_hop={next_hop}");
+                            return;
+                        };
                         let wait_ms = delay_ms.max(min_delay_ms);
                         if wait_ms > 0 {
                             tokio::time::sleep(Duration::from_millis(wait_ms as u64)).await;
                         }
                         if let Ok(Ok(mut out_sock)) = tokio::time::timeout(
                             Duration::from_secs(5),
-                            tokio::net::TcpStream::connect(&next_hop),
+                            tokio::net::TcpStream::connect(target_sa),
                         )
                         .await
                         {
                             let _ = out_sock.write_all(&packet).await;
                             let _ = out_sock.flush().await;
                             let _ = out_sock.shutdown().await;
-                            println!("mix-relay: FORWARD next={next_hop} delay_ms={wait_ms}");
+                            println!("mix-relay: FORWARD next={target_sa} delay_ms={wait_ms}");
                         }
                     }
                     destroyer_core::mixnet::MixPeelOutcome::Final {
@@ -6720,8 +6985,200 @@ async fn read_pir_wire<R: tokio::io::AsyncRead + Unpin>(
     Ok(buf)
 }
 
+fn cmd_pir_pack(args: &[String]) {
+    reject_forbidden_cli(args);
+    let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
+    let in_spec = get_flag(args, "--in");
+    let dir_opt = get_flag(args, "--dir");
+    if in_spec.is_some() == dir_opt.is_some() {
+        fail("pir-pack requires exactly one of --in P1,P2[,...] or --dir DIR");
+    }
+    let pad_records = has_flag(args, "--pad");
+
+    let mut input_paths: Vec<String> = Vec::new();
+    if let Some(spec) = in_spec {
+        for raw_p in spec.split(',') {
+            let p = raw_p.trim();
+            if p.is_empty() {
+                continue;
+            }
+            ensure_non_symlink_regular_input(p, "--in");
+            input_paths.push(p.to_string());
+        }
+    } else if let Some(dir) = dir_opt {
+        let dir_p = std::path::Path::new(&dir);
+        let dir_meta = std::fs::symlink_metadata(dir_p)
+            .unwrap_or_else(|e| fail(&format!("stat --dir '{dir}': {e}")));
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            fail("--dir must be a regular non-symlink directory");
+        }
+        let mut entries: Vec<std::path::PathBuf> = Vec::new();
+        for entry_res in
+            std::fs::read_dir(dir_p).unwrap_or_else(|e| fail(&format!("read --dir '{dir}': {e}")))
+        {
+            let entry = entry_res.unwrap_or_else(|e| fail(&format!("dir entry error: {e}")));
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)
+                .unwrap_or_else(|e| fail(&format!("stat {:?}: {e}", path)));
+            if meta.file_type().is_symlink() {
+                fail("--dir contains a symlink (refused)");
+            }
+            if meta.file_type().is_file() {
+                entries.push(path);
+            }
+        }
+        entries.sort();
+        for p in entries {
+            input_paths.push(p.to_string_lossy().into_owned());
+        }
+    }
+
+    if input_paths.is_empty() {
+        fail("pir-pack REFUSED: zero input records supplied");
+    }
+    if input_paths.len() > destroyer_core::pir::PIR_MAX_RECORDS {
+        fail("pir-pack REFUSED: record count exceeds PIR_MAX_RECORDS");
+    }
+
+    let mut items: Vec<Vec<u8>> = Vec::with_capacity(input_paths.len());
+    let mut max_seen: usize = 0;
+    for p in &input_paths {
+        let data = std::fs::read(p).unwrap_or_else(|e| fail(&format!("read '{p}': {e}")));
+        if data.is_empty() || data.len() > destroyer_core::pir::PIR_MAX_RECORD_BYTES {
+            fail(&format!("pir-pack REFUSED: invalid record size in '{p}'"));
+        }
+        max_seen = max_seen.max(data.len());
+        items.push(data);
+    }
+
+    let record_bytes = match get_flag(args, "--record-bytes") {
+        Some(raw) => raw
+            .parse::<usize>()
+            .unwrap_or_else(|_| fail("bad --record-bytes B")),
+        None => max_seen,
+    };
+    if record_bytes == 0 || record_bytes > destroyer_core::pir::PIR_MAX_RECORD_BYTES {
+        fail("pir-pack REFUSED: invalid --record-bytes B");
+    }
+    let total_bytes = items
+        .len()
+        .checked_mul(record_bytes)
+        .unwrap_or_else(|| fail("pir-pack store byte overflow"));
+    if total_bytes > 64 * 1024 * 1024 {
+        fail("pir-pack REFUSED: packed store exceeds 64 MiB pir-server cap");
+    }
+
+    let mut store = Vec::with_capacity(total_bytes);
+    for (idx, mut rec) in items.into_iter().enumerate() {
+        if rec.len() > record_bytes {
+            fail(&format!(
+                "pir-pack REFUSED: input record #{idx} ({}B) exceeds --record-bytes ({record_bytes}B)",
+                rec.len()
+            ));
+        }
+        if rec.len() < record_bytes {
+            if !pad_records {
+                fail(&format!(
+                    "pir-pack REFUSED: input record #{idx} ({}B) != --record-bytes ({record_bytes}B); pass --pad to zero-pad",
+                    rec.len()
+                ));
+            }
+            rec.resize(record_bytes, 0u8);
+        }
+        store.extend_from_slice(&rec);
+    }
+
+    write_exclusive_regular_file(&out_path, &store, "--out");
+    println!(
+        "pir-pack: SUCCESS records={} record_bytes={record_bytes} total_bytes={total_bytes} out={out_path}",
+        input_paths.len()
+    );
+}
+
+async fn write_encrypted_pir_blob<W: tokio::io::AsyncWrite + Unpin>(
+    w: &mut W,
+    fk: &FrameKey,
+    dir: u8,
+    blob: &[u8],
+) -> std::io::Result<()> {
+    if blob.len() < 10 || blob.len() > 2 * 1024 * 1024 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "encrypted PIR blob size out of bounds",
+        ));
+    }
+    let hdr_payload = (blob.len() as u32).to_be_bytes();
+    let hdr_frame = aead::seal_with_len(fk, 1, dir, FTYPE_MSG, 4, &hdr_payload).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "PIR header seal failed")
+    })?;
+    write_pir_wire(w, &hdr_frame).await?;
+    let mut seq: u64 = 2;
+    for chunk in blob.chunks(1024) {
+        let frame = aead::seal_with_len(fk, seq, dir, FTYPE_MSG, chunk.len() as u16, chunk)
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "PIR chunk seal failed")
+            })?;
+        write_pir_wire(w, &frame).await?;
+        seq = seq.checked_add(1).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "PIR chunk seq overflow")
+        })?;
+    }
+    Ok(())
+}
+
+async fn read_encrypted_pir_blob<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R,
+    fk: &FrameKey,
+    dir: u8,
+    max_total: usize,
+) -> std::io::Result<Vec<u8>> {
+    let hdr_ct = read_pir_wire(r, 2048).await?;
+    let (seq0, ftype0, hdr_pt) = aead::open_indexed(fk, dir, &hdr_ct).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "PIR header AEAD failed")
+    })?;
+    if seq0 != 1 || ftype0 != FTYPE_MSG || hdr_pt.len() != 4 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "PIR header seq/type mismatch",
+        ));
+    }
+    let total_len = u32::from_be_bytes([hdr_pt[0], hdr_pt[1], hdr_pt[2], hdr_pt[3]]) as usize;
+    if total_len < 10 || total_len > max_total {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "PIR encrypted total_len out of bounds",
+        ));
+    }
+    let mut out = Vec::with_capacity(total_len);
+    let mut expected_seq: u64 = 2;
+    while out.len() < total_len {
+        let ct = read_pir_wire(r, 2048).await?;
+        let (seq, ftype, chunk) = aead::open_indexed(fk, dir, &ct).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "PIR chunk AEAD failed")
+        })?;
+        if seq != expected_seq || ftype != FTYPE_MSG || chunk.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "PIR chunk seq/type violation",
+            ));
+        }
+        if out.len() + chunk.len() > total_len {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "PIR chunk overrun beyond total_len",
+            ));
+        }
+        out.extend_from_slice(&chunk);
+        expected_seq += 1;
+    }
+    Ok(out)
+}
+
 fn cmd_pir_server(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let store_path = get_flag(args, "--store").unwrap_or_else(|| fail("missing --store PATH"));
     let record_bytes: usize = get_flag(args, "--record-bytes")
         .and_then(|s| s.parse().ok())
@@ -6733,6 +7190,22 @@ fn cmd_pir_server(args: &[String]) {
     let timeout_ms: u64 = get_flag(args, "--timeout-ms")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --timeout-ms")))
         .unwrap_or(0);
+    let psk_opt = get_flag(args, "--psk-file");
+    if policy::is_production_env() && psk_opt.is_none() {
+        fail("PRODUCTION REFUSAL: pir-server requires --psk-file + ML-DSA-87 mutual auth (encrypted PIR channel)");
+    }
+    let encrypted_auth = psk_opt.map(|psk_path| {
+        let psk = load_psk_file(&psk_path);
+        let peer_pk_path = get_flag(args, "--peer-auth-pk-file")
+            .unwrap_or_else(|| fail("encrypted pir-server requires --peer-auth-pk-file PATH"));
+        let peer_vk = load_peer_verifying_key(&peer_pk_path);
+        let signer = load_auth_signing_key_from_args(args);
+        (
+            psk,
+            std::rc::Rc::new(peer_vk.to_bytes()),
+            std::rc::Rc::new(signer),
+        )
+    });
 
     ensure_non_symlink_regular_input(&store_path, "--store");
     let meta =
@@ -6756,7 +7229,8 @@ fn cmd_pir_server(args: &[String]) {
         .build()
         .unwrap_or_else(|_| fail("tokio runtime unavailable"));
 
-    rt.block_on(async move {
+    let local = tokio::task::LocalSet::new();
+    rt.block_on(local.run_until(async move {
         use std::io::Write as _;
         use tokio::io::AsyncWriteExt;
 
@@ -6770,11 +7244,13 @@ fn cmd_pir_server(args: &[String]) {
         let _ = std::io::stdout().flush();
 
         let start = std::time::Instant::now();
-        let mut handled: u64 = 0;
+        let handled = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let done_notify = std::rc::Rc::new(tokio::sync::Notify::new());
+        let conn_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
         let mut tasks = Vec::new();
 
         loop {
-            if max_requests > 0 && handled >= max_requests {
+            if max_requests > 0 && handled.get() >= max_requests {
                 break;
             }
             if timeout_ms > 0 && start.elapsed() >= Duration::from_millis(timeout_ms) {
@@ -6787,13 +7263,27 @@ fn cmd_pir_server(args: &[String]) {
                 if rem.is_zero() {
                     break;
                 }
-                match tokio::time::timeout(rem, listener.accept()).await {
-                    Ok(r) => r,
-                    Err(_) => break,
+                tokio::select! {
+                    r = tokio::time::timeout(rem, listener.accept()) => match r {
+                        Ok(pair) => pair,
+                        Err(_) => break,
+                    },
+                    _ = done_notify.notified() => {
+                        if max_requests > 0 && handled.get() >= max_requests {
+                            break;
+                        }
+                        continue;
+                    }
                 }
             } else {
                 tokio::select! {
                     r = listener.accept() => r,
+                    _ = done_notify.notified() => {
+                        if max_requests > 0 && handled.get() >= max_requests {
+                            break;
+                        }
+                        continue;
+                    }
                     _ = tokio::signal::ctrl_c() => break,
                 }
             };
@@ -6802,22 +7292,80 @@ fn cmd_pir_server(args: &[String]) {
                 Ok(pair) => pair,
                 Err(_) => continue,
             };
-            handled += 1;
+            let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
+                drop(sock);
+                continue;
+            };
             let store_c = store_arc.clone();
-            tasks.push(tokio::spawn(async move {
-                let Ok(Ok(query)) = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    read_pir_wire(&mut sock, 1_048_576),
-                )
-                .await
-                else {
+            let auth_c = encrypted_auth.clone();
+            let handled_c = handled.clone();
+            let notify_c = done_notify.clone();
+
+            tasks.push(tokio::task::spawn_local(async move {
+                let _permit = permit;
+                let (query, fk_opt) = if let Some((psk, expected_peer_pk, signer_rc)) = auth_c {
+                    let kex_cfg = stream_transport::PacedKexConfig {
+                        quantum: TOR_QUANTUM_SINGLE,
+                        tamaraw_l: 1,
+                        cell_interval: Duration::from_millis(1),
+                        poisson: false,
+                        deadline: Some(Duration::from_secs(10)),
+                    };
+                    let Ok(keys) = stream_transport::in_stream_kex_paced_responder_ref(
+                        &mut sock,
+                        &signer_rc,
+                        psk,
+                        &expected_peer_pk,
+                        kex_cfg,
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    let fk = FrameKey::from_slice(keys.frame_key.as_bytes());
+                    let Ok(Ok(q)) = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        read_encrypted_pir_blob(&mut sock, &fk, DIR_SEND, 1_048_576),
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    (q, Some(fk))
+                } else {
+                    let Ok(Ok(q)) = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        read_pir_wire(&mut sock, 1_048_576),
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    (q, None)
+                };
+
+                let eval_res = tokio::task::spawn_blocking(move || {
+                    destroyer_core::pir::pir_eval_store(&store_c, record_bytes, &query)
+                })
+                .await;
+                let Ok(Ok(reply)) = eval_res else {
                     return;
                 };
-                let Ok(reply) = destroyer_core::pir::pir_eval_store(&store_c, record_bytes, &query)
-                else {
-                    return;
-                };
-                if write_pir_wire(&mut sock, &reply).await.is_ok() {
+
+                let next = handled_c.get().saturating_add(1);
+                handled_c.set(next);
+                if max_requests > 0 && next >= max_requests {
+                    notify_c.notify_one();
+                }
+
+                if let Some(fk) = fk_opt {
+                    if write_encrypted_pir_blob(&mut sock, &fk, DIR_RECV, &reply)
+                        .await
+                        .is_ok()
+                    {
+                        let _ = sock.shutdown().await;
+                    }
+                } else if write_pir_wire(&mut sock, &reply).await.is_ok() {
                     let _ = sock.shutdown().await;
                 }
             }));
@@ -6826,11 +7374,14 @@ fn cmd_pir_server(args: &[String]) {
         for h in tasks {
             let _ = h.await;
         }
-    });
+    }));
 }
 
 fn cmd_pir_fetch(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
     let mirrors_spec =
         get_flag(args, "--mirrors").unwrap_or_else(|| fail("missing --mirrors ADDR1,ADDR2"));
     let num_records: usize = get_flag(args, "--records")
@@ -6840,51 +7391,123 @@ fn cmd_pir_fetch(args: &[String]) {
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| fail("missing or bad --index I"));
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
+    let allow_loopback =
+        has_flag(args, "--allow-loopback-hops") || has_flag(args, "--allow-loopback-mirrors");
 
     let mirrors: Vec<String> = mirrors_spec
         .split(',')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
+    let mut mirror_addrs: Vec<SocketAddr> = Vec::with_capacity(mirrors.len());
+    for m in &mirrors {
+        let sa = validate_endpoint_socket_addr(m, None, allow_loopback)
+            .unwrap_or_else(|e| fail(&format!("pir-fetch REFUSED mirror '{m}': {e}")));
+        mirror_addrs.push(sa);
+    }
     if policy::is_production_env() {
-        let unique: std::collections::HashSet<&str> = mirrors.iter().map(String::as_str).collect();
-        if unique.len() != mirrors.len() {
+        let unique: std::collections::HashSet<SocketAddr> = mirror_addrs.iter().copied().collect();
+        if unique.len() != mirror_addrs.len() {
             fail("PRODUCTION REFUSAL: pir-fetch requires distinct non-colluding mirror endpoints");
         }
     }
 
+    let psk_opt = get_flag(args, "--psk-file");
+    if policy::is_production_env() && psk_opt.is_none() {
+        fail("PRODUCTION REFUSAL: pir-fetch requires --psk-file + ML-DSA-87 mutual auth (encrypted PIR channel)");
+    }
+
+    type PirMirrorAuth = ([u8; 32], std::rc::Rc<Vec<u8>>, std::rc::Rc<AuthSigner>);
+    let mirror_auth_list: Option<Vec<PirMirrorAuth>> =
+        psk_opt.map(|psk_path| {
+            let psk = load_psk_file(&psk_path);
+            let signer = std::rc::Rc::new(load_auth_signing_key_from_args(args));
+            let peer_vks: Vec<std::rc::Rc<Vec<u8>>> =
+                if let Some(pks_spec) = get_flag(args, "--mirror-auth-pk-files") {
+                    let paths: Vec<&str> = pks_spec.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+                    if paths.len() != mirror_addrs.len() {
+                        fail("--mirror-auth-pk-files count must match --mirrors count");
+                    }
+                    paths
+                        .into_iter()
+                        .map(|p| std::rc::Rc::new(load_peer_verifying_key(p).to_bytes()))
+                        .collect()
+                } else if let Some(single_pk) = get_flag(args, "--peer-auth-pk-file") {
+                    let vk = std::rc::Rc::new(load_peer_verifying_key(&single_pk).to_bytes());
+                    vec![vk; mirror_addrs.len()]
+                } else {
+                    fail("encrypted pir-fetch requires --mirror-auth-pk-files PK1,PK2 or --peer-auth-pk-file PATH");
+                };
+            peer_vks
+                .into_iter()
+                .map(|pk| (psk, pk, signer.clone()))
+                .collect()
+        });
+
     let queries =
-        destroyer_core::pir::pir_generate_queries(num_records, target_index, mirrors.len())
+        destroyer_core::pir::pir_generate_queries(num_records, target_index, mirror_addrs.len())
             .unwrap_or_else(|e| fail(&format!("pir-fetch query failed: {e:?}")));
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap_or_else(|_| fail("tokio runtime unavailable"));
 
-    let replies: Vec<Vec<u8>> = rt.block_on(async move {
-        let mut handles = Vec::with_capacity(mirrors.len());
-        for (addr, q) in mirrors.into_iter().zip(queries) {
-            handles.push(tokio::spawn(async move {
+    let local = tokio::task::LocalSet::new();
+    let replies: Vec<Vec<u8>> = rt.block_on(local.run_until(async move {
+        let mut handles = Vec::with_capacity(mirror_addrs.len());
+        for (idx, (addr, q)) in mirror_addrs.into_iter().zip(queries).enumerate() {
+            let auth_item = mirror_auth_list.as_ref().map(|v| v[idx].clone());
+            handles.push(tokio::task::spawn_local(async move {
                 let mut sock = tokio::time::timeout(
                     Duration::from_secs(10),
-                    tokio::net::TcpStream::connect(&addr),
+                    tokio::net::TcpStream::connect(addr),
                 )
                 .await
                 .map_err(|_| format!("timeout connecting to PIR mirror '{addr}'"))?
                 .map_err(|e| format!("failed connecting to PIR mirror '{addr}': {e}"))?;
 
-                write_pir_wire(&mut sock, &q)
+                if let Some((psk, expected_peer_pk, signer_rc)) = auth_item {
+                    let kex_cfg = stream_transport::PacedKexConfig {
+                        quantum: TOR_QUANTUM_SINGLE,
+                        tamaraw_l: 1,
+                        cell_interval: Duration::from_millis(1),
+                        poisson: false,
+                        deadline: Some(Duration::from_secs(10)),
+                    };
+                    let keys = stream_transport::in_stream_kex_paced_initiator_ref(
+                        &mut sock,
+                        &signer_rc,
+                        psk,
+                        &expected_peer_pk,
+                        kex_cfg,
+                    )
                     .await
-                    .map_err(|e| format!("failed sending query to '{addr}': {e}"))?;
+                    .map_err(|e| format!("encrypted PIR KEX with '{addr}' failed: {e}"))?;
+                    let fk = FrameKey::from_slice(keys.frame_key.as_bytes());
+                    write_encrypted_pir_blob(&mut sock, &fk, DIR_SEND, &q)
+                        .await
+                        .map_err(|e| format!("failed sending encrypted query to '{addr}': {e}"))?;
+                    tokio::time::timeout(
+                        Duration::from_secs(10),
+                        read_encrypted_pir_blob(&mut sock, &fk, DIR_RECV, 2 * 1024 * 1024),
+                    )
+                    .await
+                    .map_err(|_| format!("timeout reading encrypted reply from '{addr}'"))?
+                    .map_err(|e| format!("failed reading encrypted reply from '{addr}': {e}"))
+                } else {
+                    write_pir_wire(&mut sock, &q)
+                        .await
+                        .map_err(|e| format!("failed sending query to '{addr}': {e}"))?;
 
-                tokio::time::timeout(
-                    Duration::from_secs(10),
-                    read_pir_wire(&mut sock, 2 * 1024 * 1024),
-                )
-                .await
-                .map_err(|_| format!("timeout reading reply from PIR mirror '{addr}'"))?
-                .map_err(|e| format!("failed reading reply from '{addr}': {e}"))
+                    tokio::time::timeout(
+                        Duration::from_secs(10),
+                        read_pir_wire(&mut sock, 2 * 1024 * 1024),
+                    )
+                    .await
+                    .map_err(|_| format!("timeout reading reply from PIR mirror '{addr}'"))?
+                    .map_err(|e| format!("failed reading reply from '{addr}': {e}"))
+                }
             }));
         }
 
@@ -6897,7 +7520,7 @@ fn cmd_pir_fetch(args: &[String]) {
             out.push(reply);
         }
         out
-    });
+    }));
 
     let rec = destroyer_core::pir::pir_recover(&replies)
         .unwrap_or_else(|e| fail(&format!("pir-fetch XOR recovery failed: {e:?}")));
@@ -7446,6 +8069,7 @@ fn main() {
         "mix-peel" => cmd_mix_peel(&args[2..]),
         "mix-decoy" => cmd_mix_decoy(&args[2..]),
         "mix-relay" => cmd_mix_relay(&args[2..]),
+        "pir-pack" => cmd_pir_pack(&args[2..]),
         "pir-query" => cmd_pir_query(&args[2..]),
         "pir-serve" => cmd_pir_serve(&args[2..]),
         "pir-recover" => cmd_pir_recover(&args[2..]),

@@ -130,23 +130,32 @@ pub async fn in_stream_kex_initiator<S: AsyncRead + AsyncWrite + Unpin>(
     let mut hs = Handshake::initiator_external(sig_pk, Some(psk))?;
 
     let m1 = Zeroizing::new(hs.initiator_hello()?);
-    timeout(deadline, write_stream_frame(stream, &m1, MAX_HANDSHAKE_STREAM_FRAME))
-        .await
-        .map_err(|_| CoreError::Stale)?
-        .map_err(|_| CoreError::Malformed)?;
+    timeout(
+        deadline,
+        write_stream_frame(stream, &m1, MAX_HANDSHAKE_STREAM_FRAME),
+    )
+    .await
+    .map_err(|_| CoreError::Stale)?
+    .map_err(|_| CoreError::Malformed)?;
 
-    let m2 = timeout(deadline, read_stream_frame(stream, MAX_HANDSHAKE_STREAM_FRAME))
-        .await
-        .map_err(|_| CoreError::Stale)?
-        .map_err(|_| CoreError::Malformed)?
-        .ok_or(CoreError::Malformed)?;
+    let m2 = timeout(
+        deadline,
+        read_stream_frame(stream, MAX_HANDSHAKE_STREAM_FRAME),
+    )
+    .await
+    .map_err(|_| CoreError::Stale)?
+    .map_err(|_| CoreError::Malformed)?
+    .ok_or(CoreError::Malformed)?;
     hs.initiator_finish(&m2, expected_peer_pk)?;
 
     let m3 = Zeroizing::new(hs.initiator_complete_with(Some(&signer))?);
-    timeout(deadline, write_stream_frame(stream, &m3, MAX_HANDSHAKE_STREAM_FRAME))
-        .await
-        .map_err(|_| CoreError::Stale)?
-        .map_err(|_| CoreError::Malformed)?;
+    timeout(
+        deadline,
+        write_stream_frame(stream, &m3, MAX_HANDSHAKE_STREAM_FRAME),
+    )
+    .await
+    .map_err(|_| CoreError::Stale)?
+    .map_err(|_| CoreError::Malformed)?;
 
     let (mut ks, mut kr, mut h) = hs.split()?;
     let out = build_session_keys(&ks, &kr, &h, true);
@@ -171,23 +180,32 @@ pub async fn in_stream_kex_responder<S: AsyncRead + AsyncWrite + Unpin>(
     let sig_pk = signer.verifying_bytes();
     let mut hs = Handshake::responder_external(sig_pk, Some(psk))?;
 
-    let m1 = timeout(deadline, read_stream_frame(stream, MAX_HANDSHAKE_STREAM_FRAME))
-        .await
-        .map_err(|_| CoreError::Stale)?
-        .map_err(|_| CoreError::Malformed)?
-        .ok_or(CoreError::Malformed)?;
+    let m1 = timeout(
+        deadline,
+        read_stream_frame(stream, MAX_HANDSHAKE_STREAM_FRAME),
+    )
+    .await
+    .map_err(|_| CoreError::Stale)?
+    .map_err(|_| CoreError::Malformed)?
+    .ok_or(CoreError::Malformed)?;
     let m2 = Zeroizing::new(hs.responder_reply_with(&m1, Some(&signer))?);
 
-    timeout(deadline, write_stream_frame(stream, &m2, MAX_HANDSHAKE_STREAM_FRAME))
-        .await
-        .map_err(|_| CoreError::Stale)?
-        .map_err(|_| CoreError::Malformed)?;
+    timeout(
+        deadline,
+        write_stream_frame(stream, &m2, MAX_HANDSHAKE_STREAM_FRAME),
+    )
+    .await
+    .map_err(|_| CoreError::Stale)?
+    .map_err(|_| CoreError::Malformed)?;
 
-    let m3 = timeout(deadline, read_stream_frame(stream, MAX_HANDSHAKE_STREAM_FRAME))
-        .await
-        .map_err(|_| CoreError::Stale)?
-        .map_err(|_| CoreError::Malformed)?
-        .ok_or(CoreError::Malformed)?;
+    let m3 = timeout(
+        deadline,
+        read_stream_frame(stream, MAX_HANDSHAKE_STREAM_FRAME),
+    )
+    .await
+    .map_err(|_| CoreError::Stale)?
+    .map_err(|_| CoreError::Malformed)?
+    .ok_or(CoreError::Malformed)?;
     hs.responder_complete(&m3, expected_peer_pk)?;
 
     let (mut ks, mut kr, mut h) = hs.split()?;
@@ -365,7 +383,10 @@ async fn read_paced_kex_blob<R: AsyncRead + Unpin>(
         } else {
             tot - next_seq * payload_cap
         };
-        if chunk_len == 0 || chunk_len != expected_chunk || KEX_CELL_HDR_LEN + chunk_len > frame.len() {
+        if chunk_len == 0
+            || chunk_len != expected_chunk
+            || KEX_CELL_HDR_LEN + chunk_len > frame.len()
+        {
             frame.zeroize();
             return Err(CoreError::Malformed);
         }
@@ -401,6 +422,16 @@ pub async fn in_stream_kex_paced_initiator<S: AsyncRead + AsyncWrite + Unpin>(
     expected_peer_pk: &[u8],
     cfg: PacedKexConfig,
 ) -> Result<InStreamSessionKeys, CoreError> {
+    in_stream_kex_paced_initiator_ref(stream, &signer, psk, expected_peer_pk, cfg).await
+}
+
+pub async fn in_stream_kex_paced_initiator_ref<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    signer: &AuthSigner,
+    psk: [u8; 32],
+    expected_peer_pk: &[u8],
+    cfg: PacedKexConfig,
+) -> Result<InStreamSessionKeys, CoreError> {
     if expected_peer_pk.len() != MLDSA87_PK || !is_valid_quantum(cfg.quantum) {
         return Err(CoreError::Malformed);
     }
@@ -423,7 +454,7 @@ pub async fn in_stream_kex_paced_initiator<S: AsyncRead + AsyncWrite + Unpin>(
         let m2 = read_paced_kex_blob(stream, cfg.quantum).await?;
         hs.initiator_finish(&m2, expected_peer_pk)?;
 
-        let m3 = Zeroizing::new(hs.initiator_complete_with(Some(&signer))?);
+        let m3 = Zeroizing::new(hs.initiator_complete_with(Some(signer))?);
         write_paced_kex_blob(
             stream,
             &m3,
@@ -459,6 +490,16 @@ pub async fn in_stream_kex_paced_responder<S: AsyncRead + AsyncWrite + Unpin>(
     expected_peer_pk: &[u8],
     cfg: PacedKexConfig,
 ) -> Result<InStreamSessionKeys, CoreError> {
+    in_stream_kex_paced_responder_ref(stream, &signer, psk, expected_peer_pk, cfg).await
+}
+
+pub async fn in_stream_kex_paced_responder_ref<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    signer: &AuthSigner,
+    psk: [u8; 32],
+    expected_peer_pk: &[u8],
+    cfg: PacedKexConfig,
+) -> Result<InStreamSessionKeys, CoreError> {
     if expected_peer_pk.len() != MLDSA87_PK || !is_valid_quantum(cfg.quantum) {
         return Err(CoreError::Malformed);
     }
@@ -468,7 +509,7 @@ pub async fn in_stream_kex_paced_responder<S: AsyncRead + AsyncWrite + Unpin>(
 
     let kex_fut = async {
         let m1 = read_paced_kex_blob(stream, cfg.quantum).await?;
-        let m2 = Zeroizing::new(hs.responder_reply_with(&m1, Some(&signer))?);
+        let m2 = Zeroizing::new(hs.responder_reply_with(&m1, Some(signer))?);
         write_paced_kex_blob(
             stream,
             &m2,
@@ -506,22 +547,30 @@ mod tests {
     #[tokio::test]
     async fn stream_framing_rejects_zero_and_oversize_fail_closed() {
         let (mut w, mut r) = tokio::io::duplex(2048);
-        assert!(write_stream_frame(&mut w, &[], MAX_DATA_STREAM_FRAME).await.is_err());
-        assert!(write_stream_frame(&mut w, &[1u8; 1300], MAX_DATA_STREAM_FRAME)
+        assert!(write_stream_frame(&mut w, &[], MAX_DATA_STREAM_FRAME)
             .await
             .is_err());
+        assert!(
+            write_stream_frame(&mut w, &[1u8; 1300], MAX_DATA_STREAM_FRAME)
+                .await
+                .is_err()
+        );
 
         // Inject invalid 0-length prefix and verify reader fails closed.
         w.write_all(&0u16.to_be_bytes()).await.unwrap();
         w.flush().await.unwrap();
-        let err = read_stream_frame(&mut r, MAX_DATA_STREAM_FRAME).await.unwrap_err();
+        let err = read_stream_frame(&mut r, MAX_DATA_STREAM_FRAME)
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
         // Inject oversized frame header (> cap) and verify rejection BEFORE reading body.
         let (mut w2, mut r2) = tokio::io::duplex(2048);
         w2.write_all(&2000u16.to_be_bytes()).await.unwrap();
         w2.flush().await.unwrap();
-        let err2 = read_stream_frame(&mut r2, MAX_DATA_STREAM_FRAME).await.unwrap_err();
+        let err2 = read_stream_frame(&mut r2, MAX_DATA_STREAM_FRAME)
+            .await
+            .unwrap_err();
         assert_eq!(err2.kind(), io::ErrorKind::InvalidData);
     }
 
@@ -597,7 +646,10 @@ mod tests {
     }
 
     impl WireFrameTap {
-        fn new(inner: tokio::io::DuplexStream, log: std::sync::Arc<std::sync::Mutex<Vec<usize>>>) -> Self {
+        fn new(
+            inner: tokio::io::DuplexStream,
+            log: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+        ) -> Self {
             Self {
                 inner,
                 written_frame_lens: log,
@@ -626,7 +678,8 @@ mod tests {
             if let std::task::Poll::Ready(Ok(n)) = &poll {
                 self.write_buf.extend_from_slice(&buf[..*n]);
                 while self.write_buf.len() >= 2 {
-                    let frame_len = u16::from_be_bytes([self.write_buf[0], self.write_buf[1]]) as usize;
+                    let frame_len =
+                        u16::from_be_bytes([self.write_buf[0], self.write_buf[1]]) as usize;
                     if self.write_buf.len() < 2 + frame_len {
                         break;
                     }
@@ -701,12 +754,28 @@ mod tests {
         assert!(!i_frames.is_empty());
         assert!(!r_frames.is_empty());
         // Zero variable-size 1665B / 8916B / 6000B bursts may appear on the wire: every cell is 496B.
-        assert!(i_frames.iter().all(|&n| n == 496), "unexpected initiator KEX cell size: {i_frames:?}");
-        assert!(r_frames.iter().all(|&n| n == 496), "unexpected responder KEX cell size: {r_frames:?}");
+        assert!(
+            i_frames.iter().all(|&n| n == 496),
+            "unexpected initiator KEX cell size: {i_frames:?}"
+        );
+        assert!(
+            r_frames.iter().all(|&n| n == 496),
+            "unexpected responder KEX cell size: {r_frames:?}"
+        );
         // Both initiator (M1 + M3, each padded to multiple of L=16) and responder (M2 padded to multiple of L=16)
         // must emit exact multiples of batch L=16 cells.
-        assert_eq!(i_frames.len() % 16, 0, "initiator cells not Tamaraw-aligned: {}", i_frames.len());
-        assert_eq!(r_frames.len() % 16, 0, "responder cells not Tamaraw-aligned: {}", r_frames.len());
+        assert_eq!(
+            i_frames.len() % 16,
+            0,
+            "initiator cells not Tamaraw-aligned: {}",
+            i_frames.len()
+        );
+        assert_eq!(
+            r_frames.len() % 16,
+            0,
+            "responder cells not Tamaraw-aligned: {}",
+            r_frames.len()
+        );
     }
 
     #[tokio::test]
