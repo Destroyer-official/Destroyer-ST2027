@@ -4,7 +4,7 @@ Isolate first, then revoke/rekey. Keep prod flags on while triaging.
 
 ## 0. Triage greps (exact strings)
 
-```sh
+```powershell
 Select-String -Pattern "CHANGED|MITM guard|TOFU first-contact" logs\*.log secure_p2p_audit.db-wal
 Select-String -Pattern "CRL freshness check failed|OCSP staple verification failed|OCSP response verification failed|CRL signature verification failed|CRL hash chain integrity check failed" logs\*.log
 Select-String -Pattern "Rollback attack detected|version mismatch vs .* meta \(rollback\?\)|CONFIG_ROLLBACK_DENIED|TAMPER/ROLLBACK DETECTED" logs\*.log tuf_update_state.json

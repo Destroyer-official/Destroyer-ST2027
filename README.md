@@ -21,6 +21,35 @@ Evaluation Status     : CONTROLLED PRE-EVALUATION ENGINEERING BASELINE (Software
 
 ---
 
+## Document Control & Revision Summary
+
+| Baseline | Scope & Engineering Changes | Control Authority |
+| :--- | :--- | :--- |
+| `Baseline 2027.2` | Added `BP7AN1` anonymous DTN dead-drops, `STMIX1` 1..4-hop PQ mixnet, `PIRQ1`/`PIRR1` IT-XOR-PIR (`pir-pack`), Conflux `--tor-circuits 2..4` bridge, Windows OpenSSL 3.5.9 FIPS / `libykcs11.dll` / `SoftHSM2` lab boundary docs, and MIL-STD-961E VCRM, Order of Precedence & Acronyms appendix. | Pre-Evaluation Engineering Control Board |
+
+## Table of Contents
+
+- [0. Evaluator Disclosures, Formal Boundaries & Operational Ethics](#0-evaluator-disclosures-formal-boundaries--operational-ethics-read-this-first)
+- [1. Architectural Reality & Triple-Plane System Topology](#1-architectural-reality--triple-plane-system-topology)
+- [2. Defense Communication Topologies & Operational Doctrine](#2-defense-communication-topologies--operational-doctrine-operational-environment-matrix)
+- [3. Cryptographic Stack & Mathematical Specifications](#3-cryptographic-stack--mathematical-specifications)
+- [4. Protocol Handshake State Machines & Sequence Transitions](#4-protocol-handshake-state-machines--sequence-transitions)
+- [5. Hardware Roots of Trust, Isolation & Physical Security Layers](#5-hardware-roots-of-trust-isolation--physical-security-layers)
+- [6. Comparative Engineering Analysis](#6-comparative-engineering-analysis-st2027-vs-contemporary-paradigms)
+- [7. Combined Defense-in-Depth Matrix](#7-combined-defense-in-depth-matrix-software--hardware-combined-security-posture)
+- [8. Formal Protocol Specification & Wire Format Layout](#8-formal-protocol-specification--wire-format-layout)
+- [9. Formal Verification Architecture (ProVerif, Kani & DudeCT)](#9-formal-verification-architecture-proverif-kani--dudect)
+- [10. Master Documentation Compendium & The 7 Research Tracks](#10-master-documentation-compendium--the-7-research-tracks)
+- [11. Implementation Engines, Toolchain Prerequisites & Operational Quick Start](#11-implementation-engines-toolchain-prerequisites--operational-quick-start)
+- [12. Standards & Authorizing Official (AO) Compliance Matrix](#12-standards--authorizing-official-ao-compliance-matrix)
+- [13. Automated Verification Test Suite, Quality Gates & VCRM](#13-automated-verification-test-suite--quality-gates)
+- [14. Residual Risk Register & Evaluator Non-Claims](#14-residual-risk-register--evaluator-non-claims)
+- [15. Primary References & Order of Precedence](#15-primary-references--standard-specifications)
+- [16. License & Attribution](#16-license--attribution)
+- [17. Acronyms & Definitions](#17-acronyms--definitions)
+
+---
+
 ## Abstract
 
 This technical manual presents the architectural baseline, protocol specifications, symbolic verification models, and operational runbooks for **Secure Transmit 2027 (ST2027)**. Engineered for high-assurance National Security Systems (NSS), ST2027 replaces legacy non-hybridized classical schemes (RSA, standalone non-hybrid ECDH, ECDSA) with **NSA CNSA Suite 2.0** algorithms on its authoritative production path: **NIST FIPS 203 ML-KEM-1024**, **NIST FIPS 204 ML-DSA-87**, **AES-256-GCM**, and **SHA-384**. During the sovereign transition window, a classical leg is retained strictly inside standards-track hybrid key exchanges: the authoritative standalone native Rust data plane (`secure-transmit`) and `HybridKeyExchange2027` enforce `SecP384r1MLKEM1024` (NIST P-384 combined with ML-KEM-1024, Category 5 path per RFC 10024 and OpenSSL 3.5), rendering classical-only operation structurally unrepresentable in production builds (`--no-default-features`). By contrast, the quarantined Python `--lab` `SecureP2PChat` / `hybrid_kex_legacy` path retains legacy X25519 + ML-KEM-1024 compatibility bindings for isolated non-production evaluation and is strictly prohibited when `P2P_PRODUCTION=1`.
@@ -85,7 +114,7 @@ The ST2027 Trusted Computing Base (TCB) maintains strict physical and logical is
 
 ---
 
-## 2. Defense Communication Topologies & Operational Doctrine ("Where & When Used")
+## 2. Defense Communication Topologies & Operational Doctrine (Operational Environment Matrix)
 
 ST2027 operates across six standardized operational environments, enforcing tailored combinations of transport framing, cryptographic policy, and hardware security gates:
 
@@ -120,7 +149,7 @@ ST2027 operates across six standardized operational environments, enforcing tail
 
 - **Topology 1 (Tactical Edge DDIL Radio):** Uses direct **IPv6 UDP** (never routed through Tor). Engineered for high-frequency (HF) / VHF tactical networks, unmanned aerial systems (UAS), and mobile ad-hoc networks (MANET). Eliminates TCP connection overhead. Prevents network amplification attacks via stateless cookie gates ([`rust_data_plane/src/cookie.rs`](rust_data_plane/src/cookie.rs)). Corrupted datagrams are dropped silently without ICMP or wire error emission to prevent RF direction-finding geolocation.
 - **Topology 2 (Adversarial Public WAN):** Operates exclusively via privilege-separated embedded Arti (`tor_transport` / `secure-transmit-tor`, `arti-client 0.48.0` with `ArtiEphemeralKeystore` + `ClientAuthV3` Restricted Discovery + `vanguards = Full`) over anonymous stdin/stdout pipes with zero external `tor.exe` or SOCKS5 TCP loopback sockets. In-stream `Noise_XXhfs` (`SecP384r1MLKEM1024` + `ML-DSA-87` + `--psk-file`) keys flow directly in locked Rust memory with `--zero-footprint` (`--tamaraw-l` fixed 496-byte Tor relay cells + `TamarawShaper` cover padding).
-- **Topology 3 (RED/BLACK Cross-Domain Boundary):** Unidirectional data transfer across physically severed optical fiber links. The transmit photodiode on the classified RED enclave pushes Cauchy-Reed-Solomon encoded frames to a receiver on the unclassified BLACK enclave. Reverse reflection is physically impossible (0.000 bps backchannel).
+- **Topology 3 (RED/BLACK Cross-Domain Boundary):** Unidirectional data transfer across physically severed optical fiber links. The transmit photodiode on the classified RED enclave pushes Cauchy-Reed-Solomon encoded frames to a receiver on the unclassified BLACK enclave; reverse propagation is physically prevented by the absent return glass (`0.000` bps backchannel).
 - **Topology 4 (Air-Gapped Facility Station):** Designed for accredited SCIF operations. Ephemeral keys are exchanged using offline removable media envelopes authenticated via 3-of-5 threshold ML-DSA-87 signatures. Monotonic sequence counters prevent replay of expired command bundles.
 - **Topology 5 (Joint All-Domain CJADC2 Mesh):** Tactical situational awareness tracks formatted as NATO MIL-STD-6090 Cursor-on-Target (CoT) XML authenticated with FIPS 204 ML-DSA-87 signatures.
 - **Topology 6 (Strategic Command / Two-Person Rule):** Emergency Action Messages (`/eam`) require concurrent dual-officer authorization. Two distinct cryptographic signatures generated by independent authorized operator smartcards must be verified within a 2.0-second delta.
@@ -457,7 +486,7 @@ $$
 $$
 H(S \mid S_1) = H(S) \iff I(S; S_1) = 0
 $$
-  An adversary possessing Officer 1's smartcard gains exactly zero Shannon mutual information regarding $S$. Secrecy is information-theoretic and unconditionally secure against unbounded quantum adversaries.
+  An adversary possessing Officer 1's smartcard gains zero Shannon mutual information regarding $S$; secrecy is information-theoretic ($I(S; S_1) = 0$) against any adversary restricted to one share.
 
 - **Temporal Hardware Window Verification:**
   Let $t_1$ and $t_2$ be monotonic hardware timestamps generated by Officer 1 and Officer 2 smartcard cryptographic tokens. The directive is executed if and only if:
@@ -930,7 +959,7 @@ Software cannot create physical tamper boundaries or measure physical emissions.
 - **Security Provided:**
   - *Anti-Rollback Enforcement:* Enforces strictly increasing state counters across cold reboots, preventing an adversary with physical disk access from restoring old snapshots, expired peer authorizations, or revoked cryptographic credentials.
   - *Persistent State Anchor:* Sequence numbers and epoch identifiers are checked against the NVRAM counter; if host storage indicates a lower sequence number than the hardware NVRAM index, execution halts immediately with `SecurityError`.
-- **Quantitative Assurance:** 64-bit non-resettable hardware integer counter with guaranteed physical non-volatility (> 100,000 write cycles).
+- **Quantitative Assurance:** 64-bit non-resettable hardware integer counter rated for hardware non-volatility (`> 100,000` write cycles per TPM 2.0 NV endurance specs).
 
 ### 5.3 Cryptographic Coprocessor / Hardware Security Module (PKCS#11 v2.40 HSM & Native Rust Data Plane)
 
@@ -977,8 +1006,8 @@ Software cannot create physical tamper boundaries or measure physical emissions.
 - **Hardware Interface:** Dedicated single-strand optical fiber link with transmit photodiode connected to RED host and receive photodiode connected to BLACK host, with physical return strand severed or absent. Software interface: write-only UDP socket (`SO_RCVBUF=0`) with Cauchy Reed-Solomon Forward Error Correction (`K=8, M=4`) ([`tactical_data_diode.py`](tactical_data_diode.py), [`rust_data_plane/src/fec.rs`](rust_data_plane/src/fec.rs)).
 - **Prerequisite:** Physical optical data diode hardware unit or single-strand optical transceiver.
 - **Security Provided:**
-  - *Physical Unidirectionality:* Transmission across single-strand optical fiber makes reverse signal propagation physically impossible (0.000 bits/second reverse leakage). Egress channels cannot be established from the destination back to the source.
-  - *Zero-Acknowledgment Reliability:* Cauchy Reed-Solomon MDS forward error correction over `GF(2^8)` reconstructs payloads without requiring reverse acknowledgment (ACK) packets. Any `K` distinct frames received out of `K + M` transmitted frames guarantee 100% bit-accurate reconstruction.
+  - *Physical Unidirectionality:* Transmission across single-strand optical fiber physically prevents reverse signal propagation (zero optical return path). Egress channels cannot be established from the destination back to the source.
+  - *Zero-Acknowledgment Reliability:* Cauchy Reed-Solomon MDS forward error correction over `GF(2^8)` reconstructs payloads without requiring reverse acknowledgment (ACK) packets. Any `K` distinct frames received out of `K + M` transmitted frames enable exact bit-accurate reconstruction.
 - **Quantitative Assurance:** Infinite physical reverse optical attenuation; zero-return protocol execution.
 
 ### 5.8 Physical RED / BLACK Interface Separation
@@ -1034,7 +1063,7 @@ The following matrix defines the combined security posture achieved by pairing S
 | **Peripheral Bus DMA Probing**<br>(Thunderbolt / PCIe / USB4 direct memory extraction) | Real-time PCI/PCIe bus scanner checking hardware device enumeration tables. | **Kernel DMA Protection / IOMMU** hardware page translation isolating peripheral DMA access. | **DMA Isolation**: External DMA access to process memory blocked at the hardware chipset level. | If Kernel DMA Protection is inactive or external DMA exposed, startup halts with `TSRequiredError`. |
 | **Kernel Tampering & Rootkits**<br>(Compromised OS kernel patching security checks or keys) | Strict runtime integrity assertions; ProVerif-modeled state transitions; binary hash verification. | **UEFI Secure Boot + VBS / HVCI**: Code integrity enforced in hypervisor enclave (VTL 1). | **Hypervisor-Enforced Kernel Integrity**: Unauthorized kernel-mode code execution or runtime driver patching prevented. | Bootloader halts on invalid kernel signature; unverified drivers blocked by hypervisor. |
 | **Key Extraction & Physical Theft**<br>(Physical host seizure, flash memory chip readout) | Zero-plaintext-disk policy; sensitive keys ephemeral; root identity keys hardware-anchored. | **PKCS#11 HSM / TPM 2.0 Silicon**: Private signing keys physically non-exportable from hardware. | **Hardware Key Confinement**: Root private keys physically cannot be extracted to host RAM or written to disk. | Stolen host does not yield private keys; token PIN lockout prevents offline brute forcing. |
-| **Cross-Domain Data Exfiltration**<br>(Reverse command injection from untrusted BLACK to RED enclave) | Unidirectional write-only socket (`SO_RCVBUF=0`); Cauchy Reed-Solomon MDS FEC (`K=8, M=4`). | **Simplex Optical Fiber**: Physical single-strand optical tap with physically absent return channel. | **Physical Unidirectionality**: 0.000 bits/second reverse channel leakage; reverse exploit injection physically impossible. | Reverse traffic cannot traverse severed glass; transmission is 100% one-way. |
+| **Cross-Domain Data Exfiltration**<br>(Reverse command injection from untrusted BLACK to RED enclave) | Unidirectional write-only socket (`SO_RCVBUF=0`); Cauchy Reed-Solomon MDS FEC (`K=8, M=4`). | **Simplex Optical Fiber**: Physical single-strand optical tap with physically absent return channel. | **Physical Unidirectionality**: Physical reverse channel leakage prevented by severed return path. | Reverse traffic cannot traverse severed glass; transmission is strictly unidirectional. |
 | **CPU Cache Timing Analysis**<br>(Cache-timing attacks on AES S-boxes or modular exponentiation) | Constant-time memory comparisons (`tsrt_ct_equal`); branchless algorithms. | **Hardware AES-NI & AVX Vector Units**: Executes cryptographic operations in dedicated silicon pipelines. | **Timing Side-Channel Immunity**: Execution time strictly independent of secret key bits or plaintext data values. | Constant-time execution prevents timing side-channel extraction via shared CPU cache lines. |
 | **Buffer Overflow & Memory Corruption**<br>(Adversarial frame injection targeting parser vulnerabilities) | Standalone memory-safe Rust data plane; zero unsafe code in frame parsing pipelines; Kani bounded models. | Memory Management Unit (MMU) `PAGE_GUARD` memory canary tripwires around secret buffers. | **Memory Safety Assurance**: Buffer overruns prevented by Rust compile-time ownership; invalid frames caught before execution. | Parser panics or out-of-bounds access caught; process terminates fail-closed without memory corruption. |
 
@@ -1120,7 +1149,8 @@ Symbolic models check the MODEL, not the running system. `handshake_model.pv` is
 |   ├── #[kani::proof] kani_nostd_frame_parse_never_panics ............. CBMC VERIFIED (Linux Kani CI)   |
 |   ├── #[kani::proof] kani_stream_frame_len_decoder_bounds ............ CBMC VERIFIED (Linux Kani CI)   |
 |   ├── #[kani::proof] kani_tamaraw_shaper_epoch_modulo_bounds ......... CBMC VERIFIED (Linux Kani CI)   |
-|   ├── #[kani::proof] verify_tor_padding_never_overflows / verify_length_header_bounds .. CBMC VERIFIED  |
+|   ├── #[kani::proof] verify_tor_padding_never_overflows (src/shaper.rs) .............. CBMC VERIFIED     |
+|   ├── #[kani::proof] verify_length_header_bounds (src/stream_transport.rs) ........... CBMC VERIFIED     |
 |   ├── #[kani::proof] kani_cookie_gate_stateless_verification ......... DEFINED (property double passes) |
 |   ├── #[kani::proof] kani_frame_split_reassemble_roundtrip ........... DEFINED (property double passes) |
 |   ├── 10 deterministic property doubles + re-exported module unit tests execute green under `cargo test`  |
@@ -1167,10 +1197,10 @@ The complete engineering, cryptographic, and operational documentation suite is 
   - COMPETITOR_ANALYSIS_AND_SOVEREIGN_SUPERIORITY.md - formal/st2027_kex_auth.pv   - KEY_CEREMONY.md                         - EVALUATION_DOSSIER.md
   - ST2027_SPEC.md                          - formal/st2027_pcs.pv                 - KEY_MANAGEMENT_PLAN_KMP.md              - OSCAL SSP & SAR (compliance_reports/)
   - ST2027_RESEARCH_SOURCES_2026-09-30.md   - formal/st2027_ratchet_pcs.pv         - SOP.md                                  - Signed CBOM & SBOMs (compliance_reports/)
-  - DEFENSE_HARDENING_MASTER_PLAN.md        - formal/nc3_dual_custody.pv
-  - OPEN_INTERNET_HARDENING_PLAN.md         - formal/handshake_model.pv (skeleton)
-  - ST2027_IMPLEMENTATION_PLAN.md           - rust_data_plane/tests/kani_harness.rs
-  - RESTRUCTURE_PLAN.md
+  - DEFENSE_HARDENING_MASTER_PLAN.md        - formal/st2027_tor_rendezvous.pv
+  - OPEN_INTERNET_HARDENING_PLAN.md         - formal/nc3_dual_custody.pv
+  - ST2027_IMPLEMENTATION_PLAN.md           - formal/handshake_model.pv (skeleton)
+  - RESTRUCTURE_PLAN.md                     - rust_data_plane/tests/kani_harness.rs
           │                                          │                                        │                                         │
           └──────────────────────────────────────────┴────────────────────────────────────────┴─────────────────────────────────────────┘
                                                      │
@@ -1211,9 +1241,9 @@ The complete engineering, cryptographic, and operational documentation suite is 
 
 ### 11.1 Build & Toolchain Prerequisites
 
-- **Python:** 3.11 or higher (see `pytest.ini` & `defense_ci.yml`) with pinned dependencies in `requirements.txt` (`--require-hashes`).
-- **Rust:** Stable toolchain (`cargo`, `rust_data_plane/Cargo.toml`, `ts_rt/Cargo.toml`, `sel4_mils_appliance/Cargo.toml`) + `maturin` for the PyO3 `destroyer_core` extension.
-- **OpenSSL:** 3.1 or higher (TLS 1.3 transport outer wrapper in orchestration/lab harnesses).
+- **Python:** 3.11+ (`3.11` pinned in `.github/workflows/defense_ci.yml`; `>=3.10` in `rust_data_plane/pyproject.toml`; verified through `3.15.2`) with pinned dependencies in `requirements.txt` (`--require-hashes`).
+- **Rust:** Stable toolchain (`cargo`, `rust_data_plane/Cargo.toml`, `tor_transport/Cargo.toml`, `ts_rt/Cargo.toml`, `sel4_mils_appliance/Cargo.toml`) + `maturin` (`maturin build` automatically enables `extension-module`/`python-ffi` for the PyO3 `destroyer_core` extension).
+- **OpenSSL:** `3.1+` baseline or Windows OpenSSL `3.5.9` FIPS build (`fips.dll`, `fipsmodule.cnf`, `OPENSSL_CONF` pointing to `openssl_cnsa2_posture.cnf` / `deploy/openssl_cnsa.cnf`). Note: a local source-compiled `fips` provider without a platform-root-signed CMVP #4985 Level 1 validation record (`P2P_FIPS_RECORD`) fails strict TS authorization (`ts_hw_layer.require_fips_module()`).
 - **LibOQS:** Pinned C library version `0.16.0` (`oqs.dll` on Windows with embedded Ed25519 + SHA-384/SHA3-512 pin verified by `verify-binaries`; built from pinned commit `5a1a854b` on Linux CI).
 
 ```bash
@@ -1223,16 +1253,19 @@ cargo build --release --manifest-path ts_rt/Cargo.toml
 # 2. Build production native binaries (--no-default-features strips simulated lab surfaces)
 cargo build --release --no-default-features --manifest-path rust_data_plane/Cargo.toml --bin secure-transmit --bin verify-binaries
 
-# 3. Build and install native Python data-plane extension (destroyer_core)
+# 3. Build privilege-separated embedded Arti Tor v3 transport bridge (secure-transmit-tor)
+cargo build --release --locked --manifest-path tor_transport/Cargo.toml
+
+# 4. Build native Python data-plane extension (destroyer_core)
 maturin build -r --no-default-features --manifest-path rust_data_plane/Cargo.toml
 
-# 4. (Optional / non-production lab only) Build secure-transmit with --features lab-surfaces
+# 5. (Optional / non-production lab only) Build secure-transmit with --features lab-surfaces
 cargo build --manifest-path rust_data_plane/Cargo.toml --features lab-surfaces --bin secure-transmit
 ```
 
-### 11.2 Native Data-Plane Command Catalog (`secure-transmit` & `verify-binaries`)
+### 11.2 Native Data-Plane Command Catalog (`secure-transmit`, `verify-binaries`, `secure-transmit-tor`, `secure_transmit_2027.py`)
 
-In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmit` dispatches **49 subcommands** (`zeroize` also aliases `purge`), while standalone binary `verify-binaries` ([`rust_data_plane/src/bin/verify_binaries.rs`](rust_data_plane/src/bin/verify_binaries.rs)) performs out-of-process SHA-384 and SHA3-512 verification of `oqs.dll` and `libsodium.dll`. Commands marked `[lab-surfaces only]` are compiled out in release `--no-default-features` builds:
+In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmit` dispatches **50 subcommands** (`zeroize` also aliases `purge`, plus `help`/`-h`/`--help`), while standalone binary `verify-binaries` ([`rust_data_plane/src/bin/verify_binaries.rs`](rust_data_plane/src/bin/verify_binaries.rs)) performs out-of-process SHA-384 and SHA3-512 verification of `oqs.dll` and `libsodium.dll`. Only `cot-beacon`, `tactical-msg`, and `eam-auth` are marked `[lab-surfaces only]` (`#[cfg(feature = "lab-surfaces")]`) and compiled out in release `--no-default-features` builds; `threat-eval` and `zero-trust-eval` remain active evaluation subcommands in release builds:
 
 | Command | Category | Purpose & Security Enforcement |
 | --- | --- | --- |
@@ -1266,6 +1299,7 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | `pir-query` | IT-XOR-PIR | Splits target record index into `2..=8` uniform CSPRNG XOR-PIR shares (`PIRQ1`). |
 | `pir-serve` | IT-XOR-PIR | Evaluates `PIRQ1` query across fixed-size store using constant-mask scans (`PIRR1`). |
 | `pir-recover` | IT-XOR-PIR | Recovers target record by XORing responses from `>= 2` non-colluding mirrors. |
+| `pir-pack` | IT-XOR-PIR | Packs uniform DTN/mixnet artifacts (`--in` or `--dir`) into flat PIR store (`<= 64 MiB`). |
 | `pir-server` | IT-XOR-PIR | Runs live TCP XOR-PIR mirror daemon serving constant-mask `PIRQ1` -> `PIRR1` queries. |
 | `pir-fetch` | IT-XOR-PIR | Concurrently queries `>= 2` distinct `pir-server` TCP mirrors and recovers the target record. |
 | `stream-chaff` | Anti-SIGINT | Emits continuous CSPRNG chaff cells with CBR, Poisson pacing, or tactical profiles (`--poisson`, `--tactical-profile`). |
@@ -1286,20 +1320,42 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | `production-check` | Readiness Gate | Audits release build flags (`!lab-surfaces`), POST self-tests, OS hardening, PKCS#11 HSM, TPM 2.0, and Tor bridge binary (`accredited_government_ato: false`). |
 | `selftest` | Diagnostics | Executes deterministic in-memory native cryptographic + `BP7AN1`/`STMIX1`/`PIRQ1` self-tests. |
 
-### 11.3 Host Hardware Inspection & Pre-Flight Verification
+#### Embedded Tor Transport Bridge (`secure-transmit-tor`)
+Dispatched by [`tor_transport/src/main.rs`](tor_transport/src/main.rs) over anonymous `stdin`/`stdout` pipes:
 
-Interrogate host hardware posture (Secure Boot, VBS, HVCI, TPM 2.0 silicon, FIPS provider) before station initialization:
+| Mode Flag | Arguments | Purpose |
+| :--- | :--- | :--- |
+| `--mode client-auth-keygen` | `[--out-pk PATH] [--out-sk PATH]` | Generates Curve25519 `ClientAuthV3` descriptor keypair. |
+| `--mode responder` | `[--port 443] [--client-auth-pk KEY|PATH] [--require-restricted-discovery] [--quantum BYTES] [--tor-circuits 1..4] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]` | Hosts ephemeral Arti onion service with `vanguards = Full` and MILS quantum/circuit guards. |
+| `--mode initiator` | `--to <56-char>.onion:<port> [--auth-sk-file PATH | --auth-sk-stdin] [--quantum BYTES] [--tor-circuits 1..4] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]` | Connects over isolated Arti circuits without exposing localhost SOCKS5 ports. |
+
+#### Python Master Orchestrator (`secure_transmit_2027.py`)
+Pre-flight control, hardware inspection, and lab orchestration subcommands (`--help` lists global flags):
+
+| Subcommand | Role | Security Boundary |
+| :--- | :--- | :--- |
+| `check-hw` | Audits TPM 2.0, VBS/HVCI, Secure Boot, OpenSSL FIPS provider, and PKCS#11 HSM readiness (`--strict` enforces TS gates). | Fails closed if hardware/CMVP record missing in strict mode. |
+| `selftest` | Executes deterministic NIST Known-Answer Tests and CNSA 2.0 suite checks. | Offline self-diagnostic only. |
+| `keygen` | Provisions identity keys (PKCS#11 hardware custody preferred). | Refuses non-hardware shortcuts under `P2P_PRODUCTION=1`. |
+| `send` / `recv` | Orchestrated file send/receive (delegates production transit or restricted lab testbeds). | Blocks direct Python transit when `P2P_PRODUCTION=1`. |
+
+### 11.3 Host Hardware Inspection, FIPS/PKCS#11 & Pre-Flight Verification
+
+Interrogate host hardware posture (Secure Boot, VBS, HVCI, TPM 2.0 silicon, OpenSSL FIPS provider, and PKCS#11 middleware) before station initialization:
 
 ```bash
-# Execute pre-flight hardware inspection:
+# Execute pre-flight hardware inspection (--strict enforces TS physical hardware + CMVP gates):
 python secure_transmit_2027.py check-hw
 
 # Run host hardening audit script:
 python scripts/verify_host_hardening.py
 
-# Verify deployment readiness gate (99 PASS, 0 FAIL, 4 WARN on typical non-TPM/non-HSM lab workstation):
+# Verify advisory deployment readiness gate:
 python verify_deployment.py
 ```
+
+- **Windows PKCS#11 Discovery Order:** `rust_data_plane/src/auth.rs` and Python hardware adapters resolve PKCS#11 middleware dynamically via `P2P_HSM_LIBRARY` / `config_production.json`, searching vendor install directories (`libykcs11.dll` primary under `%ProgramFiles%\Yubico\Yubico PIV Tool\bin\` with sibling DLL path resolution, `ykcs11.dll` fallback, `opensc-pkcs11.dll`, `cryptoki.dll`).
+- **SoftHSM2 Testing Boundary:** `SoftHSM2` (`softhsm2-x64.dll` / `libsofthsm2.so`) is supported strictly for automated CI and non-production laboratory token testing; `P2P_PRODUCTION=1` refuses `SoftHSM2` fail-closed.
 
 ### 11.4 Generating Hardware-Backed Post-Quantum Credentials
 
@@ -1437,12 +1493,12 @@ To eliminate the CPython runtime memory boundary (immutable `bytes` retention in
   --headless
 ```
 
-#### Legacy Browser Web Console Vulnerabilities & Defense-in-Depth Hardening
+#### Browser Web Console Boundaries & Defense-in-Depth Hardening
 
-The interactive browser console (`launch_tactical_web.bat`, port 8443) runs via local HTTP/WebSockets, exposing workstations to browser memory retention, DOM-based attacks, and lacking hardware-backed smartcard mutual TLS.
+The interactive browser console (`launch_tactical_web.bat`, HTTPS port 8443) runs an internal development/diagnostic UI that cannot match native Rust memory sanitization, exposing browser runtimes to DOM/GC retention if enabled outside lab testing.
 **Production Safeguard & Hardening Implementation:**
 
-1. **Quarantine Fail-Closed Gate:** Quarantined to `--lab` mode only; strictly blocked fail-closed when `P2P_PRODUCTION=1`. High-assurance operational communications mandate native `secure-transmit`.
+1. **Quarantine Fail-Closed Gate:** Quarantined to `--lab` mode only (`https://127.0.0.1:8443`); strictly blocked fail-closed when `P2P_PRODUCTION=1`. High-assurance operational communications mandate native `secure-transmit`.
 2. **Strict mTLS 1.3 Smartcard Listener:** The web console server binds strictly to a TLS 1.3 mutual authentication listener (`CERT_REQUIRED`) requiring DoD / NIST SP 800-217 / FIPS 201-3 CAC / PIV client certificates carrying PIV Authentication OID `2.16.840.1.101.3.6.7`, clientAuth extended key usage, and digital signatures.
 3. **WebAuthn / FIDO2 Level 3 Hardware Security Key Verification:** All operator control actions (`/api/send`, `/api/eam`, `/api/zgdp`, `/api/cot`, `/api/diode/send`, `/api/zeroize`) require WebAuthn / FIDO2 Level 3 hardware security key presence verification (User Presence `UP=1`, User Verification `UV=1`, monotonic signature counter check, and cryptographic ECDSA P-256 signature verification over authenticator data and client data hash).
 4. **Strict Content Security Policy Level 3:** Enforces `default-src 'self'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' wss: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'` with zero external CDNs.
@@ -1473,7 +1529,7 @@ The native tactical terminal provides direct operator-to-operator text transit o
   --quantum 1232 \
   --callsign ALPHA-NORAD
 
-# Windows One-Click Tactical Station Launchers:
+# Automated Windows Tactical Station Launchers (Lab-mode scripts; pass --auth-sk-file so P2P_PRODUCTION=1 requires switching to --auth-tpm-sealed / --auth-pkcs11-label):
 start_tactical_alpha.bat   # Launches Node Alpha (Responder, NORAD)
 start_tactical_bravo.bat   # Launches Node Bravo (Initiator, Pentagon)
 ```
@@ -1503,21 +1559,21 @@ python tactical_operator_console.py
 # Launch automated non-interactive pre-deployment verification drill:
 python tactical_operator_console.py --drill
 
-# Launch Web Operations Telemetry Console (Lab Only; Port 8443):
+# Launch Web Operations Telemetry Console (Lab Only; HTTPS mTLS Port 8443; destroyer_tactical_p2p.py delegates as a shim to secure_p2p.py):
 python destroyer_tactical_p2p.py web --host 127.0.0.1 --port 8443
 ```
 
 ### 11.10 Hardware-Enforced Two-Person Integrity Dual-Smartcard Operations (`secure-transmit eam-*`)
 
-Deploying Emergency Action Messages (`/eam`) in production requires physical split-knowledge smartcard authorization:
+Deploying Emergency Action Messages (`/eam`) in production requires physical split-knowledge smartcard authorization (PIN arguments `--pin1`/`--pin2`/`--token*-pin` are rejected on the command line in production; supply PINs strictly via `--pin*-file` or `--pin*-stdin`):
 
 ```bash
-# Authorize EAM directive using two physical USB CCID smartcards:
+# Authorize EAM directive using two physical USB CCID smartcards (PINs loaded via restricted files):
 ./rust_data_plane/target/release/secure-transmit eam-auth-hw \
   --directive "EXECUTE-ALPHA-RETALIATORY-VECTOR" \
   --target "NMCC-COMMAND-NODE" \
-  --token1-slot 0 --token1-pin "123456" \
-  --token2-slot 1 --token2-pin "654321" \
+  --slot1 0 --pin1-file /run/secrets/officer1.pin \
+  --slot2 1 --pin2-file /run/secrets/officer2.pin \
   --max-skew-ms 2000
 
 # Verify inbound EAM package against Delta-t <= 2.0s temporal window, DirectiveHash, and site-provisioned officer roster:
@@ -1639,59 +1695,59 @@ In-repo audit reviews ([`docs/archive/AUDIT_REPORT_ST2027.md`](docs/archive/AUDI
 
 ## 13. Automated Verification Test Suite & Quality Gates
 
-The platform includes automated verification suites across Python, native Rust (`--no-default-features` and `--features lab-surfaces`), `tor_transport`, `ts_rt`, `sel4_mils_appliance`, DudeCT statistical timing tests, ProVerif symbolic models, and Linux Kani CBMC CI gates. Verified metrics (November 27, 2026) vs. external host/lab gates:
+The platform includes automated verification suites across Python, native Rust (`--no-default-features` and `--features lab-surfaces`), `tor_transport`, `ts_rt`, `sel4_mils_appliance`, DudeCT statistical timing tests, ProVerif symbolic models, and Linux Kani CBMC CI gates. Verified baseline targets (subject to local host hardware availability for `@live` tests):
 
 ```bash
-# 1. Full Non-Live Python Verification Suite (1990 passed, 30 platform/archive skipped, 26 @live deselected) & @live Hardware Probe Suite (26 passed prior to commit 5a4c900):
+# 1. Full Non-Live Python Verification Suite & @live Hardware Probe Suite (run both on target host):
 python -m pytest tests/ -q -m "not live"
 python -m pytest tests/ -q -m live
 
-# 2. Native Rust Data-Plane & Tor Transport Bridge Suites (340 tests under --no-default-features: 276 unit + 12 dudect_ct + 49 kani_harness + 2 mtu + 1 doc-test; plus 5 tests in tor_transport):
+# 2. Native Rust Data-Plane & Tor Transport Bridge Suites (355 pure-Rust --no-default-features tests [357 w/ python-ffi]; 9 tor_transport tests):
 cargo clippy --all-targets --manifest-path rust_data_plane/Cargo.toml -- -D warnings
 cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features
 cargo clippy --all-targets --manifest-path tor_transport/Cargo.toml -- -D warnings
 cargo test --manifest-path tor_transport/Cargo.toml --locked
 
-# 3. Stream, Embedded Tor Bridge Gates & Encrypted /doc Delivery Suite:
+# 3. Stream, Embedded Tor Bridge Gates & Encrypted /doc Delivery Suite (plus 6-file tactical suite = 81 tests):
 pytest tests/test_tor_and_stream_plane.py -v
 
-# 3. Volatile-Memory Security Core & seL4 MILS Spec Verification (ts_rt: 3 tests; seL4: 21 tests + 5/5 strict checks):
+# 4. Volatile-Memory Security Core & seL4 MILS Spec Verification (ts_rt: 3 tests; seL4: 21 tests + --strict checks):
 cargo test --manifest-path ts_rt/Cargo.toml
 cargo test --manifest-path sel4_mils_appliance/Cargo.toml
 python sel4_mils_appliance/validate_mils.py --strict
 
-# 4. Standalone Native Executable Integration Battery:
+# 5. Standalone Native Executable Integration Battery:
 pytest tests/test_rust_standalone_binary.py -v
 
-# 5. DudeCT Constant-Time Side-Channel Timing Verification (Rust: 12 tests; |t| < 4.5):
+# 6. DudeCT Constant-Time Side-Channel Timing Verification (Rust: 12 tests; |t| < 4.5):
 cargo test --manifest-path rust_data_plane/Cargo.toml --test dudect_ct
 pytest tests/test_dudect_timing_analysis.py -v
 
-# 6. Transport Anonymity, Dual-Smartcard TPI, Runtime Boundaries & Host Posture Suites:
+# 7. Transport Anonymity, Dual-Smartcard TPI, Runtime Boundaries & Host Posture Suites:
 pytest tests/test_transport_anonymity.py \
        tests/test_hardware_tpi_dual_smartcard.py \
        tests/test_runtime_memory_and_web_console.py \
        tests/test_hardware_dependencies_and_isolation.py \
        tests/test_production_tier5_session_config_audit.py -v
 
-# 7. Truth-in-Claims & Regulatory Honest Disclosures Gate (6 checks):
+# 8. Truth-in-Claims & Regulatory Honest Disclosures Gate:
 pytest tests/test_docs_truth_in_claims.py -v
 
-# 8. Master Defense Self-Test Runner & Hardware Assessment (local developer gate; requires ProVerif >= 2.05):
+# 9. Master Defense Self-Test Runner & Hardware Assessment (local developer gate; requires ProVerif >= 2.05):
 python scripts/run_defense_audit.py
 python scripts/verify_hardware_security.py
 
-# 9. Reproducible Build & Supply-Chain Audit (58 source modules, 29 OSV/signed-mirror packages, 0 HIGH/MEDIUM Bandit):
+# 10. Reproducible Build & Supply-Chain Audit (63 audited source modules, OSV/signed-mirror packages, 0 HIGH/MEDIUM Bandit):
 python scripts/verify_reproducible_build.py
 python scripts/audit_pins.py --offline --require-signature
 
-# 10. Pre-Flight Deployment Advisory Gate (99 PASS, 0 FAIL, 4 WARN on lab host lacking HW TPM NV / Dual CCID / SecureBoot / Dual NIC):
+# 11. Pre-Flight Deployment Advisory Gate:
 python verify_deployment.py
 
-# 11. FIPS 140-3 CMT Laboratory & AO Submittal Packet Verification (14/14 Artifacts):
+# 12. FIPS 140-3 CMT Laboratory & AO Submittal Packet Verification (14/14 Artifacts):
 python scripts/package_cmt_laboratory_submittal.py --verify
 
-# 12. Advanced Tactical Defense Batteries (Phases A through L) & SMT Contracts:
+# 13. Advanced Tactical Defense Batteries (Phases A through L) & SMT Contracts:
 pytest tests/test_sel4_mils_spec.py \
        tests/test_hardware_enclave_custody.py \
        tests/test_pqc_multi_assumption_combiner.py \
@@ -1706,6 +1762,17 @@ pytest tests/test_sel4_mils_spec.py \
        tests/test_visual_airgap_transceiver.py -v
 python scripts/verify_mathematical_contracts.py --export-smt
 ```
+
+### 13.1 Verification Cross-Reference Matrix (VCRM, MIL-STD-961E)
+
+| Requirement / Control Family | Specification Reference | Verification Method | Primary Test / Audit Target |
+| :--- | :--- | :--- | :--- |
+| CNSA 2.0 Primitives (`ML-KEM-1024`, `ML-DSA-87`, `AES-256-GCM`, `SHA-384`) | Sections 3, 12 | Analysis + Test | `test_noise_pq_purity.py`, `cargo test --no-default-features` |
+| Constant-Time Execution & Memory Zeroization | Sections 3.10, 5.4, 5.5 | Inspection + Test | `cargo test --test dudect_ct`, `cargo test --manifest-path ts_rt/Cargo.toml` |
+| Replay Protection & Nonce Domain Separation | Sections 3.11, 8 | Formal Proof + Test | `kani-proofs.yml`, `tests/test_gcm_nonce_durability.py` |
+| Symbolic Handshake Secrecy & PCS Recovery | Section 9 | Formal Model (`ProVerif`) | `docs/formal/check.sh --strict`, `tests/test_proverif_st2027.py` |
+| Hardware Custody, FIPS/CMVP & Production Gates | Sections 0, 5.1-5.9, 11.3 | Test + Demonstration | `tests/test_fips_and_pkcs11_readiness.py`, `secure_transmit_2027.py check-hw --strict` |
+| Supply-Chain Pinning & Truth-in-Claims | Sections 0, 12.1, 14 | Inspection + Test | `scripts/verify_reproducible_build.py`, `tests/test_docs_truth_in_claims.py` |
 
 ---
 
@@ -1722,6 +1789,15 @@ In compliance with defense engineering ethics, the following boundaries are expl
 ---
 
 ## 15. Primary References & Standard Specifications
+
+### 15.1 Order of Precedence
+
+In the event of any conflict between documents or artifacts in this repository baseline:
+
+1. Enforced production software gates and compile-time policies (`rust_data_plane/src/main.rs`, `rust_data_plane/src/policy.rs`, `production_gate.py`, `ts_hw_layer.py`, `cnsa_purity.py`) supersede documentation prose.
+2. Section 0 Evaluator Disclosures & Section 14 Residual Risk Register in `README.md` supersede higher-level architectural summaries.
+3. Authoritative module specifications (`docs/FIPS_140_3_SECURITY_POLICY.md`, `docs/ST2027_SPECIFICATION.md`, `docs/formal/`) govern component behavior ahead of operational quick-start checklists (`docs/SOP.md`, `docs/CONOPS_TACTICAL_DEPLOYMENT.md`).
+4. Normative external standards (NSA CNSA 2.0, NIST FIPS 203/204/205/140-3, IETF RFCs) govern target compliance definitions.
 
 1. **National Security Agency (NSA):** *Announcing the Commercial National Security Algorithm Suite 2.0 (CNSA 2.0)*, Cybersecurity Advisory, Sept 2022.
 2. **National Institute of Standards and Technology (NIST):**
@@ -1771,3 +1847,34 @@ In compliance with defense engineering ethics, the following boundaries are expl
 
 - **License:** MIT License — Authorized for defense, national security research, and governmental evaluation.
 - **Attribution:** Developed for high-assurance communications under the Secure Transmit 2027 research program.
+
+---
+
+## 17. Acronyms & Definitions
+
+| Acronym | Expanded Term |
+| :--- | :--- |
+| **AO** | Authorizing Official |
+| **ATO** | Authority to Operate |
+| **CBR** | Constant Bit Rate |
+| **CMVP** | Cryptographic Module Validation Program (NIST) |
+| **CNSA 2.0** | Commercial National Security Algorithm Suite 2.0 (NSA) |
+| **CoT** | Cursor-on-Target (MIL-STD-6090) |
+| **DDIL** | Denied, Degraded, Intermittent, and Limited |
+| **DTN** | Delay-Tolerant Networking (RFC 9171 Bundle Protocol v7) |
+| **EAM** | Emergency Action Message |
+| **FEC** | Forward Error Correction |
+| **FIPS** | Federal Information Processing Standard |
+| **GPA** | Global Passive Adversary |
+| **HVCI** | Hypervisor-Protected Code Integrity |
+| **KEX** | Key Exchange |
+| **MILS** | Multiple Independent Levels of Security |
+| **MLS** | Multi-Level Security |
+| **NC3** | Nuclear Command, Control, and Communications |
+| **NSS** | National Security Systems |
+| **PCS** | Post-Compromise Security |
+| **PKCS#11** | Public-Key Cryptography Standard #11 (Cryptoki) |
+| **SCIF** | Sensitive Compartmented Information Facility |
+| **TPI** | Two-Person Integrity (DoD Directive S-5210.41M) |
+| **VBS** | Virtualization-Based Security |
+| **VCRM** | Verification Cross-Reference Matrix |

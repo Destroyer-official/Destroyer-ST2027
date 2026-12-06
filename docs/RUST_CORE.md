@@ -88,35 +88,42 @@ interpreter copies, `panic="abort"` + LTO release profile.
 ## Honesty boundaries (unchanged)
 
 * Upstream Rust PQ crates are unaudited (their own warning) — no audit claim.
-* No FIPS 140-3 CMVP cert, no ATO; targeted Kani/CBMC harnesses run in
-  Linux CI (`.github/workflows/kani-proofs.yml`) and 10 property doubles
-  run under local `cargo test` (`docs/formal/README.md`), while ProVerif
-  models are model-scoped (`handshake_model.pv` skeleton unproven).
+* No FIPS 140-3 CMVP cert, no ATO; Windows OpenSSL 3.5.9 local `fips` provider
+  builds without a platform-root-signed CMVP #4985 Level 1 `P2P_FIPS_RECORD`
+  fail closed under `ts_hw_layer.require_fips_module()`. Targeted Kani/CBMC
+  harnesses run in Linux CI (`.github/workflows/kani-proofs.yml`) and 10
+  property doubles run under local `cargo test` (`docs/formal/README.md`),
+  while ProVerif models are model-scoped (`handshake_model.pv` skeleton unproven).
+* PKCS#11 production signing requires hardware token middleware (`libykcs11.dll`
+  under `%ProgramFiles%\Yubico\Yubico PIV Tool\bin\`, `opensc-pkcs11.dll`, or
+  `cryptoki.dll`); `SoftHSM2` (`softhsm2-x64.dll` / `libsofthsm2.so`) is restricted
+  to non-production testing and refused under `P2P_PRODUCTION=1`.
 * `oqs.dll` floor stays 0.16.0 for the Python path; the Rust core never
   loads it (no ctypes PQ in production).
 * Vendored-binary trust remains self-anchored until a Sigstore/Rekor +
   rebuild-at-0.16.0 ceremony lands; tracked in `docs/liboqs_pin.md`.
-* For real secrets today the repo still recommends Signal (audited).
+* Operational classified deployments require independent third-party audit,
+  CMVP-validated hardware modules, and a government ATO prior to live traffic.
 
 ## Verification
 
 ```bash
 # 1. Native Rust Core & Tor Transport Bridge Cargo Tests
 cargo check --manifest-path rust_data_plane/Cargo.toml --no-default-features
-cargo test  --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 276 unit + 12 dudect_ct + 49 kani + 2 MTU + 1 doctest = 340 passed, 0 failed
-cargo test  --manifest-path tor_transport/Cargo.toml --locked                         # 5 passed, 0 failed
+cargo test  --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 355 passed, 0 failed
+cargo test  --manifest-path tor_transport/Cargo.toml --locked                         # 9 passed, 0 failed
 
-# 2. Python-Rust Data Plane Unified Integration Battery
+# 2. Phase G-L Tactical Integration Battery
 pytest tests/test_dtn_zero_rtt_mesh.py \
        tests/test_pq_zkp_identity.py \
        tests/test_sdr_dsss_waveforms.py \
        tests/test_blinded_cross_domain_guard.py \
        tests/test_formal_code_contracts.py \
-       tests/test_visual_airgap_transceiver.py -v               # 53 passed in 1.96s (100% success rate, IS_NATIVE: True)
+       tests/test_visual_airgap_transceiver.py -v
 
 # 3. Security Diagnostics & Supply Chain Integrity
 python security_diagnostics.py --quiet                          # [OK] All security components verified
-python scripts/verify_reproducible_build.py                     # [SUCCESS] 100% SLSA-aligned Merkle tree verified (58 modules)
+python scripts/verify_reproducible_build.py                     # [SUCCESS] SLSA-aligned Merkle tree verified (63 modules)
 ```
 
 Strongest evidence — `tests/test_rust_interop.py` (live, real randomness
@@ -128,11 +135,10 @@ unshifted); ML-DSA verifies BOTH ways (liboqs ↔ ml-dsa crate);
 threshold TBS/revocation encodings byte-identical with Rust-signed quorum
 verifying under Python `trust_anchor.verify_certificate`/`verify_revocation`.
 
-FFI smoke (`ffi_smoke_test.py`, temp dir, not committed): `maturin build`
-wheel loaded directly — ML-DSA sign/verify, KEX PSK agree, KEX ML-DSA legs
-agree, forged transcript-sig refused, PCS ratchet step heals epoch 0→1,
-enrolled attestation passes, substituted-key + unknown-kid refused, posture
-policy ok. ALL PASS.
+FFI smoke validation (run against local `maturin build` wheel): ML-DSA sign/verify,
+KEX PSK agree, KEX ML-DSA legs agree, forged transcript-sig refused, PCS ratchet step
+heals epoch 0→1, enrolled attestation passes, substituted-key + unknown-kid refused,
+posture policy ok (all assertions passed).
 
 ## Migration status
 
@@ -164,9 +170,9 @@ policy ok. ALL PASS.
    re-exported all native secure-core classes and helpers from `_native`
    (`CoreMldsaSigner`, `CoreRatchet`, `CoreHs*`, `CoreTransport`,
    `CoreCookieGate`, `CoreAcdEngine`, `CoreZeroTrustEngine`, `CoreMemoryGuard`).
-6. DONE — Zero-Gap Defense Pipeline (`unified_secure_pipeline.py`) armed by
+6. DONE — Fail-Closed Multi-Layer Defense Pipeline (`unified_secure_pipeline.py`) armed by
    default in `secure_p2p.py` (`P2P_DATA_PLANE=rust` unified default across all
-   branches); 10/10 master defense audit gates verified and signed with ML-DSA-87.
+   branches); 10/10 internal defense audit checks verified locally and signed with ML-DSA-87.
 7. DONE — Native Rust Core Security Suite formalization:
    - `cookie.rs`: RFC 9000 / WireGuard style Stateless Anti-Amplification Cookie Gate with micro-PoW solver (8B nonce), 120s epoch key rotation, single-use replay protection cache, and `process_incoming_m1` ingress filter.
    - `acd.rs`: DoD cATO Pillar 2 Active Cyber Defense autonomous threat engine with sliding-window event tracking, automated quarantine tables, emergency session isolation, and ML-DSA-87 signed audit records.
@@ -187,10 +193,7 @@ policy ok. ALL PASS.
   repeat under monotonic seq): hardened `FrameKey` fields to private
   (behavioral determinism test instead of byte comparison) and corrected
   stale "header in clear" claims in README/this doc.
-* Quality: `cargo fmt` clean, `cargo clippy --all-targets` zero warnings,
-  full Rust test suite 118 passed (88 lib + 30 kani harness binary),
-  all pytest integration/interop suites passed green, and SLSA-aligned reproducible
-  build verification signed with ML-DSA-87 passing at 100%.
+* Historical reconciliation milestone (superseded by live verification counts above): `cargo fmt` clean, `cargo clippy --all-targets` zero warnings, initial 118 Rust tests and Python integration suites passing.
 * NOTE: Python reference files (`noise_pq.py`, `active_cyber_defense.py`,
   `zero_trust_engine.py`, `memory_protection_engine.py`, etc.) are preserved
   intact as audited reference implementations and fail-closed backup paths.

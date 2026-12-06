@@ -8,7 +8,7 @@
 
 ## 1. Executive Summary: Architectural Boundaries & Operational Threat Models
 
-Consumer messaging applications (such as Signal and WhatsApp) are engineered for consumer convenience, asynchronous delivery across mobile cellular networks, and smartphone battery conservation. Signal is the gold standard for personal and commercial end-to-end encrypted messaging, backed by extensive public peer review, formal verification of PQXDH, and modern post-quantum post-compromise security via the Sparse Post-Quantum Ratchet (SPQR) and Triple Ratchet designs. For general mobile messaging, Signal is explicitly recommended.
+Consumer messaging applications (such as Signal and WhatsApp) are engineered for consumer convenience, asynchronous delivery across mobile cellular networks, and smartphone battery conservation. Signal serves as an established open reference for personal and commercial end-to-end encrypted messaging, backed by extensive public peer review, formal verification of PQXDH, and modern post-quantum post-compromise security via the Sparse Post-Quantum Ratchet (SPQR) and Triple Ratchet designs. For general mobile messaging, Signal is explicitly recommended.
 
 However, high-consequence command-and-control (C2), isolated tactical enclaves, and strict profile cross-domain intelligence dissemination operate under fundamentally different operational constraints and threat models:
 
@@ -42,7 +42,7 @@ However, high-consequence command-and-control (C2), isolated tactical enclaves, 
 
 ### Pillar 1: Unidirectional Simplex Optical Data Diode Transit
 * **The Operational Requirement:** Cross-domain security boundaries require moving files from lower-classification or external networks into secure enclaves without any reverse data path.
-* **The ST2027 Implementation:** ST2027 implements a unidirectional simplex communication channel. The transmitter sends UDP datagrams over a physical optical cable where the return fiber is absent. To guarantee reliability without ACKs, ST2027 incorporates a **Galois Field $GF(2^8)$ Cauchy-Reed-Solomon Forward Error Correction (FEC)** engine (`rust_data_plane/src/fec.rs`).
+* **The ST2027 Implementation:** ST2027 implements a unidirectional simplex communication channel. The transmitter sends UDP datagrams over a physical optical cable where the return fiber is absent. To provide erasure recovery without ACKs, ST2027 incorporates a **Galois Field $GF(2^8)$ Cauchy-Reed-Solomon Forward Error Correction (FEC)** engine (`rust_data_plane/src/fec.rs`).
   - Files are split into $K$ systematic data chunks and encoded into $M$ Cauchy parity chunks.
   - The receiver reconstructs the exact payload from **ANY $K$ chunks out of $K+M$**, allowing resilient transmission through packet drop rates exceeding 25% without ever sending a single reverse bit.
 

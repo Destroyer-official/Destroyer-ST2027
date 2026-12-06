@@ -1,5 +1,12 @@
 # Sovereign Secure Communications Architecture — Documentation Index
 
+```text
+Document Identifier   : DOC-ST2027-INDEX-2027.2
+Standard Practice     : Aligned with MIL-STD-961E Content Architecture & Format
+Classification Marking: UNCLASSIFIED // DEFENSE TECHNICAL RECORD
+Operational Baseline  : Baseline 2027.2 (Controlled Pre-Evaluation Baseline)
+```
+
 This directory contains the engineering specifications, operational doctrine, compliance targets, and formal verification proofs for the **2027 Sovereign Post-Quantum Defense Communications Engine**.
 
 Every behavior stated in this documentation tree maps to verified source code (`file:line`). All claims maintain strict fidelity to engineering reality: **software gating logic is clearly delineated from physical hardware and facility accreditation requirements**.
@@ -21,7 +28,11 @@ docs/
 ├── SOVEREIGN_MILITARY_TRANSIT_SPEC_AND_PLAN.md # Master engineering specification & state machines
 ├── COMPETITOR_ANALYSIS_AND_SOVEREIGN_SUPERIORITY.md # Defense architecture comparative analysis vs Signal/CDS
 ├── PHASES_G_THROUGH_L_TACTICAL_DATA_PLANE_SPEC.md # Tactical Data Plane Technical Specification (Phases G–L)
-├── ST2027_SPEC.md                           # Top-Secret sovereign transport specification & wire formats
+├── SEL4_EAL6_PLUS_SOVEREIGN_APPLIANCE_SPEC.md # seL4 Microkit / MILS Sovereign Appliance Target Specification
+├── ST2027_SPEC.md                           # Wire frame formats, drift-compensated pacing, Shannon entropy spec
+├── ST2027_SPECIFICATION.md                  # Consolidated protocol baseline & cryptographic control specification
+├── ST2027_HARDENING_ROADMAP.md              # Phased defensive hardening roadmap & control milestones
+├── ST2027_MUTUAL_AUTH_HARDENING.md          # Mutual ML-DSA-87 / PKCS#11 / TPM identity binding specification
 ├── ST2027_RESEARCH_SOURCES_2026-09-30.md    # Academic research citations, RFCs, and literature survey
 ├── DEFENSE_HARDENING_MASTER_PLAN.md         # Strategic defense hardening roadmap & verification criteria
 ├── OPEN_INTERNET_HARDENING_PLAN.md          # Sovereign Direct IPv6 P2P Transport & Hardening Blueprint
@@ -29,6 +40,8 @@ docs/
 ├── RESTRUCTURE_PLAN.md                      # Codebase restructuring & legacy testbed quarantine plan
 ├── EVALUATION_DOSSIER.md                    # Formal defense evaluation dossier for accredited lab testing
 ├── CONOPS_TACTICAL_DEPLOYMENT.md            # Tactical concept of operations in DDIL environments
+├── archive/                                 # Historical forensic audit reports & remediation records
+├── audit/                                   # Machine-readable audit triage & finding closure ledgers
 ├── architecture/
 │   └── TOR_EPHEMERAL_2027_PLAN.md           # As-built architecture: embedded Arti Tor v3 + Tamaraw 496B/994B shaper
 ├── FIPS_140_3_SECURITY_POLICY.md            # FIPS 140-3 Cryptographic Module Security Policy (CMSP target)
@@ -47,6 +60,8 @@ docs/
 │   ├── README.md                            # Formal verification architecture & proof index
 │   ├── HAKE_SECURITY_PROOF.md               # Computational reduction & security proof notes
 │   ├── check.py / check.sh                  # ProVerif verification harness runners
+│   ├── formal_verification_certificate.json # Signed formal verification attestation manifest
+│   ├── formal_verification_certificate.json.sha512 # SHA-512 detached digest for formal manifest
 │   ├── st2027_handshake.pv                  # ProVerif model: hybrid secrecy & mutual auth proof
 │   ├── st2027_kex_auth.pv                   # ProVerif model: ML-DSA-87 + transcript binding
 │   ├── st2027_pcs.pv                        # ProVerif model: post-compromise security (PCS) healing
@@ -102,9 +117,9 @@ The modern 2027 production target is orchestrated by [`secure_transmit_2027.py`]
 
 ## 3. Operational Standards & Verification Traceability
 
-### A. Automated Test Gates (100% Pass)
+### A. Automated Verification Gates
 
-The codebase is validated by the full automated battery (Python suites plus 346 pure-Rust `--no-default-features` tests — 282 library unit tests + 12 DudeCT timing tests + 49 Kani/property harness tests + 2 MTU framing tests + 1 doc-test — plus 2 PyO3 FFI `SecureEngine` unit tests under `--features python-ffi` and 7 tests in `tor_transport`; 8 `#[kani::proof]` harnesses executed under CBMC in Linux CI via `kani-proofs.yml`) maintaining zero regressions:
+The codebase is validated by the automated verification battery: Python suites plus **355** pure-Rust `--no-default-features` tests (**357** total including 2 PyO3 FFI `SecureEngine` tests under `--features python-ffi`), **9** tests in `tor_transport`, **3** tests in `ts_rt`, and **21** tests in `sel4_mils_appliance`; 8 `#[kani::proof]` harnesses execute under CBMC in Linux CI via `kani-proofs.yml`:
 
 ```bash
 # Execute the unified 2027 Top-Secret + Tor/stream test battery

@@ -1,6 +1,6 @@
 # TPM / HSM hardware setup (Linux + Windows)
 
-Goal: make the machine's TPM/HSM actually USED, not merely detected.
+Goal: configure and enforce hardware TPM 2.0, FIPS provider, and PKCS#11 custody rather than passive detection fallback.
 Default posture is software-only (all native probes gated off); each
 section below shows how to opt a host in and how to verify it.
 
@@ -58,6 +58,20 @@ AES-GCM + 0600.
    provider `windows_cng` (not `windows_cng_file_fallback`); RSA keygen
    persists via Platform KSP (AES keys are NOT persistable there —
    routed to logged software fallback by design).
+5. **Windows PKCS#11 Middleware & SoftHSM2 Boundary:**
+   - Primary hardware PIV token DLL: `libykcs11.dll` (resolved dynamically under
+     `%ProgramFiles%\Yubico\Yubico PIV Tool\bin\` with sibling DLL path resolution),
+     with `ykcs11.dll` fallback, `opensc-pkcs11.dll`, and `cryptoki.dll`.
+   - `SoftHSM2` (`softhsm2-x64.dll` via `P2P_HSM_LIBRARY`) is supported strictly for
+     automated CI and non-production laboratory token testing; setting `P2P_PRODUCTION=1`
+     refuses `SoftHSM2` fail-closed.
+6. **Windows OpenSSL 3.5.9 FIPS Module & CMVP #4985 Boundary:**
+   - Local OpenSSL 3.5.9 FIPS builds deploy `fips.dll`, `fipsmodule.cnf`, and
+     `OPENSSL_CONF` (`openssl_cnsa2_posture.cnf` / `deploy/openssl_cnsa.cnf`).
+   - Although the `fips` provider activates on host probes, local builds without a
+     platform-root-signed CMVP #4985 Level 1 validation record (`P2P_FIPS_RECORD`)
+     are refused fail-closed by `ts_hw_layer.require_fips_module()` under strict
+     Top-Secret authorization (`secure_transmit_2027.py check-hw --strict`).
 
 ## Precedence (both OSes)
 
@@ -68,7 +82,7 @@ TBS TPM2_GetRandom → TPM ESAPI (Linux, `tpmrm0` first) → PKCS#11 → `secret
 Provider labels never claim hardware on fallback paths
 (`*_file_fallback`, `DEGRADED_SECONDARY_SIMULATION`).
 
-## Direct provider APIs (F-batch)
+## Direct Provider APIs
 
 - Windows: `_windows_tbs_get_random(n)` (TPM2_GetRandom via TBS;
   the old `Tbsi_GetRandom` alias never existed and disabled TBS
@@ -93,7 +107,7 @@ Provider labels never claim hardware on fallback paths
 
 To ensure cryptographic compliance under DoD 5210.41M and NIST SP 800-161:
 1. **Operator PIN Precedence:**
-   - Explicit CLI parameter (`--token1-pin`, `--token2-pin`) > Environment variables (`P2P_HSM_PIN`, `P2P_PKCS11_PIN`, `P2P_TOKEN1_PIN`).
+   - Production CLI rejects plaintext PIN flags (`--pin1`, `--pin2`, `--token1-pin`, `--token2-pin`) to prevent process-listing exposure; supply PINs strictly via `--pin1-file`/`--pin2-file` or `--pin1-stdin`/`--pin2-stdin` (or environment variables `P2P_HSM_PIN`, `P2P_PKCS11_PIN`, `P2P_TOKEN1_PIN` in non-production harnesses).
    - In production mode (`P2P_PRODUCTION=1`), default or hardcoded PINs (`1234`, `123456`) are strictly rejected fail-closed.
 2. **Lockout Policy & Retries:**
    - Cryptographic smartcards enforce hardware retry caps (typically 3 attempts). Exceeding this limit returns `CKR_PIN_LOCKED`, locking the cryptographic silicon until physical security officer unblocking.
@@ -105,7 +119,7 @@ To ensure cryptographic compliance under DoD 5210.41M and NIST SP 800-161:
   rebuild with `maturin develop -r -m rust_data_plane/Cargo.toml`.
 - `Win32 exception ... IUnknown` in old runs: fixed by gating
   (2026-09-19); never re-enable unguarded COM in threads/`__del__`.
-- `tpm2_pcrread` empty output: bank name wrong — code now uses `sha256`.
+- `tpm2_pcrread` empty output: incompatible PCR bank selector — implementation now queries `sha256`.
 - Slow first key ops on Windows: McEliece-8192128f keygen is seconds;
   deferred to first use by design.
 

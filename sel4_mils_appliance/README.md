@@ -1,8 +1,9 @@
 # Formal seL4 Microkit MILS Domain Separation Architecture
 
-**Target Security Standard:** Common Criteria EAL6+ / EAL7 Equivalent (Formal Binary Verification), NSA CNSA Suite 2.0, FIPS 140-3 Level 4  
+**Target Security Standard:** Common Criteria EAL6+ / EAL7 Equivalent (Target), NSA CNSA Suite 2.0, FIPS 140-3 Level 4 (Target)  
+**Pre-Evaluation Disclosure:** *Pre-evaluation architecture and simulation specification only; neither Common Criteria EAL6+/EAL7 nor FIPS 140-3 Level 4 laboratory certification nor a government ATO is held or claimed.*  
 **Component Execution Framework:** seL4 Microkit with `no_std` Ferrocene-Qualified Rust Protection Domains  
-**Security Invariant:** Mathematical guarantee of zero direct communication between RED (plaintext) and BLACK (network) domains. Complete immunity to monolithic OS kernel vulnerabilities.
+**Security Invariant:** Formal capability-based isolation invariant forbidding direct communication between RED (plaintext) and BLACK (network) domains in the Microkit topology specification, eliminating monolithic OS kernel attack surfaces when instantiated on a verified seL4 microkernel.
 
 ---
 
@@ -56,7 +57,7 @@ The **seL4 MILS Appliance** enforces physical and mathematical isolation across 
 
 1. **Zero RED-to-BLACK Channel (Non-Bypassability)**:
    $$\text{Endpoints}(\text{RED}) \cap \text{Endpoints}(\text{BLACK}) = \emptyset$$
-   The seL4 capability system assigns zero shared memory and zero IPC notification endpoints between the RED domain and the BLACK domain. Direct data transmission between RED and BLACK is mathematically impossible under the seL4 formal proof.
+   The seL4 capability system assigns zero shared memory and zero IPC notification endpoints between the RED domain and the BLACK domain. Under the seL4 kernel isolation proof and a verified `system.xml` capability configuration, direct data transmission between RED and BLACK is disallowed by construction.
 2. **Shared Memory Partitioning**:
    $$\text{Map}(\text{RED}) \cap \text{Map}(\text{BLACK}) = \emptyset$$
    RED maps only `red_crypto_ring`. BLACK maps only `crypto_black_ring`. No physical memory frame is simultaneously mapped into both domains.
@@ -218,7 +219,7 @@ Verified invariants:
 9. `test_fail_closed_negative_mutations`: Negative tests with mutated invalid topologies.
 10. `test_rust_no_std_static_invariants`: Bare-metal `#![no_std]` and `#![no_main]` verification.
 11. `test_rust_crates_compile_cleanly`: Clean compilation across all domains.
-12. `test_rust_unit_tests_pass`: Subprocess execution of 18 bare-metal unit tests.
+12. `test_rust_unit_tests_pass`: Subprocess execution of 21 bare-metal unit tests (`8` black + `7` crypto + `6` red).
 13. `test_bell_lapadula_information_flow_lattice`: Multilevel security label validation.
 14. `test_channel_id_integrity_and_bounds`: Microkit channel IDs strictly bounded in [1, 63].
 15. `test_sovereign_appliance_node_integration`: End-to-end integration with SovereignApplianceNode.
@@ -240,7 +241,7 @@ python sel4_mils_appliance/validate_mils.py --xml sel4_mils_appliance/system.xml
 ```
 
 ### 6.3 Bare-Metal Rust Test Suite (`cargo test`)
-Executes 18 SPSC zero-copy ring buffer unit tests, wrap-around stress tests, MAC verification, and crypto mediation in Rust:
+Executes 21 SPSC zero-copy ring buffer unit tests (`8` black, `7` crypto, `6` red), wrap-around stress tests, MAC verification, and crypto mediation in Rust:
 ```bash
 cargo test --manifest-path sel4_mils_appliance/Cargo.toml
 ```

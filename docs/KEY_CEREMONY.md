@@ -15,7 +15,11 @@ cycles) at a 3-of-5 quorum with ML-DSA-87 (FIPS 204) keys.
 | System Administrator (SA) | 1 | air-gapped host, clock, media |
 
 No single person ever holds quorum. HSM activation requires 3 of 5
-custodian credentials in the room (Tier-4 equivalent).
+custodian credentials in the room (Tier-4 equivalent; production PKCS#11
+custody uses vendor hardware tokens such as `libykcs11.dll`,
+`opensc-pkcs11.dll`, or `cryptoki.dll`, whereas `SoftHSM2`
+`softhsm2-x64.dll`/`libsofthsm2.so` is test-only and refused under
+`P2P_PRODUCTION=1`).
 
 ## Quorum mapping to code
 

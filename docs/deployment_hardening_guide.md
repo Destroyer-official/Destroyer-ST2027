@@ -54,14 +54,14 @@ python scripts/sign_boot_config.py --config config_production.json --pub-out cer
 
 Emits `config_production.json.mldsa87.sig` + `.mldsa87.pub` (or `--pub-out`) + `.dsse` (DSSEv1 PAE, `ML-DSA-87`). Prints `sha512(pub)` fingerprint: pin via QR/paper. Verify with `ConfigManager.verify_config_signature()`. Missing/bad sig = fail-closed abort.
 
-## 4. DLL + deployment verify
+## 4. DLL, FIPS & deployment verify
 
 ```sh
-python deploy_production.py --check-only
+python scripts/deploy_production.py --check-only
 python verify_deployment.py
 ```
 
-Checks: `oqs.dll` / `libsodium.dll` present, Ed25519 sig (`.sig` + `.pub`) over raw DLL bytes, hash file (`.hashes`) match, `P2P_REQUIRE_SIGNED_DHT` / `P2P_FAIL_ON_SOFTWARE_FALLBACK` not weakened, no `P2P_ALLOW_*`/`P2P_DISABLE_*` overrides. Any FAIL = do not deploy. Baseline written to `notupload/backup/baseline_verification.json`.
+Checks: `oqs.dll` / `libsodium.dll` present, Ed25519 sig (`.sig` + `.pub`) over raw DLL bytes, hash file (`.hashes`) match, OpenSSL 3.5.9 `fips` provider + CMVP #4985 Level 1 `P2P_FIPS_RECORD` check (`check-hw --strict`), hardware PKCS#11 middleware (`libykcs11.dll`, `opensc-pkcs11.dll`, `cryptoki.dll`; `SoftHSM2` `softhsm2-x64.dll` refused fail-closed under `P2P_PRODUCTION=1`), `P2P_REQUIRE_SIGNED_DHT` / `P2P_FAIL_ON_SOFTWARE_FALLBACK` not weakened, no `P2P_ALLOW_*`/`P2P_DISABLE_*` overrides. Any FAIL = do not deploy. Baseline written to `notupload/backup/baseline_verification.json`.
 
 ## 5. Air-gap bundle flow
 

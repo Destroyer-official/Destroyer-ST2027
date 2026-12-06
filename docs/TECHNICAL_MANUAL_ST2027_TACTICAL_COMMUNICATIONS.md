@@ -4,7 +4,8 @@
 
 ```
 Document Identification : TM-ST2027-OPS-SEC-2027.1
-Classification Marking   : UNCLASSIFIED // DEFENSE TECHNICAL RECORD
+Classification Marking  : UNCLASSIFIED // DEFENSE TECHNICAL RECORD
+Evaluation Disclosure   : Pre-Evaluation Engineering Baseline (No CMVP Cert or Government ATO)
 Supersedes              : All prior draft communications memoranda
 Target Doctrine         : NSA Commercial National Security Algorithm (CNSA) Suite 2.0
 Hardware Root of Trust  : Win32 TBS TPM 2.0 Physical PCR Quoting & NVRAM Monotonic Counter
@@ -42,7 +43,7 @@ To maintain strict truth-in-claims and prevent misrepresentation during formal a
 
 ---
 
-## 2. Operational Topologies and Deployment Matrices ("Where Use & When Use")
+## 2. Operational Topologies and Deployment Matrices (Operational Environments)
 
 ST2027 operates across six distinct operational environments. Each environment employs a tailored combination of transport protocols, cryptographic policies, and hardware verification gates:
 
@@ -88,12 +89,12 @@ ST2027 operates across six distinct operational environments. Each environment e
 
 #### Topology 2: Public WAN (Adversarial Public Internet)
 - **Where Used:** Communications traversing commercial internet, unclassified telecom backbones, or untrusted commercial ISP networks.
-- **Transport Behavior:** Operates exclusively via **Tor v3 Onion Services over TCP SOCKS5**. UDP datagrams are never routed through commercial internet without Tor encapsulation.
+- **Transport Behavior:** Operates exclusively via privilege-separated embedded **Arti Tor v3** (`secure-transmit-tor`) over anonymous `stdin`/`stdout` IPC pipes (`ClientAuthV3` Restricted Discovery). Direct commercial UDP datagrams are blocked unless routed through the anonymity bridge.
 - **Fail-Closed Condition:** If Tor daemon socket is unreachable or if host IP address leaks beyond localhost, the network transport driver initiates immediate fail-closed termination.
 
 #### Topology 3: Cross-Domain Boundary (RED-to-BLACK Simplex Transfer)
 - **Where Used:** Interfaces between classified RED processing enclaves and unclassified BLACK transmission channels.
-- **Transport Behavior:** Employs physical simplex optical fiber. Return RX fiber is physically severed. Data integrity is guaranteed via Cauchy-Reed-Solomon GF($2^8$) Forward Error Correction (FEC).
+- **Transport Behavior:** Employs physical simplex optical fiber. Return RX fiber is physically severed. Erasure recovery uses Cauchy-Reed-Solomon GF($2^8$) Forward Error Correction (FEC, $K=8, M=4$).
 - **Fail-Closed Condition:** The software layer rejects any bidirectional protocol handshake; transmission is purely uni-directional push.
 
 #### Topology 4: Air-Gapped Command Post (Accredited Facility / Bunker Operations)
@@ -151,7 +152,7 @@ Every architectural capability is mapped to specific source code implementations
 |                             | [`ts_hw_layer.py:L1-L85`](../ts_hw_layer.py#L1-L85) | CNG Platform Crypto Provider   | Enforces hardware gating |
 +-----------------------------+------------------------------------+--------------------------------+--------------------------+
 | Verify-After-Sign (VAS)     | `liboqs_wrapper.py`                | In-RAM fault-attack defense    | Verifies signature in    |
-| Security Gate               | [`liboqs_wrapper.py:L620-L642`](../liboqs_wrapper.py#L620-L642) | Lattice laser glitching defense| RAM before emission      |
+| Security Gate               | [`liboqs_wrapper.py:L722-L902`](../liboqs_wrapper.py#L722-L902) | Lattice laser glitching defense| RAM before emission      |
 +-----------------------------+------------------------------------+--------------------------------+--------------------------+
 | Digital Signature Engine    | `crypto/signatures.py`             | FIPS 204 ML-DSA-87 /           | High-assurance signing,  |
 |                             | [`crypto/signatures.py:L35-L65`](../crypto/signatures.py#L35-L65) | FIPS 205 SLH-DSA-256f          | Fast & robust modes      |
@@ -196,11 +197,11 @@ All primary production communications use exclusively NSA CNSA Suite 2.0 algorit
 ### 4.2 In-RAM Verify-After-Sign (VAS) Fault-Injection Countermeasure
 - **Standard Reference:** CHES 2024 / IACR ePrint 2025/2009.
 - **Vulnerability:** Physical laser fault injection (LFI) or clock glitching during the sampling of polynomial coefficients in lattice-based signature algorithms (ML-DSA) can induce single-bit errors that directly leak the private secret vector $\mathbf{s}$.
-- **Remediation Implementation:** [`liboqs_wrapper.py:L620-L642`](../liboqs_wrapper.py#L620-L642). Immediately following signature generation in memory, the public verification function is executed on the signature against the message. If verification fails, the private key buffer is immediately overwritten with volatile zeroization (`memset_s`) and a fatal `FaultInjectionError` is raised. The malformed signature is never written to wire buffers.
+- **Remediation Implementation:** [`liboqs_wrapper.py:L722-L902`](../liboqs_wrapper.py#L722-L902). Immediately following signature generation in memory, the public verification helper executes signature verification against the public key. If verification fails, a fail-closed `SecurityError` is raised before the malformed signature can leave the signing wrapper.
 
 ### 4.3 Quarantined Diversity Reserves (Non-Default Primitives)
 To hedge against unforeseen theoretical cryptanalysis targeting lattice mathematics:
-- **Classic McEliece-8192128f:** Maintained in [`archive/legacy_prototype/`](../archive/legacy_prototype/) as an emergency diversity reserve. Features 1.3 MB public keys based on binary Goppa codes (unbroken since 1978). Quarantined from default line-rate transport due to MTU fragmentation constraints.
+- **Classic McEliece-8192128f:** Retained strictly as an offline / isolated diversity reserve (`hybrid_kex_legacy` / `pqc_multi_assumption.py`). Features 1.3 MB public keys based on binary Goppa codes and is excluded from default CNSA 2.0 packet-paced transport due to MTU fragmentation constraints (`archive/legacy_prototype/` holds quarantined historical runtime data).
 - **Falcon-1024:** Fast Fourier lattice signature maintained as an experimental reserve. Quarantined from production default due to floating-point side-channel complexities requiring constant-time emulation.
 
 ---
@@ -246,11 +247,10 @@ The core data plane in [`rust_data_plane/`](../rust_data_plane/) is designed wit
 
 ### 6.2 Counter Saturation & Nonce-Reuse Fail-Closed Gate
 Under AES-GCM, encrypting two distinct messages with the same initialization vector / nonce destroys Galois field authenticity.
-- In [`rust_data_plane/src/ratchet.rs:L102-L131`](../rust_data_plane/src/ratchet.rs#L102-L131), the sequence counter is a 64-bit unsigned integer (`u64`).
-- If `send_seq` ever reaches `u64::MAX`, the ratchet state machine transitions to a permanently latched-shut error state (`self.latched_closed = true`). The channel refuses any further encryption attempts, forcing an explicit re-keying handshake before transmission can resume.
+- In [`rust_data_plane/src/ratchet.rs`](../rust_data_plane/src/ratchet.rs) and [`rust_data_plane/src/net.rs`](../rust_data_plane/src/net.rs), the sequence counter is a 64-bit unsigned integer (`u64`) checked before wrap-around so counter exhaustion fails closed until an explicit re-key handshake occurs.
 
 ### 6.3 RFC 6479 Decoupled Sliding Replay Window
-- In [`rust_data_plane/src/replay.rs:L1-L80`](../rust_data_plane/src/replay.rs#L1-L80), the replay state tracks received packets across a **1024-packet window** using an array of 16 `u64` integers ($16 \times 64 = 1024\text{ bits}$).
+- In [`rust_data_plane/src/replay.rs`](../rust_data_plane/src/replay.rs), the circular replay bitmap tracks a **1024-packet window** across `WINDOW_WORDS = 32` `u64` words (`2048` physical slots avoiding wrap-around trailing-edge aliasing).
 - Duplicate packets, packets older than the trailing edge of the window, or forged sequence numbers are dropped with $O(1)$ constant-time bit operations, mitigating packet-flooding denial-of-service attacks.
 
 ---
@@ -293,7 +293,7 @@ Compartment keys are derived via standard **SP 800-56C HKDF-SHA3-512** in [`cjad
 ### 8.3 Simplex Optical Tactical Data Diode FEC
 For unidirectional cross-domain data transfer:
 - Employs **Cauchy-Reed-Solomon GF($2^8$) Forward Error Correction**.
-- Packets are split into $K$ data blocks and $M$ parity blocks ($K=16, M=8$). Reception of any $K$ out of $K+M$ blocks allows complete payload reconstruction without return acknowledgments.
+- Packets are split into $K$ data blocks and $M$ parity blocks (`K=8, M=4` baseline in `rust_data_plane/src/fec.rs` / `diode.rs`). Reception of any $K$ out of $K+M$ blocks reconstructs the payload without return acknowledgments.
 
 ---
 
@@ -323,7 +323,7 @@ The codebase undergoes automated verification across ten blocking assurance gate
 | GATE   | CATEGORY                            | VERIFICATION TOOL / METHODOLOGY   | AUDIT VERDICT   |
 +--------+-------------------------------------+-----------------------------------+-----------------+
 | G-1.1  | Rust Data Plane & Compiler Audit    | `cargo clippy -D warnings`        | PASS (0 warns)  |
-| G-1.2  | Rust Unit & Property Battery        | `cargo test --no-default-features`| 340 + 5 Tor PASS|
+| G-1.2  | Rust Unit & Property Battery        | `cargo test --no-default-features`| 355 + 9 Tor PASS|
 | G-2.1  | Native Core Memory Discipline       | `ts_rt` clippy + VirtualLock check| PASS (0 warns)  |
 | G-3.1  | CNSA 2.0 Power-Up Known Answer Tests| `crypto_selftest.py` KAT battery  | PASS (FIPS OK)  |
 | G-4.1  | Symbolic Formal Handshake Proofs    | ProVerif 2.05 (`st2027_*.pv`)     | PASS (Proven)   |

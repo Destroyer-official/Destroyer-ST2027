@@ -18,7 +18,7 @@ $env:P2P_DATA_PLANE='rust'       # authoritative native Rust production data pla
 
 ## 3. Pre-session checklist
 
-- [ ] `cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features` (340 green) and `cargo test --manifest-path tor_transport/Cargo.toml --locked` (5 green)
+- [ ] `cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features` (355 passed) and `cargo test --manifest-path tor_transport/Cargo.toml --locked` (9 passed)
 - [ ] `verify_all_dependencies()` passes (oqs.dll sidecar sig + pip floors)
 - [ ] For Tor v3 links (`--tor`), verify SHA-384 pin of `secure-transmit-tor` (`--tor-bridge-sha384` / `P2P_TOR_BRIDGE_SHA384`) and `ClientAuthV3` credentials
 - [ ] Firewall: allow ONLY peer /64 on direct P2P port, DROP rest (or use zero-open-port Tor onion mode)
@@ -41,7 +41,7 @@ $env:P2P_DATA_PLANE='rust'       # authoritative native Rust production data pla
    ```
 3. **Power-Up Verification**:
    - The node automatically runs `crypto_selftest.py` power-up KATs (AES-256-GCM, HKDF-SHA384, X25519, P-384, SHA-384).
-   - Validates OpenSSL FIPS provider and hardware TPM 2.0 posture.
+   - Validates OpenSSL 3.5.9 FIPS provider + CMVP #4985 Level 1 `P2P_FIPS_RECORD`, hardware TPM 2.0 posture, and hardware PKCS#11 middleware (`libykcs11.dll`/`libykcs11.so`, `opensc-pkcs11.dll`, `cryptoki.dll`; `SoftHSM2` `softhsm2-x64.dll` refused under `P2P_PRODUCTION=1`).
 4. **Hardware Root Validation**:
    - Both nodes exchange and verify offline 3-of-5 threshold ML-DSA-87 root certificates (`trust_anchor.py`). TOFU is eliminated in strict mode.
 5. **Inner Hybrid Noise_XXhfs Handshake**:
@@ -58,8 +58,8 @@ $env:P2P_DATA_PLANE='rust'       # authoritative native Rust production data pla
 
 - Investigate (never ignore): pin `CHANGED`, reconnect storms, TOFU on a
   supposedly known peer, dependency-verification failures.
-- Heartbeats/chaff are automatic (jittered). Do not "quiet" the link by
-  disabling cover traffic.
+- Heartbeats/chaff are automatic (jittered). Do not suppress cover traffic
+  by disabling chaff generation on active tactical links.
 
 ## 6. Shutdown
 

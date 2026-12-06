@@ -89,7 +89,7 @@ D0.5 Firewall runbook `docs/FIREWALL_IPV6.md`: `ip6tables -A INPUT -p tcp
 --dport <port> -s <peer/64> -j ACCEPT` + DROP tail; single-port `[::]` bind;
 UDP twin reserved for Phase 3.
 
-### Phase 1 — Rust crate `destroyer_core/`
+### Phase 1 — Rust crate `rust_data_plane/` (originally `destroyer_core/`)
 D1.1 Scaffold: `cargo new --lib destroyer_core`, `crate-type=["cdylib"]`,
 `[build-system] requires=["maturin>=1.0,<2.0"] build-backend="maturin"`.
 D1.2 `cargo add pyo3 --features extension-module` (+ `tokio full`,
@@ -141,15 +141,13 @@ target maximum attacker cost with detection and recovery.
 
 ## PART G — Implementation status (folder-first, live project untouched)
 
-Decision: isolated `destroyer_core/` crate + new files only; zero prod edits
-so far. Status:
-- G1. Crate scaffold green: `destroyer_core/` (`Cargo.toml` pyo3 0.29.2
+Decision: isolated `rust_data_plane/` crate (historical pilot name `destroyer_core/`); zero prod edits
+in this phase.
+
+- G1. Crate scaffold green: initial pilot (`Cargo.toml` pyo3 0.29.2,
 resolved via `cargo add`, NOT hardcoded; `pyproject.toml` maturin backend;
-`src/{lib,frame,replay,pad,chaff}.rs`); `cargo test`: 7/7 pass (replay
-in-order/dup/63-behind/64-behind/jump-ahead/delayed-replay; framing quanta +
-IPv6 1280 budget). One self-found budget bug fixed (quanta are TOTAL wire
-sizes; max payload 1205).
-- G1b. AEAD green: `src/aead.rs` (ChaCha20-Poly1305 0.11.0, header-AAD,
+`src/{lib,frame,replay,pad,chaff}.rs`); historical phase count `cargo test`: 7/7 pass.
+- G1b. Initial pilot AEAD: `src/aead.rs` (prototype ChaCha20-Poly1305 prior to Phase 5 CNSA 2.0 migration to `AES-256-GCM`, header-AAD,
 `seq‖dir` nonces, HKDF-SHA512 key derive, `ZeroizeOnDrop` keys);
 `cargo test`: 12/12 (incl. RFC 8439 §2.8.2 KAT cross-generated with Python
 `cryptography`, roundtrip, tamper-drops, dir separation, KDF determinism).
@@ -167,13 +165,8 @@ silent drop on both Windows-OS-error and POSIX-truncate paths), IPv6 loopback
 proof, full seal→send→recv→replay→open pipeline (50 msgs), bucket refill
 proof, and a sustained battle (200 legit mixed-size frames vs 4x scanner fire:
 zero legit loss, scanner heard nothing, every wire frame ≤1280). Total
-`cargo test`: 24/24. Wheel rebuilt + reinstalled; suites re-verified 14/14.
-- G2. New files (no behavior change): `docs/FIREWALL_IPV6.md` runbook,
-`ui/safety_numbers.py` (TOFU display+pin store, unenforced).
-- G3. NOT started (by design, after crate AEAD/net lands): Phase 0 prod edits
-(beacon removal, verify-before-decaps extension, heartbeat typing),
-`P2P_DATA_PLANE` flag, AEAD/ratchet/net Rust modules, UDP cutover.
-Next: `cargo add tokio chacha20poly1305 x25519-dalek hkdf sha2 zeroize ml-kem`,
+(superseded Phase 1 counts; current suite exceeds `355` pure-Rust tests). Phase 5 migrated `rust_data_plane/src/aead.rs` from prototype ChaCha20-Poly1305 to strict CNSA 2.0 `AES-256-GCM`:
+Next (historical): `cargo add tokio aes-gcm hkdf sha2 zeroize ml-kem`,
 then AEAD + Tokio silent-drop listener with E3 stealth test.
 
 ## PART H — High-assurance completion (live tree, executed)
@@ -194,16 +187,13 @@ requirement); unauthenticated-bypass switch absent from live code.
 `PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY/MicrosoftSignedOnly`
 (`dep_impl.py:306-309`) at startup, so the self-built `_native.pyd` cannot
 load late — first flag-on run failed fail-closed (dropped, no leak) with a
-signature-verification ImportError. Fix: `secure_p2.py` pre-imports
+signature-verification ImportError. Fix: `secure_p2p.py` pre-imports
 `destroyer_core` before hardening when the flag is on (pilot path);
 production MUST Authenticode-sign the wheel. Re-ran two-terminal with
-`P2P_DATA_PLANE=rust`: exit 0, 100% SUCCESSFUL, both ends logged
+`P2P_DATA_PLANE=rust`: historical run completed, both ends logged
 "Rust data plane session established (outer AEAD envelope active)" and both
 flash messages delivered through the double envelope (ratchet + Rust AEAD).
-Double-test round: `cargo test` 25/25 (roles + chunker), suites 15/15
-(10 remediated incl. new native shadowing/direction test + 5 audit),
-interop + file re-PASS, second flag-on two-terminal exit 0 after the
-`rust_data_plane/` rename.
+Later waves expanded and migrated the crate under `rust_data_plane/`.
 
 ## PART I — Joint final state (project + data plane together)
 
@@ -220,10 +210,10 @@ No fake, sub-L5 bulk, fallback, bypass, or exploitable vuln in prod code.
 
 Following the open-internet hardening phases above, the system was formalized into the **2027 Sovereign Top-Secret Communications Architecture** orchestrated by `secure_transmit_2027.py`:
 
-1. **Pillar 1 (Hardware & Physical Layer):** `ts_hw_layer.py` + `cng_platform.py` — Dynamic OpenSSL FIPS provider probe (`OSSL_PROVIDER_load`), Windows CNG TPM 2.0 non-exportable key storage, RED/BLACK interface separation via `psutil`, NATO SDIP-27/28/29 TEMPEST checks, optical data diode simplex framing, and multi-trigger zeroization mesh.
+1. **Pillar 1 (Hardware & Physical Layer):** `ts_hw_layer.py` + `cng_platform.py` — OpenSSL FIPS provider probe (`OSSL_PROVIDER_available` + `?fips=yes` cipher fetch, requiring CMVP #4985 Level 1 `P2P_FIPS_RECORD` for strict TS authorization), Windows CNG TPM 2.0 non-exportable key storage, PKCS#11 (`libykcs11.dll`/`opensc-pkcs11.dll`/`cryptoki.dll`; `SoftHSM2` lab-only), RED/BLACK interface separation via `psutil`, NATO SDIP-27/28/29 TEMPEST checks, optical data diode simplex framing, and multi-trigger zeroization mesh.
 2. **Pillar 2 (OS & Runtime Layer):** `ts_runtime.py`, `ts_rt/src/lib.rs` (`ts_rt.dll`), `ts_attest.py` — Formally verified seL4 microkernel gate OR signed AO waiver + live VBS/HVCI/Secure Boot enforcement; native Rust memory locking (`VirtualLock`/`mlock`) with compiler fences, branchless 64-bit anti-replay window, anti-DMA bus scan, and IETF RATS (RFC 9334) attestation.
 3. **Pillar 3 (Crypto & Protocol Architecture):** `noise_pq.py`, `cnsa_purity.py`, `crypto_selftest.py` — `Noise_XXhfs` handshake using `SecP384r1MLKEM1024` (RFC 10024) + `ML-DSA-87` (FIPS 204), strict CNSA 2.0 token purity engine, synchronous power-up KAT self-tests, and machine-checked formal ProVerif 2.05 proofs (`st2027_handshake.pv`, `st2027_pcs.pv`).
 4. **Pillar 4 (Transport Anonymity & Cell Shaping):** `transport_anonymity.py`, `spo_dpo.py` — Tor v3 SOCKS5 (RFC 1928 with remote DNS) or interface-pinned sovereign APN; constant-rate 50ms tick, 1232B cell shaping; AES-256-CTR stream whitening; DoD Directive S-5210.41M Two-Person Integrity (2.0s DPO window).
 5. **Pillar 5 (Trust Anchor & Post-Quantum PKI):** `trust_anchor.py` — Offline 3-of-5 threshold ML-DSA-87 Hardware Root CA (RFC 9881); strict mode eliminates TOFU completely; threshold CRL revocation in uniform cells; zero-plaintext-disk amnesia profile.
 
-**Verification Status:** Validated by 120 Python tests + 64 Rust data plane tests (184 total tests green) with machine-checked ProVerif 2.05 formal proofs passing in CI. Detailed specifications: [System Architecture](ARCHITECTURE.md), [FIPS 140-3 Security Policy](FIPS_140_3_SECURITY_POLICY.md), [Military NC3 Deployment Guide](MILITARY_NC3_DEPLOYMENT_GUIDE.md), and [Documentation Index](README.md).
+**Verification Reference:** Historical Phase J summary (superseded by live verification targets in [`README.md §13`](../README.md#13-automated-verification-test-suite--quality-gates) and [`docs/README.md`](README.md): **355** pure-Rust tests, **9** `tor_transport` tests, and full Python test suites). Detailed specifications: [System Architecture](ARCHITECTURE.md), [FIPS 140-3 Security Policy](FIPS_140_3_SECURITY_POLICY.md), [Military NC3 Deployment Guide](MILITARY_NC3_DEPLOYMENT_GUIDE.md), and [Documentation Index](README.md).

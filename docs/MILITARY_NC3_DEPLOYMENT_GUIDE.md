@@ -23,7 +23,7 @@ The system is designed to provide non-repudiation, tamper-evident auditability, 
 | **Physical Hardware Theft / Cold-Boot Attack** | **FAIL-CLOSED ZEROIZATION** | Motherboard TPM 2.0 PCR attestation (PCRs 0, 1, 2, 7) + HKDF-SHA3-512 PCR-sealed secret envelopes + Autonomous 7-Pass DoD 5220.22-M memory wiping. |
 | **Rogue Single-Operator / Coerced Commander** | **CRYPTOGRAPHICALLY FORBIDDEN** | Two-Person Integrity (TPI) via $GF(2^{256})$ Verifiable Secret Sharing (VSS), distinct hardware token authentication, and a physical 2.0-second temporal synchronization window. |
 | **Cross-Domain Data Exfiltration / Reverse Channel** | **SOFTWARE SIMPLEX ONLY** | Interface-pinned unidirectional UDP (`tactical_data_diode.py`, no wildcard binds, AST-enforced direction) with $GF(2^8)$ Cauchy Reed-Solomon Forward Error Correction. True reverse-channel impossibility requires OPTICAL DIODE HARDWARE (severed RX fiber) -- not present here. |
-| **Open-Internet Surveillance & Flow Correlation** | **EPHEMERAL TOR V3 + CONFLUX + MIXNET + IT-XOR-PIR + DTN** | Privilege-separated embedded Arti (`tor_transport` / `secure-transmit-tor`) with `ArtiEphemeralKeystore`, `ClientAuthV3` Restricted Discovery, `vanguards = Full`, Conflux-style `--tor-circuits 2..=4` multipath circuit striping (`TorClient::isolated_client()`), constant-quantum `496B` Tamaraw-paced KEX/data (`shaper.rs`, `stream_transport.rs`, `--poisson`, `--pre-cover-ticks`/`--post-cover-ticks`, `--min-session-cells`, `--burst-only`), MILS `--quantum` bridge guard, SHA-384 bridge/PT verification, `STMIX1` `1..=4`-hop PQ onion mixnet + Stop-and-Go relays with mandatory `P2P_PRODUCTION=1` `--replay-db` (`mixnet.rs`, `mix-keygen`/`mix-seal`/`mix-peel`/`mix-decoy`/`mix-relay`), `PIRQ1`/`PIRR1` `2..=8`-server IT-XOR-PIR (`pir.rs`, `pir-query`/`pir-serve`/`pir-recover`/`pir-server`/`pir-fetch`), `dtn-seal --anonymous`/`dtn-open --anonymous`/`dtn-decoy` offline 0-RTT `BP7AN1` store-and-forward (`dtn_bundle.rs`), and `secure-transmit production-check` + `scripts/deploy_production.py` pre-flight posture validation (SoftHSM2 PKCS#11 integration tested in CI). Low-latency flows remain subject to the Anonymity Trilemma against an omniscient Global Passive Adversary, mixnet/PIR privacy require independent crowd traffic and non-colluding honest hops/mirrors, and formal ATO/CMVP certification remains external (`accredited_government_ato: false`). |
+| **Open-Internet Surveillance & Flow Correlation** | **EPHEMERAL TOR V3 + CONFLUX + MIXNET + IT-XOR-PIR + DTN** | Privilege-separated embedded Arti (`tor_transport` / `secure-transmit-tor`) with `ArtiEphemeralKeystore`, `ClientAuthV3` Restricted Discovery, `vanguards = Full`, Conflux-style `--tor-circuits 2..=4` multipath circuit striping (`TorClient::isolated_client()`), constant-quantum `496B` Tamaraw-paced KEX/data (`shaper.rs`, `stream_transport.rs`, `--poisson`, `--pre-cover-ticks`/`--post-cover-ticks`, `--min-session-cells`, `--burst-only`), MILS `--quantum` bridge guard, SHA-384 bridge/PT verification, `STMIX1` `1..=4`-hop PQ onion mixnet + Stop-and-Go relays with mandatory `P2P_PRODUCTION=1` `--replay-db` (`mixnet.rs`, `mix-keygen`/`mix-seal`/`mix-peel`/`mix-decoy`/`mix-relay`), `PIRQ1`/`PIRR1` `2..=8`-server IT-XOR-PIR (`pir.rs`, `pir-query`/`pir-serve`/`pir-recover`/`pir-pack`/`pir-server`/`pir-fetch`), `dtn-seal --anonymous`/`dtn-open --anonymous`/`dtn-decoy` offline 0-RTT `BP7AN1` store-and-forward (`dtn_bundle.rs`), and `secure-transmit production-check` + `scripts/deploy_production.py` pre-flight posture validation (SoftHSM2 `libsofthsm2.so`/`softhsm2-x64.dll` PKCS#11 integration tested in CI only and refused in `P2P_PRODUCTION=1`; Windows OpenSSL 3.5.9 FIPS requires CMVP #4985 Level 1 `P2P_FIPS_RECORD`). Low-latency flows remain subject to the Anonymity Trilemma against an omniscient Global Passive Adversary, mixnet/PIR privacy require independent crowd traffic and non-colluding honest hops/mirrors, and formal ATO/CMVP certification remains external (`accredited_government_ato: false`). |
 
 ---
 
@@ -46,7 +46,7 @@ The system is designed to provide non-repudiation, tamper-evident auditability, 
 - **Doctrinal Alignment**: DoD Directive 5210.41M (*Nuclear Weapon Personnel Reliability and Two-Person Rule*), DoDI 5210.42, CJCSI 3265.01, NIST SP 800-73-5 / PIV 2.0.
 - **Core Security Controls**:
   1. **Dual Persona Operation (DPO)**: Enforced via `spo_dpo.py` and hardware smartcard readers. Under DPO mode (`--dpo`), sensitive actions (cryptographic transmission, key re-seeding, emergency zeroization bypass) require two independent authenticated human operators: Primary Officer (SPO) and Verifying Officer (DPO).
-  2. **Zero-Disk Hardware Key Custody (PKCS#11)**: Completely eliminates disk-based signing seeds (`--auth-sk-file`) and synthetic JSON signature files in production. Keys are contained permanently inside tamper-resistant cryptographic silicon (YubiKey 5 FIPS, Thales Luna PCIe/Network HSM, Nitrokey HSM).
+  2. **Zero-Disk Hardware Key Custody (PKCS#11)**: Completely eliminates disk-based signing seeds (`--auth-sk-file`) and synthetic JSON signature files in production. Keys are contained permanently inside tamper-resistant cryptographic silicon (YubiKey 5 FIPS via `libykcs11.dll`/`libykcs11.so`, Thales Luna PCIe/Network HSM via `cryptoki.dll`, Nitrokey HSM via `opensc-pkcs11.dll`).
   3. **Concurrent Dual-Token Reader Architecture**: Workstations interface two independent physical USB CCID smartcard readers (Terminal A / Slot 0 and Terminal B / Slot 1).
   4. **Split-Knowledge Hardware Signatures**:
      - Officer 1 inserts Smartcard 1 into Reader 1 and inputs PIN 1.
@@ -77,7 +77,7 @@ The system is designed to provide non-repudiation, tamper-evident auditability, 
 
 - **Models**: `docs/formal/st2027_handshake.pv`, `docs/formal/st2027_pcs.pv`
 - **Verifier Engine**: ProVerif 2.05 (Dolev-Yao symbolic attacker model)
-- **Status**: **VERIFIED & MACHINE-CHECKED PASSING** in automated CI (`test_proverif_st2027.py` in ~15.2s):
+- **Status**: **VERIFIED IN MODEL** (`tests/test_proverif_st2027.py`):
   1. **Secrecy of Transmitted Payload**:
      $$\text{Query: } \mathbf{not} \ \text{attacker}(\mathrm{secret\_payload\_A}[]) \implies \mathbf{true}$$
      Proved: An attacker controlling the entire network fabric cannot derive or invert the plaintext payload protected by the `SecP384r1MLKEM1024` hybrid combiner and `AES-256-GCM`.
@@ -178,7 +178,7 @@ In the event of physical breach, hostile boarding, or detected bus-interposition
 To confirm gate passage of a deployed station, run the complete verification sweep:
 
 ```bash
-# 1. High-Assurance Rust Data Plane, Tor Transport Bridge & Runtime
+# 1. High-Assurance Rust Data Plane (355 tests), Tor Transport Bridge (9 tests) & Runtime (3 tests)
 cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features
 cargo test --manifest-path tor_transport/Cargo.toml --locked
 cargo test --manifest-path ts_rt/Cargo.toml --locked
@@ -211,4 +211,4 @@ pytest tests/test_tpm_quote_production.py \
 python tests/test_nc3_two_terminal_live_transfer.py
 ```
 
-**Gate criterion**: All test suites must return zero errors. (A green sweep is evidence of correct function, not a readiness certification -- see Handling note at the top.)
+**Gate criterion**: All test suites must return zero errors. (A passing sweep is evidence of correct function, not a readiness certification -- see Handling note at the top.)

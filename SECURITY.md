@@ -1,5 +1,12 @@
 # Security Policy & Vulnerability Disclosure
 
+```text
+Document Identifier   : SEC-ST2027-POLICY-2027.2
+Standard Practice     : Aligned with MIL-STD-961E Content Architecture & Format
+Classification Marking: UNCLASSIFIED // DEFENSE TECHNICAL RECORD
+Operational Baseline  : Baseline 2027.2 (0.2.x Pre-Evaluation Engineering Baseline)
+```
+
 ## 1. Research & Evaluation Scope
 
 **Secure Transmit 2027 (ST2027)** is an open reference implementation, mathematical specification, and automated verification testbed for post-quantum defense communication protocols.
@@ -7,7 +14,8 @@
 ### Evaluation Boundaries & Non-Claims
 - **No Third-Party Government Accreditation:** Automated tests, OSCAL documents, and SSDF attestations are self-attestations and reference testbeds. They do **not** constitute an official government Authority to Operate (ATO), Common Criteria EAL4+ certificate, or NIST CMVP FIPS 140-3 laboratory validation.
 - **Physical vs. Software Gatekeeper:** User-space software acts as an algorithmic enforcement engine and fail-closed gatekeeper. Physical FIPS 140-3 Level 3/4 enclosures, TEMPEST SDIP-27/28 attenuation, and physical optical data diodes require certified hardware.
-- **Synthetic Test Fixtures:** All cryptographic keys, certificates, nodes, and operational message schemas (e.g., Cursor-on-Target XML, dual authorization, emergency action directives) in this repository are **100% synthetic, unclassified, and executed in local test harnesses**.
+- **OpenSSL FIPS & Hardware HSM Boundary:** A local OpenSSL 3.5.9 `fips` provider binary without a platform-root-signed CMVP #4985 Level 1 validation record (`P2P_FIPS_RECORD`) fails strict TS authorization (`ts_hw_layer.require_fips_module()`). Similarly, `SoftHSM2` (`softhsm2-x64.dll`) is strictly limited to non-production laboratory tests and is refused fail-closed when `P2P_PRODUCTION=1`; production PKCS#11 signing requires hardware token middleware (`libykcs11.dll`, `opensc-pkcs11.dll`, or `cryptoki.dll`).
+- **Synthetic Test Fixtures:** All cryptographic keys, certificates, nodes, and operational message schemas (e.g., Cursor-on-Target XML, dual authorization, emergency action directives) in this repository are **entirely synthetic, unclassified, and executed in local test harnesses**.
 
 ---
 
@@ -15,8 +23,8 @@
 
 | Version | Supported | Security Maintenance |
 | :--- | :--- | :--- |
-| `0.2.x` (ST2027 Target) | Yes | Active cryptographic hardening & CNSA 2.0 alignment |
-| `< 0.2.0` (Legacy prototype) | No | Quarantined in `archive/`; deprecated |
+| `Baseline 2027.2` / `0.2.x` | Yes | Active cryptographic hardening & CNSA 2.0 alignment |
+| `< 0.2.0` (Legacy prototypes) | No | Quarantined in `archive/` (`archive/experimental/`, `archive/legacy_prototype/`); deprecated |
 
 ---
 

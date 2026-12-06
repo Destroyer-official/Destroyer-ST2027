@@ -14,19 +14,20 @@
 - **Module Version:** `2.0.0-CNSA2-2027`
 - **Module Type:** Multi-Chip Standalone / Hardware-Bound Software Cryptographic Module
 - **Target Overall Security Level:** FIPS 140-3 Level 4 (ISO/IEC 19790:2012) -- TARGET (not assessed)
-- **Approved Mode of Operation:** Strict NSA Commercial National Security Algorithm (CNSA) Suite 2.0 Mode. Zero legacy or non-quantum algorithms (RSA, DH, ECDSA, ECDH, DSA, DES, 3DES, RC4, MD5, SHA-1) are permitted.
+- **Approved Mode of Operation:** NSA Commercial National Security Algorithm (CNSA) Suite 2.0 Mode. Standalone non-quantum asymmetric algorithms (RSA, DH, ECDSA, ECDH, DSA) and legacy symmetric/hash primitives (DES, 3DES, RC4, MD5, SHA-1) are prohibited; NIST P-384 is permitted strictly as the classical hybrid half paired with ML-KEM-1024 inside RFC 10024 (`SecP384r1MLKEM1024`).
 - **Testing Laboratory:** NONE ENGAGED (a NVLAP-accredited CST laboratory must be contracted to perform formal testing and submit the final test report to CMVP).
-- **Validation Status:** PRE-SUBMISSION CANDIDATE (No CMVP certificate exists).
+- **Validation Status:** PRE-SUBMISSION CANDIDATE (No validated module CMVP certificate exists for this project; local OpenSSL 3.5.9 `fips` provider builds on development hosts without a platform-root-signed CMVP #4985 Level 1 `P2P_FIPS_RECORD` fail closed in `ts_hw_layer.require_fips_module()`).
 
 ### 1.2 Cryptographic Boundary Definition
 The cryptographic boundary establishes the physical and logical perimeters enclosing all security-relevant components, critical security parameters (CSPs), and executable cryptographic algorithms:
 
 1. **Physical Boundary:**  
-   The physical boundary is the host enclosure encompassing the processing unit, non-volatile storage, system volatile RAM, and a hardware Root-of-Trust (physical TPM 2.0 adhering to ISO/IEC 11889 / Win32 TBS, or dedicated PKCS#11 FIPS 140-3 Level 4 Hardware Security Module). In tactical mobile configurations, the boundary incorporates the physical chassis with active tamper-detection and environmental failure protection circuitry.
+   The physical boundary is the host enclosure encompassing the processing unit, non-volatile storage, system volatile RAM, and a hardware Root-of-Trust (physical TPM 2.0 adhering to ISO/IEC 11889 / Win32 TBS, or dedicated PKCS#11 FIPS 140-3 Level 3/4 Hardware Security Module via `libykcs11.dll`/`libykcs11.so`, `opensc-pkcs11.dll`, or `cryptoki.dll`; `SoftHSM2` `softhsm2-x64.dll`/`libsofthsm2.so` is laboratory-only and refused fail-closed when `P2P_PRODUCTION=1`). In tactical mobile configurations, the boundary incorporates the physical chassis with active tamper-detection and environmental failure protection circuitry.
 
 2. **Logical Boundary:**  
    The logical cryptographic boundary comprises the native data plane binaries and policy orchestration engines:
-   - Native C/Rust Shared Libraries: `oqs.dll` (Open Quantum Safe liboqs v0.16.0+), `libsodium.dll` (libsodium v1.0.22+), and native Rust data-plane acceleration engine (`rust_data_plane` / `destroyer_core`).
+   - Authoritative Standalone Native Binary (`rust_data_plane` / `secure-transmit`): Pure-Rust CNSA 2.0 execution engine (`ml-kem`, `ml-dsa`, `p384`, `aes-gcm`, `sha2`) without runtime dependency on external `oqs.dll`.
+   - Python Control & Reference Libraries: `oqs.dll` (Open Quantum Safe liboqs v0.16.0+, verified out-of-process by `verify-binaries`), `libsodium.dll` (libsodium v1.0.22+), OpenSSL 3.5.9 (`fips.dll` / `OPENSSL_CONF`), and `destroyer_core` PyO3 FFI bindings.
    - Cryptographic Policy Engines: `cnsa2_policy_engine.py`, `pqc_algorithms.py`, `platform_hsm_interface.py`, `crypto_selftest.py`, and `enhanced_secure_memory.py`.
 
 ```mermaid
@@ -77,7 +78,7 @@ In accordance with ISO/IEC 19790:2012 and NIST SP 800-140B, the module is engine
 
 ## 3. Approved Cryptographic Algorithms (Strict NSA CNSA 2.0)
 
-The module operates exclusively in the **Approved CNSA 2.0 Mode**. Non-approved or transitional algorithms are physically stripped and barred via AST-level runtime import interceptors and policy gates:
+The module operates in **Approved CNSA 2.0 Mode**. Non-approved or transitional algorithms are compiled out (`--no-default-features`) or rejected fail-closed via AST-level runtime import interceptors and policy gates:
 
 | Security Function | Algorithm Name | Standard Specification | Key / Parameter Sizes | Self-Test & ACVP Status |
 | :--- | :--- | :--- | :--- | :--- |
@@ -163,7 +164,7 @@ When deployed in accredited tactical defense hardware:
 
 ## 9. Non-Invasive Security & Side-Channel Defenses
 
-1. **Constant-Time Execution:** All low-level arithmetic for ML-KEM-1024 polynomial operations and ML-DSA-87 matrix operations in `liboqs` are implemented in constant time, verified using `valgrind` and `ctgrind` to prevent cache-timing and execution-time side channels.
+1. **Constant-Time Execution:** Native Rust primitives (`ct::ct_eq`, `StackSecretBuffer`) are verified statistically via `dudect_ct.rs` Welch's $t$-test (`|t| < 4.5`) in CI, while reference Python-plane `liboqs` implementations rely on upstream constant-time polynomial/matrix routines verified under upstream `valgrind`/`ctgrind` harnesses.
 2. **Traffic-Flow Masking:** The network data plane operates on fixed 50ms cell intervals with continuous Poisson chaff stream injection, preventing packet-size or burst-timing side-channel inferences by network adversaries.
 3. **Power Analysis Resistance:** Cryptographic operations avoid data-dependent memory indexing and conditional branching on secret material.
 
@@ -214,7 +215,7 @@ When enclosed in accredited tactical housings, the module conforms to **FCC Part
 
 | Attack Vector | Theoretical Threat | Defense Architecture Implemented in Module |
 | :--- | :--- | :--- |
-| **Quantum Shor's Algorithm** | Factoring RSA & solving ECC discrete log | Complete removal of classical asymmetric primitives; 100% replacement with FIPS 203/204/205. |
+| **Quantum Shor's Algorithm** | Factoring RSA & solving ECC discrete log | Standalone classical asymmetric algorithms rejected; CNSA 2.0 FIPS 203/204/205 enforced (`SecP384r1MLKEM1024` retains P-384 strictly as an RFC 10024 hybrid hedge). |
 | **Quantum Grover's Algorithm** | Effective symmetric key reduction by half | 256-bit AES-GCM and SHA-384/512 provide minimum 128 to 256 bits of post-quantum security strength. |
 | **Passive Traffic Flow Analysis** | ISP packet-sniffing and metadata profiling | Constant-rate 50ms cell pacing and continuous Poisson chaff streams absorb metadata timing signatures. |
 | **Packet Replay Attacks** | Man-in-the-middle datagram re-injection | RFC 6479 decoupled 64-bit anti-replay sliding window rejects replayed or out-of-order packets. |

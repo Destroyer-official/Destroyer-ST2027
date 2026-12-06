@@ -22,7 +22,7 @@ policy with its exact trigger, every tier with its evidence, and every
 known limitation stated plainly. It is written for three readers:
 the operator deploying the system, the auditor verifying it, and the
 engineer extending it. Each claim cites the source file and the gate
-that enforces it; §11 gives the commands to re-prove everything.
+that enforces it; §9 gives the commands to re-prove everything.
 
 ### 0.2 Honesty rules governing this document
 
@@ -43,18 +43,16 @@ that enforces it; §11 gives the commands to re-prove everything.
 
 ### 0.3 How to read this document
 
-- §1–§2: what the system is and the tier model with completion evidence.
-- §3: the full cryptographic inventory and the mathematics of every
-  construction built here.
-- §4–§6: pairwise channel, group layer, strategic layer — logic flows
+- §1–§2: what the system is and the full cryptographic inventory and mathematics.
+- §3–§5: pairwise channel, group layer, strategic layer — logic flows
   as sequence diagrams plus per-step enforcement tables.
-- §7–§8: platform trust and supply chain.
-- §9: the complete fail-closed policy catalog (every environment
+- §6: platform trust and supply chain.
+- §7: the complete fail-closed policy catalog (every environment
   variable, every strict rule).
-- §10: operational limits, wire formats, budgets.
-- §11: verification evidence and reproduction commands.
-- §12: residual risks and the explicit non-claims register.
-- §13: research spine — every paper/standard read, and what code each
+- §8: operational limits, wire formats, budgets.
+- §9: verification evidence and reproduction commands.
+- §10: residual risks and the explicit non-claims register.
+- §11: research spine — every paper/standard read, and what code each
   grounded (or deliberately did not ground).
 - Appendix G: glossary and data dictionary.
 - **Volume B** (separate part of this document set): complete API
@@ -88,7 +86,7 @@ CNSA 2.0 suite (ML-KEM-1024, ML-DSA-87) with documented secondaries.
 
 | Mode | Network | Trust assumption | Entry point |
 |------|---------|------------------|-------------|
-| Air-gapped / restricted | Direct IP or Dateien-austausch via diode/DTN | Pre-shared fingerprints, offline ceremony | `secure_p2.py`, `set_env` scripts |
+| Air-gapped / restricted | Direct IP or file exchange via diode/DTN | Pre-shared fingerprints, offline ceremony | `secure_p2p.py`, `set_env` scripts |
 | Lab/test | Loopback (`P2P_ALLOW_LOOPBACK=1`) | None (explicitly untrusted config) | pytest suites |
 | Production | Restricted network, hardened hosts | TPM/HSM, signed artifacts, strict env | `verify_deployment.py` gate first |
 
@@ -233,8 +231,8 @@ first-class). Width cap 256 (matches group cap).
   via `SHA3-512(ss || domain)[:32]` XOR (fixed 32-byte payloads, fresh
   `ss` per encapsulation — no nonce needed, no nonce reused).
 - Receive-side climb re-derives identically (step-info arithmetic
-  proven by cross-manager agreement tests); epoch must equal
-  current+1 (rollback impossible); tree-hash-before must match
+  verified by cross-manager agreement tests); epoch must equal
+  `current + 1` (monotonic enforcement blocks rollbacks); tree-hash-before must match
   (stale/fork views refused).
 
 ### 2.8 BFT quorum mathematics
@@ -507,7 +505,7 @@ one honest non-colluding mix hop or PIR mirror respectively.
   signatures on releases.
 - SBOM (SPDX + CycloneDX) + CBOM, ML-DSA-87 sidecars, SLSA provenance
   stubs, offline Rekor verification, offline CVE scan, reproducible
-  builds at 100% with signed receipts.
+  builds with signed receipts (`scripts/verify_reproducible_build.py`).
 - Boot config signed (ML-DSA-87 + DSSE helper); corrupt counters block
   fail-closed; dependency verification with Ed25519-signed
   `oqs.dll`/`libsodium.dll` sidecars verified at load.

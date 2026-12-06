@@ -12,12 +12,12 @@ The production network entry point is:
 ```text
 secure_p2p.py node --role initiator|responder \
   --psk-file FILE \
-  --auth-sk-file FILE \
+  --auth-tpm-sealed PRIV_FILE | --auth-pkcs11-label LABEL \
   --peer-auth-pk-file FILE \
   [--require-mutual-auth]
 ```
 
-`--auth-sk-file` is the local ML-DSA-87 signing seed (32 bytes, hex, owner-only).
+`--auth-tpm-sealed` or `--auth-pkcs11-label` provides hardware-anchored ML-DSA-87 identity signing in production (`--auth-sk-file`, the 32-byte owner-only seed file, is restricted to non-production `--lab` exercises and refused under `P2P_PRODUCTION=1`).
 `--peer-auth-pk-file` is the pinned peer ML-DSA-87 public key (2592 bytes, hex).
 The PSK remains a second, independent factor. Outside explicit `--lab` mode the
 Python entry point refuses to start without both identity files, and the Rust
@@ -198,7 +198,7 @@ This is strong, standards-based engineering, not a guarantee of
    `P2P_FAIL_ON_SOFTWARE_FALLBACK=1`, so software-key fallback is refused
    unless an explicit lab override is supplied. This is a policy gate, not a
    certification of the underlying TPM/HSM.
-8. **Operational discipline.** SAS comparison, key rotation, revocation,
+9. **Operational discipline.** SAS comparison, key rotation, revocation,
    incident response, audit retention, and separation of duties are operator
    responsibilities.
 
@@ -224,10 +224,12 @@ File-based signing seeds (`--auth-sk-file`) stored on host filesystem disks rema
 Direct hardware signing is integrated natively into `rust_data_plane` via the `cryptoki` crate (PKCS#11 v3.1):
 - **Function**: `destroyer_core::auth::sign_with_hsm(session: &Session, key_handle: ObjectHandle, digest: &[u8]) -> Result<Vec<u8>, HsmError>`
 - **Hardware Targets Supported**:
-  - **YubiKey 5 FIPS**: `ykcs11` driver (`libykcs11.so` / `ykcs11.dll`)
-  - **Thales Luna PCIe HSM**: `libCryptoki2_64.so` / `Crystoki.dll`
+  - **YubiKey 5 FIPS**: `ykcs11` driver (`libykcs11.so` on POSIX; `libykcs11.dll` primary under `%ProgramFiles%\Yubico\Yubico PIV Tool\bin\` with sibling DLL resolution and `ykcs11.dll` fallback on Windows)
+  - **Thales Luna PCIe HSM**: `libCryptoki2_64.so` / `Crystoki.dll` / `cryptoki.dll`
   - **Nitrokey HSM**: OpenSC PKCS#11 (`opensc-pkcs11.so` / `opensc-pkcs11.dll`)
-- **Algorithms**: FIPS 204 ML-DSA-87 (`Mechanism::MlDsa`), ECDSA (P-384), Pure Ed25519 (`EddsaParams`), RSA-PSS.
+  - **SoftHSM2 (`libsofthsm2.so` / `softhsm2-x64.dll`)**: Supported strictly for non-production laboratory tests; refused fail-closed under `P2P_PRODUCTION=1`.
+- **OpenSSL 3.5.9 FIPS Boundary**: Host TLS/PKCS checks require a platform-root-signed CMVP #4985 Level 1 validation record (`P2P_FIPS_RECORD`) alongside active `fips` provider initialization before `ts_hw_layer.require_fips_module()` grants Top-Secret authorization.
+- **Algorithms**: FIPS 204 ML-DSA-87 (`Mechanism::MlDsa`), ECDSA (P-384), Pure Ed25519 (`EddsaParams`), RSA-PSS (under `P2P_PRODUCTION=1`, `sign_with_hsm` refuses classical/fallback mechanisms).
 - **Probe Command**: `secure-transmit hsm-probe` inspects standard driver candidate paths across Windows, Linux, and macOS.
 
 ### 8.3 TPM 2.0 PCR-Sealed Identity Storage

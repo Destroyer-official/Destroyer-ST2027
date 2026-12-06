@@ -1,7 +1,7 @@
 # Secure Transmit 2027 (ST2027) — Protocol Hardening Master Plan
 ## Detailed Step-by-Step Implementation & Verification Blueprint
 
-**Target Objective:** Resolve 100% of external auditor findings, eliminate every exploit surface, and elevate ST2027 to a genuine 10/10 across Algorithm Choice, Protocol Design, Implementation Correctness, Verification Evidence, Honesty of Claims, and Usability.
+**Target Objective:** Address external auditor findings, close exploit pathways, and align ST2027 across Algorithm Choice, Protocol Design, Implementation Correctness, Verification Evidence, Truth-in-Claims Documentation, and Operational Usability.
 
 ---
 
@@ -29,7 +29,7 @@
 +--------------------------------------------------------------------------------------------------------+
 | PHASE 4: TRUTH IN DEFENSE CLAIMS & FORMAL VERIFICATION ALIGNMENT                                       |
 |   ├── Task 4.1: Unaccredited Badge Purge & Realistic Defense Baseline Declaration                      |
-|   ├── Task 4.2: Exact Formal Verification Attribution (5 Kani Proofs + 24 Invariant Properties)        |
+|   ├── Task 4.2: Exact Formal Verification Attribution (8 Kani CI Harnesses + 10 Property Doubles) |
 |   ├── Task 4.3: Physical Boundary Disclosures (Python Memory Wiping & Traffic Analysis Limits)         |
 |   └── Task 4.4: Hardware Test Mock Audit & Live Probe Decoupling                                       |
 +--------------------------------------------------------------------------------------------------------+
@@ -370,7 +370,7 @@ Create a dedicated test file: `test_exploit_regressions.py` that directly incorp
 | **1.1** | Replay Window Decoupling | `secure_transmit_2027.py` | `[x] DONE 2026-09-29` | `test_forged_packet_does_not_poison_replay_window` + exploit battery 1/2 green |
 | **1.2** | Native Rust Replay Decoupling | `ts_rt/src/lib.rs` | `[x] DONE 2026-09-29` | `test_ts_runtime.py::test_native_replay_check_separate` |
 | **1.3** | Rust CLI Nonce Reuse Elimination | `rust_data_plane/src/main.rs` | `[x] DONE 2026-09-29` | `test_repeated_invocations_advance_monotonic_state` (N→N+1, state-locked) |
-| **1.4** | Active Exploit Regression Suite | `test_exploit_regressions.py` | `[x] DONE 2026-09-29` | Both exploit tests passing 100% |
+| **1.4** | Active Exploit Regression Suite | `test_exploit_regressions.py` | `[x] DONE 2026-09-29` | Both exploit regression tests passing |
 | **2.1** | Handshake Unification | `secure_transmit_2027.py` | `[x] DONE 2026-09-29` | `test_xxhfs_wire_matches_noise_patterns` + loopback transfers on XXhfs |
 | **2.2** | Initiator Identity Encryption | `secure_transmit_2027.py` | `[x] DONE 2026-09-29` | `test_xxhfs_m1_contains_zero_static_keys` (M1 = 1665B ephemeral-only) |
 | **2.3** | Epoch Ratchet (CER, every 128 records / 1 MiB / 15 min) | `secure_transmit_2027.py`, `docs/ARCHITECTURE.md` | `[x] DONE 2026-09-29` | `test_cer_epoch_boundary_message_count` + `test_cer_epoch_healing_pcs` |
@@ -380,98 +380,14 @@ Create a dedicated test file: `test_exploit_regressions.py` that directly incorp
 | **3.4** | Fail-Closed DLL Loading | `liboqs_wrapper.py` | `[x] DONE 2026-09-29` | `test_secure_transmit_2027.py::test_missing_verifier_aborts_loading` |
 | **3.5** | Embedded Root Public Keys | `dependency_security_verifier.py` | `[x] DONE 2026-09-29` | `test_embedded_pins_defeat_sidecar_substitution` (no .pub/.hashes reads) |
 | **4.1** | Accreditation Badge Purge | `README.md` | `[x] DONE 2026-09-29` | `test_docs_truth_in_claims.py::test_no_false_accreditation_claims` |
-| **4.2** | Formal Proof Count Alignment | `README.md`, `docs/formal/` | `[x] DONE 2026-09-29` | `test_kani_attribution_matches_harness` — audit corrected the plan's "24": 5 defined Kani proofs + 7 executed doubles (Kani toolchain absent here/CI) |
+| **4.2** | Formal Proof Count Alignment | `README.md`, `docs/formal/` | `[x] DONE` | Exact alignment: 10 defined `#[kani::proof]` harnesses (8 CBMC-executed in Linux CI: 6 integration + 2 library) and 10 `property_doubles` under `cargo test` |
 | **4.3** | Physical Boundary Disclosures | `README.md`, `SYSTEM_SECURITY_DOCUMENTATION.md` | `[x] DONE 2026-09-29` | `test_physical_boundary_disclosures_present` |
 | **4.4** | Mock Audit & Test Independence | `test_ts_hw_layer.py` | `[x] DONE 2026-09-29` | `test_suite_mock_live_separation` (17 live / 19 hermetic, zero mocks) |
 | **5.1** | Rust AES-256-GCM Alignment | `rust_data_plane/src/aead.rs` | `[x] DONE 2026-09-29` | `test_native_dataplane_cipher_purity` + NIST GCM KAT + bit-for-bit cross-plane suite |
 | **5.2** | Attack Surface Sprawl Purge | Project root | `[x] DONE 2026-09-29 — REINTERPRETED WITH EVIDENCE` | `test_production_surface_audit.py`: `allied_gateway.py` does not exist; `nc3_nuclear_command.py`/`zk_authenticator.py` have 10+ live test dependents + CI jobs, so physical moves would break the green battery without reducing reachable surface (nothing in the core closure imports them). Boundary ENFORCED by import-closure gate instead; quarantine charter at `archive/experimental/README.md`. Core surface: 10 modules + 2 crates = 12 entries (< 15). |
 | **5.3** | Unified Operator CLI Harness | `secure_transmit_2027.py` | `[x] DONE 2026-09-29` | `test_selftest_cli_returns_zero_with_clean_status` (`selftest` → exit 0, SELFTEST-OK) |
-Created DEFENSE_HARDENING_MASTER_PLAN.md
-Ran command: `pytest tests/test_no_marketing_buzzwords_property.py tests/test_no_emoji_property.py`
-Used tool: schedule
-Ran command: `git status`
-Ran command: `git add docs/DEFENSE_HARDENING_MASTER_PLAN.md`
-Ran command: `git commit -m "docs(plan): add comprehensive 10/10 defense hardening master implementation plan and verification blueprint"`
-Ran command: `git push origin main`
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+---
 
 ## Detailed Task Specifications
 
@@ -618,7 +534,7 @@ Ran command: `git push origin main`
 
 ### [x] Task 5.1: Native Data-Plane Cipher Uniformity (AES-256-GCM Alignment) (COMPLETED & VERIFIED)
 - **Location:** [`rust_data_plane/src/aead.rs`](../rust_data_plane/src/aead.rs), [`rust_data_plane/Cargo.toml`](../rust_data_plane/Cargo.toml)
-- **Implementation:** Replace ChaCha20-Poly1305 with AES-256-GCM in the native Rust data-plane, achieving 100% cryptographic purity across Python and Rust.
+- **Implementation:** Replaced ChaCha20-Poly1305 with AES-256-GCM in the native Rust data-plane (`aes-gcm = "0.11.1"`), enforcing uniform CNSA 2.0 cipher usage across Python and Rust.
 - **Verification Gate:** `cargo test --manifest-path rust_data_plane/Cargo.toml` passing with AES-256-GCM vectors.
 
 ---
@@ -649,7 +565,7 @@ Ran command: `git push origin main`
 ### [x] Task 6.2: Simplex Optical Data Diode Transit with Cauchy-Reed-Solomon FEC (COMPLETED & VERIFIED)
 - **Location:** [`rust_data_plane/src/fec.rs`](../rust_data_plane/src/fec.rs), [`rust_data_plane/src/main.rs`](../rust_data_plane/src/main.rs)
 - **Implementation:** Galois Field $GF(2^8)$ systematic Cauchy-Reed-Solomon FEC engine (`diode-send` and `diode-recv`) operating across single-strand optical fiber. Reconstructs original files from ANY $K$ chunks out of $K+M$ with zero reverse channel, zero acknowledgments, and zero return transceivers.
-- **Verification Gate:** `cargo test` FEC tests and standalone diode recovery tests pass with 100% data fidelity under simulated loss.
+- **Verification Gate:** `cargo test` FEC tests and standalone diode recovery tests pass under simulated packet loss.
 
 ---
 
@@ -682,4 +598,4 @@ Ran command: `git push origin main`
 ---
 
 ### Verification Summary
-All 6 Phases and 24 Core Defense Tasks are 100% implemented, audited, and verified under the automated 9-Gate Master Defense Suite (`python scripts/run_defense_audit.py`). The resulting evaluation receipt is cryptographically sealed with an NSA CNSA 2.0 ML-DSA-87 signature: `compliance_reports/defense_master_audit_receipt.json.sig`.
+The planned defense hardening tasks are implemented and exercised under the 10-check Master Defense Suite (`python scripts/run_defense_audit.py`). The resulting local evaluation receipt is signed with an ML-DSA-87 signature at `compliance_reports/defense_master_audit_receipt.json.sig` (pre-evaluation engineering evidence only; not a government ATO).

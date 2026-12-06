@@ -8750,7 +8750,7 @@ quorum, TUF dual-sign and anti-rollback. Find each by name in Part 1.
   `KeyGen() -> (pk, sk)`; `Encaps(pk) -> (ct, ss)` with shared secret `ss`;
   `Decaps(sk, ct) -> ss`. Correctness: decapsulation of an honestly generated
   ciphertext returns the same `ss` except with negligible probability.
-- IND-CCA2 security (the KEM gold standard): an adversary that may ask for
+- IND-CCA2 security (standard KEM security target): an adversary that may ask for
   decapsulations of any ciphertext except the challenge one cannot distinguish
   the real shared secret from random, except with negligible advantage.
 - A signature scheme is `(KeyGen, Sign, Verify)` with the standard correctness
@@ -9067,7 +9067,7 @@ TUF rollback argument: with 4 roles, dual ML-DSA-87 release signatures, and
 monotonic version metadata, a rollback attacker must either forge a
 dual-signed older release (break ML-DSA) or present stale metadata whose
 version is lower than already seen — rejected by the monotonicity check. The
-anti-rollback guarantee is therefore exactly as strong as (signature
+anti-rollback property is therefore exactly as strong as (signature
 unforgeability) AND (client correctly remembers the highest seen version),
 which is why the version state lives in tamper-evident storage, not in a
 plain file.
@@ -9087,7 +9087,7 @@ plain file.
 - NEITHER: no novel theorem about this codebase is claimed; formal
   verification covers the Rust data-plane models only (Kani checks, Volume A
   §9); side-channel resistance beyond constant-time discipline and hardware
-  notes isops-assessed, not proven; hardware, facility, and human-procedure
+  notes is ops-assessed, not proven; hardware, facility, and human-procedure
   claims are out of scope for code (Volume A §10).
 
 # VOLUME C, Part 4 — Wire Format Catalog

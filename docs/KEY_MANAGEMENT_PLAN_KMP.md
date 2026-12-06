@@ -7,7 +7,7 @@
   - NIST SP 800-57 Part 2 Rev 1: *Best Practices for Key Management Organization*
   - NSA Commercial National Security Algorithm Suite 2.0 (CNSA 2.0 Strict)
   - FIPS 140-3 Cryptographic Module Security Requirements
-- **System Impact Level:** FIPS 199 High-High-High
+- **System Impact Target:** FIPS 199 High-High-High (design target only; pre-evaluation baseline without government ATO)
 
 ---
 
@@ -21,7 +21,7 @@ Per NSA CNSA 2.0 requirements for National Security Systems (NSS) operating past
 | **Classical Hedge KEX**| **SecP384r1 (P-384 ECDH)** | NIST SP 800-56A Rev 3 | X25519 (quarantined from 2027 TS wire) |
 | **Hybrid Combiner** | **SecP384r1MLKEM1024** | RFC 10024 Level 5 Profile | Dual-hybrid KEM combiner |
 | **Digital Signatures** | **ML-DSA-87** | NIST FIPS 204 | Falcon-1024 / SLH-DSA-256f (quarantined from 2027 TS wire) |
-| **Symmetric Bulk AEAD**| **AES-256-GCM** | FIPS 197 / NIST SP 800-38D | ChaCha20-Poly1305 (legacy data plane only) |
+| **Symmetric Bulk AEAD**| **AES-256-GCM** | FIPS 197 / NIST SP 800-38D | ChaCha20-Poly1305 (quarantined Python `--lab` / historical reference only; absent from native Rust `--no-default-features` data plane) |
 | **Key Derivation (KDF)**| **HKDF-SHA384** | RFC 5869 / SP 800-56C Rev 2 | HKDF-SHA3-512 |
 | **Cryptographic Hash** | **SHA-384** | FIPS 180-4 | SHA3-512 / SHAKE-256 |
 | **Audit Chaining** | **HMAC-SHA384** | FIPS 198-1 | HMAC-SHA512 |
@@ -50,7 +50,7 @@ Per NSA CNSA 2.0 requirements for National Security Systems (NSS) operating past
 - **Storage**: Volatile RAM only. Memory buffers protected by anti-debugging hooks and zeroized immediately upon ratchet initialization.
 
 ### 3.4 Double Ratchet Message Keys
-- **Algorithm**: 256-bit symmetric keys for AES-256-GCM AEAD (and legacy research prototype ChaCha20-Poly1305).
+- **Algorithm**: 256-bit symmetric keys for AES-256-GCM AEAD (`rust_data_plane` enforces AES-256-GCM exclusively; `ChaCha20-Poly1305` exists only in quarantined legacy Python modules).
 - **Cryptoperiod**: Exactly 1 message frame.
 - **Forward Secrecy**: Once a frame is encrypted or decrypted, the message key is permanently purged from memory via native Rust `ZeroizeOnDrop`.
 
@@ -62,12 +62,13 @@ Per NSA CNSA 2.0 requirements for National Security Systems (NSS) operating past
    - Private keys are sealed against Platform Configuration Registers (PCRs 0, 1, 2, 7). Any boot configuration modification, unauthorized firmware load, or kernel tampering prevents unsealing.
 2. **Memory Hygiene & Zeroization**:
    - Zeroization is implemented in accordance with FIPS 140-3 Section 7.9.
-   - Rust data plane uses `zeroize::ZeroizeOnDrop` to guarantee immediate scrubbing of stack and heap buffers upon deallocation.
-   - Python wrappers scrub mutable bytearrays with zeroes (`0x00`) before garbage collection.
+   - Production PKCS#11 signing (`rust_data_plane/src/auth.rs`) supports FIPS 204 `ML-DSA-87` (`CKM_ML_DSA` / PKCS#11 v3.2 where token firmware supports it, plus `libykcs11.dll` / `opensc-pkcs11.dll` / `cryptoki.dll`; `SoftHSM2` `softhsm2-x64.dll` is restricted to non-production testing and refused fail-closed under `P2P_PRODUCTION=1`).
+   - Rust data plane uses `zeroize::ZeroizeOnDrop` with volatile writes and compiler fences to scrub stack and heap buffers upon deallocation.
+   - Python wrappers overwrite mutable bytearrays with zeroes (`0x00`) before dereference (subject to immutable `bytes` GC copy limitations).
 
 ---
 
 ## 5. Post-Compromise Recovery Protocol
-In the event that an ephemeral ratchet key is intercepted:
-- The system guarantees **Post-Compromise Security (PCS)**.
-- In the next Diffie-Hellman ratchet exchange with fresh post-quantum KEM encapsulation, full cryptographic secrecy is restored automatically without administrative intervention.
+In the event that an ephemeral ratchet key is exposed:
+- **Post-Compromise Security (PCS)** healing is implemented via the Continuous Epoch Ratchet / `PcsRatchet` (`rust_data_plane/src/ratchet.rs`).
+- Upon executing the next authenticated hybrid ratchet step with fresh ML-KEM-1024 encapsulation, forward session confidentiality recovers without administrative intervention (within the modeled threat assumptions).

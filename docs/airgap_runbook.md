@@ -87,7 +87,7 @@ Import (air-gapped host, no network):
 3. Verify boot config sig + `.dsse` via `ConfigManager.verify_config_signature()`; check clock (`secure_time_now`, section 1) before accepting.
 4. Wipe USB or retain per policy; log receipt + hashes in ceremony record.
 
-## 6. Signer key custody (offline, F-04/A-01)
+## 6. Signer key custody (offline)
 
 Private signers NEVER live in the runtime/deployment tree (production
 `verify_deployment.py` FAILs on detection: "Key Hygiene: signing key

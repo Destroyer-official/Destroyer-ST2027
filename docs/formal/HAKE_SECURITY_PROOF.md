@@ -187,31 +187,30 @@ Suppose an adversary $\mathcal{A}$ impersonates Responder $R$ to Initiator $I$.
 
 | Protocol Architecture | Key Exchange | Authentication Primitive | Post-Quantum Safe? | Static Key Reuse Risks? | Standard Reference |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Standard Noise XX** | Classical DH (Curve25519) | Implicit DH (`es`, `se`) | ❌ NO (Vulnerable to Shor's) | N/A | Noise Protocol Spec Rev 34 |
-| **PQNoise (CCS '22)** | Pure Lattice KEM | Static Lattice KEMs | ⚠️ KEM auth only | ⚠️ Decapsulation side-channels | Angel et al., CCS 2022 |
-| **TLS 1.3 (RFC 8446)** | Ephemeral DH / Hybrid KEM | Explicit Signature (RSA / ECDSA) | ❌ Classical sigs | None (Ephemeral KEX) | RFC 8446 / RFC 9881 |
-| **Destroyer HAKE-2027** | **P-384 + ML-KEM-1024** | **Explicit ML-DSA-87 Signatures (SIGMA-I)** | **✅ YES (NIST Level 5 / CNSA 2.0)** | **✅ NONE (Zero Static KEM reuse)** | **NIST SP 800-227 / FIPS 203 & 204** |
+| **Standard Noise XX** | Classical DH (Curve25519) | Implicit DH (`es`, `se`) | `[FAIL]` No (Vulnerable to Shor's) | N/A | Noise Protocol Spec Rev 34 |
+| **PQNoise (CCS '22)** | Pure Lattice KEM | Static Lattice KEMs | `[WARN]` KEM auth only | `[WARN]` Decapsulation side-channels | Angel et al., CCS 2022 |
+| **TLS 1.3 (RFC 8446)** | Ephemeral DH / Hybrid KEM | Explicit Signature (RSA / ECDSA) | `[FAIL]` Classical sigs | None (Ephemeral KEX) | RFC 8446 / RFC 9881 |
+| **Destroyer HAKE-2027** | **P-384 + ML-KEM-1024** | **Explicit ML-DSA-87 Signatures (SIGMA-I)** | **`[PASS]` NIST Level 5 / CNSA 2.0** | **`[PASS]` None (No static KEM reuse)** | **NIST SP 800-227 / FIPS 203 & 204** |
 
 ---
 
 ### 6. Formal Verification Correspondence (ProVerif & Kani)
 
-The theoretical reductions proven above map directly to machine-checked formal verification models:
+The theoretical reductions above map to the repository's formal verification models (pre-evaluation baseline; symbolic proofs hold strictly within the Dolev-Yao abstraction, while Kani harnesses prove targeted bounded functions):
 
-1. **Applied Pi-Calculus Model (`docs/formal/st2027_handshake.pv`)**:
-   - Secrecy of transport keys: `Query not attacker(secret_payload)` $\implies$ **PROVEN TRUE**.
-   - Injective Agreement (Mutual Authentication): `inj-event(S_Accepts) ==> inj-event(C_Accepts)` $\implies$ **PROVEN TRUE**.
-   - Identity Confidentiality: Adversary cannot distinguish initiator certificate under active wire interception $\implies$ **PROVEN TRUE**.
-2. **Kani Bounded Model Checking (`rust_data_plane/tests/kani_harness.rs`)**:
-   - Absence of buffer overruns during public key and signature serialization.
-   - Deterministic zeroization of ephemeral secrets on session drop (`ZeroizeOnDrop`).
-   - Constant-time verification checks without side-channel timing leaks (`DudeCT |t| < 4.5`).
+1. **Applied Pi-Calculus Models (`docs/formal/st2027_*.pv`)**:
+   - Secrecy of transport keys: `Query not attacker(secret_payload)` -> **TRUE IN MODEL**.
+   - Injective Agreement (Mutual Authentication): `inj-event(S_Accepts) ==> inj-event(C_Accepts)` -> **TRUE IN MODEL**.
+   - Identity Confidentiality: Passive adversary cannot distinguish initiator static identity in Message 1 -> **TRUE IN MODEL**.
+2. **Kani Bounded Model Checking & DudeCT Timing Checks (`rust_data_plane/tests/kani_harness.rs`, `dudect_ct.rs`)**:
+   - Bounds and panic-freedom checks on wire-frame parsing (`kani_nostd_frame_parse_never_panics`, `kani_stream_frame_len_decoder_bounds`, `kani_max_stream_bytes_cap`), nonce domain separation, sliding window monotonicity, and Tamaraw cell modulo alignment.
+   - Constant-time statistical timing checks under Welch's $t$-test (`rust_data_plane/tests/dudect_ct.rs`, `|t| < 4.5`; ephemeral `ZeroizeOnDrop` verified via unit tests in `nostd_microcore`).
 
 ---
 
-### 7. Conclusion & Production Readiness Verdict
+### 7. Conclusion & Pre-Evaluation Posture
 
-The `Noise_XXhfs_P384_MLKEM1024_MLDSA87_AES256GCM_SHA384` handshake is not an ad-hoc ungrounded modification; it is a **formally reduced Hybrid SIGMA-I Authenticated Key Exchange** designed specifically to avoid post-quantum static-key pitfalls while satisfying NSA CNSA 2.0 and NIST SP 800-227 mandates.
+The `Noise_XXhfs_P384_MLKEM1024_MLDSA87_AES256GCM_SHA384` handshake is a **Hybrid SIGMA-I Authenticated Key Exchange** designed to avoid static lattice-KEM key-reuse pitfalls while aligning with NSA CNSA 2.0 and NIST SP 800-227.
 
-Finding **F-01** is fully remediated through this formal reduction, machine-checked symbolic verification in ProVerif 2.05, and fail-closed implementation enforcement.
+This design addresses **Finding F-01** within the symbolic ProVerif 2.05 model boundary and fail-closed implementation enforcement; formal third-party cryptanalysis and external laboratory accreditation remain out-of-repo prerequisites.
 

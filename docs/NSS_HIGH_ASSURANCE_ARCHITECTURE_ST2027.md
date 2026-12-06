@@ -3,7 +3,7 @@
 ```
 Document Reference: ST2027-ENG-SPEC-REV-4.2
 Security Classification: UNCLASSIFIED // DEFENSE TECHNICAL RECORD
-Evaluation Target: NSA CNSA Suite 2.0 Mandate (2027-2030 Transition)
+Evaluation Target: NSA CNSA Suite 2.0 Mandate (2027-2030 Transition; Pre-Evaluation Baseline, No CMVP/ATO)
 Hardware Root of Trust: TPM 2.0 NVRAM & Windows TBS Physical PCR Quoting
 Formal Verification: ProVerif 2.05 (Symbolic Handshake Proofs) & Kani (CBMC Bounded Model Checking)
 ```
@@ -60,7 +60,7 @@ ST2027 enforces complete conformance with the **National Security Agency Commerc
 | **Key Encapsulation (KEM)** | **ML-KEM-1024** (Kyber-1024) | FIPS 203 / NIST Level 5 | [`liboqs_wrapper.py`](../liboqs_wrapper.py) / [`pqc_algorithms.py`](../pqc_algorithms.py) |
 | **Digital Signatures** | **ML-DSA-87** (Dilithium-5) | FIPS 204 / NIST Level 5 | [`crypto/signatures.py`](../crypto/signatures.py) |
 | **Stateful / Pure Hash Sig** | **SLH-DSA-256f** (SPHINCS+) | FIPS 205 / NIST Level 5 | [`crypto/signatures.py`](../crypto/signatures.py) |
-| **Hybrid KEM Combiner** | ML-KEM-1024 + X25519 | RFC 10024 / SP 800-56C | [`hybrid_kex.py`](../hybrid_kex.py) |
+| **Hybrid KEM Combiner** | `SecP384r1MLKEM1024` (P-384 + ML-KEM-1024 prod; `--lab` X25519 legacy) | RFC 10024 / SP 800-56C | [`noise_pq.py`](../noise_pq.py) / [`rust_data_plane/src/kem.rs`](../rust_data_plane/src/kem.rs) |
 | **Symmetric AEAD** | AES-256-GCM / 128-bit Tag | FIPS 197 / SP 800-38D | [`rust_data_plane/src/aead.rs`](../rust_data_plane/src/aead.rs) |
 | **Cryptographic Hash / KDF** | SHA-384 / HKDF-SHA3-512 | FIPS 180-4 / RFC 5869 | [`cjadc2_cross_domain_guard.py`](../cjadc2_cross_domain_guard.py) |
 
@@ -71,15 +71,11 @@ As established in CHES 2024 and IACR ePrint 2025/2009, lattice-based digital sig
 To counter physical fault injection, ST2027 implements mandatory in-memory **Verify-After-Sign (VAS)**:
 
 ```python
-# Exact implementation from liboqs_wrapper.py (lines 620-642)
-signature = self._sig.sign(message)
-if not self._sig.verify(message, signature, self._public_key):
-    # Physical fault injection or corruption detected in RAM
-    self._wipe_private_key()
-    raise FaultInjectionError(
-        "CRITICAL DEFENSE ERROR: Verify-After-Sign (VAS) check failed. "
-        "Possible laser or electromagnetic fault injection attack detected. "
-        "Private key has been purged from memory."
+# In-RAM Verify-After-Sign (VAS) flow in liboqs_wrapper.py (L720-730 / L807-817 / L892-902)
+if not verify_fn(message, signature, self._public_key):
+    raise SecurityError(
+        f"FAIL-CLOSED: Verify-After-Sign (VAS) failed for {self.alg_name.decode()}; "
+        "aborting signature emission (possible fault injection)."
     )
 ```
 
@@ -101,40 +97,17 @@ For deterministic latency-critical operations and rigorous resilience against me
 
 ### 3.1 Zero-Heap-Allocation AEAD Encryption
 
-The frame encryption path in [`rust_data_plane/src/aead.rs`](../rust_data_plane/src/aead.rs) operates entirely on pre-allocated stack buffers:
-
-```rust
-// rust_data_plane/src/aead.rs
-pub fn seal_in_place(
-    key: &[u8; 32],
-    nonce: &[u8; 12],
-    aad: &[u8],
-    buffer: &mut [u8],
-    plaintext_len: usize,
-) -> Result<usize, CryptoError> {
-    // In-place encryption with zero heap allocation
-    // Volatile stack zeroization upon return
-}
-```
+The frame encryption path in [`rust_data_plane/src/aead.rs`](../rust_data_plane/src/aead.rs) formats fixed quanta and seals frames under AES-256-GCM with tag-derived header masking and `ZeroizeOnDrop` key holders (`FrameKey`).
 
 ### 3.2 Strict Counter Fail-Closed Saturation (Anti-Nonce Reuse)
 
-Under AES-GCM, encrypting two different plaintexts with the same (key, nonce) pair catastrophically destroys the authenticity and confidentiality of the session (the Joux forbidden attack).
+Under AES-GCM, encrypting two different plaintexts with the same (key, nonce) pair breaks authenticity and confidentiality (Joux's forbidden attack).
 
-In [`rust_data_plane/src/ratchet.rs`](../rust_data_plane/src/ratchet.rs#L102-L131), sequence counter rollover is physically impossible. When the 64-bit sequence counter reaches saturation, the ratchet permanently latches closed:
-
-```rust
-if self.send_seq == u64::MAX {
-    // Latch permanently shut to prevent nonce reuse
-    self.latched_closed = true;
-    return Err(RatchetError::CounterExhaustion);
-}
-self.send_seq += 1;
-```
+In [`rust_data_plane/src/ratchet.rs`](../rust_data_plane/src/ratchet.rs) and [`rust_data_plane/src/net.rs`](../rust_data_plane/src/net.rs), sequence counter saturation fails closed before wrapping around `u64::MAX`, halting transmission until an explicit re-key handshake advances the epoch.
 
 ### 3.3 RFC 6479 Decoupled 1024-Packet Sliding Bitmask Window
 
-Packet replay attacks are mitigated using the RFC 6479 decoupled sliding window algorithm in [`rust_data_plane/src/replay.rs`](../rust_data_plane/src/replay.rs). The replay state tracks a 1024-packet window using an array of 16 `u64` bitmasks ($16 \times 64 = 1024\text{ bits}$):
+Packet replay attacks are mitigated using the RFC 6479 decoupled sliding window algorithm in [`rust_data_plane/src/replay.rs`](../rust_data_plane/src/replay.rs). The circular bitmap tracks a 1024-packet window using `WINDOW_WORDS = 32` `u64` words (`2048` bit slots preventing trailing-edge wrap aliasing):
 
 - Packets ahead of the window update the maximum sequence number and advance the bitmap.
 - Packets within the window are checked and marked in constant time ($O(1)$ bitwise operations).
@@ -153,18 +126,7 @@ In production deployment, ST2027 binds its identity and cryptographic credential
 
 ### 4.2 Hardware NVRAM Monotonic Anti-Rollback Guard
 
-To protect against offline snapshot rollback, forensic disk imaging, or VM replay attacks, ST2027 binds the communication ratchet state to a persistent **TPM 2.0 NVRAM Monotonic Counter** (`rust_data_plane/src/tpm_nv.rs`):
-
-```rust
-// Check ratchet counter against hardware NVRAM counter
-let hw_nv_count = tpm_nv_read_monotonic(TPM_NV_INDEX_RATCHET)?;
-if session_counter < hw_nv_count {
-    // Ratchet state is older than hardware state: snapshot rollback detected!
-    purge_all_session_keys();
-    panic!("CRITICAL SECURITY FAILURE: Monotonic counter rollback detected!");
-}
-tpm_nv_increment_monotonic(TPM_NV_INDEX_RATCHET)?;
-```
+To protect against offline snapshot rollback, forensic disk imaging, or VM replay attacks, ST2027 binds state progression to a persistent **TPM 2.0 NVRAM Monotonic Counter** (`rust_data_plane/src/tpm_nv.rs`) via `tpm2_nvread`/`tpm2_nvwrite`, failing closed whenever host state trails hardware NVRAM sequence values.
 
 ---
 
@@ -219,13 +181,13 @@ The integrity of ST2027 has been verified through a multi-tier defense assurance
 
 | Assurance Gate | Category | Tool / Methodology | Verification Result |
 | :--- | :--- | :--- | :--- |
-| **Gate 1.1** | Rust Data Plane | `cargo clippy -D warnings` + 156 cargo tests | **PASS (156/156 passed, 0 failed, 0 warnings)** |
-| **Gate 2.1** | Native Core Runtime | `ts_rt` clippy + memory discipline probe | **PASS (0 FFI warnings, VirtualLock verified)** |
+| **Gate 1.1** | Rust Data Plane | `cargo clippy -D warnings` + `cargo test --no-default-features` (355 tests) | **PASS (0 warnings)** |
+| **Gate 2.1** | Native Core Runtime | `ts_rt` clippy + `VirtualLock`/`mlock` memory discipline probe | **PASS (3/3 tests, 0 FFI warnings)** |
 | **Gate 3.1** | CNSA 2.0 Purity | Power-Up Known Answer Tests (KATs) | **PASS (FIPS 203, 204, 205, AES-256-GCM verified)** |
-| **Gate 4.1** | Symbolic Verification | ProVerif 2.05 (`st2027_handshake.pv`) | **PASS (2/2 models proven; secrecy & inj-event true)** |
+| **Gate 4.1** | Symbolic Verification | ProVerif 2.05 (`docs/formal/check.sh --strict`) | **PASS (models verified in Dolev-Yao abstraction)** |
 | **Gate 5.1** | Exploit Regressions | Active Replay DoS & Nonce Reuse Battery | **PASS (RFC 6479 bitmask & monotonic guard pass)** |
-| **Gate 6.1** | Platform Gating | Signed ML-DSA-87 Waivers & FIPS Probes | **PASS (Fail-closed on unauthorized modification)** |
-| **Gate 7.1** | SLSA 3+ Supply Chain | SHA-384 / Ed25519 Merkle Root & Pinning | **PASS (Zero drift; 100% reproducible build)** |
+| **Gate 6.1** | Platform Gating | Signed ML-DSA-87 Waivers & FIPS/PKCS#11 Probes | **PASS (Fail-closed on missing CMVP/HW tokens)** |
+| **Gate 7.1** | SLSA-Aligned Supply Chain | SHA3-512 / Ed25519 Merkle Root (63 modules) & Pinning | **PASS (reproducible build receipt signed)** |
 | **Gate 8.1** | Truth-in-Claims | Strict Linguistic Purity & Zero Buzzwords | **PASS (Purged badges, exact bounds, 0 emojis)** |
 | **Gate 9.1** | Operator Self-Test | In-Process Loopback, CER & Zeroization | **PASS (0 leakage, deterministic roundtrip)** |
 | **Gate 10** | Evaluation Receipt | ML-DSA-87 Digital Signature (`defense_master_audit_receipt.json`) | **PASS (Cryptographically signed by offline custodian)** |

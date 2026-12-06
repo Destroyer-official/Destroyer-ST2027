@@ -44,21 +44,21 @@ Authoritative production paths enforce CNSA Suite 2.0 and RFC 10024 Category 5:
 ```
 (Legacy SOCKS5 Tor carriage in `transport_anonymity.py` and outer TLS `secure_transmit_2027.py` remain supported for Python reference paths.)
 
-### B. Legacy P2P Research Prototype (`secure_p2.py` / `secure_p2p.py`)
+### B. Legacy P2P Research Prototype (`secure_p2p.py`)
 Maintained for multi-party chat research and experimental comparison (contains non-CNSA Falcon/McEliece algorithms):
 ```
 [0] IPv6 direct transport (TCP/UDP) ................................. p2p_core.py
 [1] Mutual TLS 1.3 (TLS_AES_256_GCM_SHA384) ........................ tls_channel_manager.py
 [2] Hybrid X3DH+PQ Handshake (X25519 + ML-KEM-1024 + Falcon) ........ hybrid_kex.py
 [3] Double Ratchet (HKDF-SHA512, AES-256-GCM) ....................... double_ratchet.py
-[4] Legacy Python Envelope (ChaCha20-Poly1305 / AES-GCM) ............ archive/legacy_prototype/
+[4] Quarantined Legacy Prototypes & Historical Logs ................. archive/legacy_prototype/
 ```
 
-### C. Zero-Gap Multi-Layer Defense Pipeline (`unified_secure_pipeline.py`)
+### C. Fail-Closed Multi-Layer Defense Pipeline (`unified_secure_pipeline.py`)
 Binds independent cryptographic barriers into an atomic, fail-closed multi-layer pipeline:
 ```
 [Layer 1 - Inner] Post-Quantum Double Ratchet (ML-KEM-1024 + McEliece KEM braid; ML-DSA-87 + SLH-DSA dual signatures) ... double_ratchet.py
-[Layer 2 - Outer] Bare-Metal Rust AEAD Envelope (destroyer_core: AES-256-GCM + tag PRF whitening + decoupled replay) ... rust_data_plane/src/lib.rs
+[Layer 2 - Outer] Native Rust AEAD Envelope (destroyer_core: AES-256-GCM + tag PRF whitening + decoupled replay) ......... rust_data_plane/src/lib.rs
 [Layer 3 - Meta]  Fixed Quanta Padding (256/512/1232B) & Hardware Memory Locking (VirtualLock/mlock + ZeroizeOnDrop) ... unified_secure_pipeline.py
 ```
 
@@ -85,7 +85,7 @@ Payload → DPO 2-Person Approval → Fragment into 1205B Chunks
 | **Formal Verification** | Machine-Checked ProVerif 2.05 | RFC 9420 / Noise-PQ formal models |
 | **Two-Person Rule** | Dual-Person Operation (DPO) | DoD Directive S-5210.41M, CJCSI 3265.01 |
 | **Platform Attestation** | TPM-Bound Evidence Envelope | IETF RATS (RFC 9334) |
-| **Hardware Custody** | Windows CNG / PKCS#11 v3.2 | FIPS 140-3 Level 3/4 Physical Enclosure |
+| **Hardware Custody** | Windows CNG / PKCS#11 (`libykcs11.dll`, `opensc-pkcs11.dll`, `cryptoki.dll`; `SoftHSM2` lab-only & refused in `P2P_PRODUCTION=1`) | FIPS 140-3 Level 3/4 Physical Enclosure (OpenSSL 3.5.9 FIPS requires CMVP #4985 Level 1 `P2P_FIPS_RECORD` in strict TS mode) |
 | **Facility Shielding** | TEMPEST Accreditation Registry | NATO SDIP-27/3, SDIP-28/3, SDIP-29 |
 | **Unidirectional Boundary** | Hardware Optical Diode Gate | Common Criteria ISO/IEC 15408 EAL4+/EAL7+ |
 | **Anonymity Overlay** | Tor v3 SOCKS5 / Dedicated APN | RFC 1928, Loopix / Sphinx Packet Design |
@@ -103,7 +103,7 @@ Payload → DPO 2-Person Approval → Fragment into 1205B Chunks
 
 ## 7. Advanced Sovereign Tactical Defense Planes (Phases A through L)
 
-To enforce comprehensive security controls across electronic warfare (EW), signals intelligence (SIGINT), satellite/contested space, blast-door isolation, and zero-trust cross-domain boundaries, the platform implements 12 advanced defense phases:
+To enforce comprehensive security controls across electronic warfare (EW), signals intelligence (SIGINT), satellite/contested space, physical barrier isolation, and zero-trust cross-domain boundaries, the platform implements 12 advanced defense phases:
 
 ```
 +===========================================================================================================================+
@@ -152,9 +152,9 @@ To enforce comprehensive security controls across electronic warfare (EW), signa
 - **Verified Contracts:** Constant-time timing invariance (`subtle::ConstantTimeEq`), bounded arithmetic intervals $[0, 2^{32}-1]$, sliding-window anti-replay inductive invariant, and untrusted parser crash-freedom.
 
 ### Phase L: Free-Space Optical (FSO) / Visual Air-Gap Fountain Transceiver
-- **Threat Model:** Physical blast-door and SCIF glass isolation requiring high-bandwidth unidirectional transfer without copper wires or RF emissions.
+- **Threat Model:** Physical barrier and SCIF glass isolation requiring high-bandwidth unidirectional transfer without copper wires or RF emissions.
 - **Protocol:** Real-time visual Luby Transform (LT) / Raptor fountain code transceiver operating at 60 FPS with TEMPEST Level A optical emission security.
-- **Resilience:** Belief-propagation peeling decoder reconstructs 100% of payloads under $20\%$ random optical packet drops with zero return channel.
+- **Resilience:** Belief-propagation peeling decoder reconstructs exact payloads under $20\%$ random optical packet drops with zero return channel.
 
 ---
 
@@ -162,11 +162,11 @@ To enforce comprehensive security controls across electronic warfare (EW), signa
 
 ```bash
 # Unified Rust Data Plane & Tor Transport Bridge Verification:
-cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 346 passed, 0 failed
-cargo test --manifest-path rust_data_plane/Cargo.toml --locked --features python-ffi      # 348 passed (includes PyO3 FFI)
-cargo test --manifest-path tor_transport/Cargo.toml --locked                         # 7 passed, 0 failed
+cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 355 passed, 0 failed
+cargo test --manifest-path rust_data_plane/Cargo.toml --locked --features python-ffi      # 357 passed (includes PyO3 FFI)
+cargo test --manifest-path tor_transport/Cargo.toml --locked                         # 9 passed, 0 failed
 
-# Unified Python Tactical Battery (53 Tests Passed in 1.96s):
+# Phase G-L Tactical Verification Battery (DTN, PQ-ZKP, SDR-DSSS, Blinded CDS, Formal Contracts, Visual Airgap):
 pytest tests/test_dtn_zero_rtt_mesh.py \
        tests/test_pq_zkp_identity.py \
        tests/test_sdr_dsss_waveforms.py \

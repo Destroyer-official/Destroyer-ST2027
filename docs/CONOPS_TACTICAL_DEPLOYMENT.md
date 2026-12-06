@@ -2,9 +2,9 @@
 
 ## 1. Document Control & Classification
 - **Document ID:** `CONOPS-TACTICAL-P2P-2028-V1`
-- **Classification:** UNCLASSIFIED TECHNICAL SPECIFICATION
-- **Compliance Standards:** DoD Risk Management Framework (RMF), NIST SP 800-53 Rev 5, CNSSI 1253, NSA CNSA Suite 2.0 Strict
-- **System Impact Level:** FIPS 199 High-High-High
+- **Classification:** UNCLASSIFIED TECHNICAL SPECIFICATION (Pre-Evaluation Baseline)
+- **Compliance Standards (Target):** DoD Risk Management Framework (RMF), NIST SP 800-53 Rev 5, CNSSI 1253, NSA CNSA Suite 2.0 Strict
+- **System Impact Target:** FIPS 199 High-High-High (design target only; no government ATO granted)
 - **Operational Target:** Post-Quantum Authenticated Data Plane & Simplex Optical Cross-Domain Transit
 
 ---
@@ -22,7 +22,7 @@ The system is engineered for high-consequence national security operations where
 | :--- | :--- | :--- | :--- | :--- |
 | **ENV-AIRGAP** | Strategic Command Post (C2) | Isolated Fiber / Air-gapped LAN | Tier-6 (Nation-State Strategic) | Strict HW TPM 2.0, Simplex Optical Diode, No Internet Gateways |
 | **ENV-EDGE** | Tactical Edge Mobile Relay | Private Cellular APN / UHF Mesh | Tier-5 (EW / SIGINT Intercept) | Tactical Cloak Active, Fixed Quantum Sizing, Constant-Rate Pacing |
-| **ENV-DDIL** | Disconnected / Reconnaissance | Peer-to-Peer Ad-Hoc Direct UDP | Tier-6 (Battlefield Physical Overrun) | Stealth Mode, Out-of-Band Safety Pins, Auto-Zeroize Mesh |
+| **ENV-DDIL** | Disconnected / Reconnaissance | Peer-to-Peer Ad-Hoc Direct UDP | Tier-6 (Intermittent Tactical Link) | Tactical Framing, Out-of-Band Safety Pins, Controlled Zeroize Mesh |
 | **ENV-WAN-COVERT** | Adversarial Public WAN | Privilege-Separated Embedded Arti Tor v3 (`tor_transport`) | Tier-5 / ISP Surveillance | `ClientAuthV3` Restricted Discovery, `--tor-bridge-sha384`, `TamarawShaper` `496B` cells, `--zero-footprint` |
 | **ENV-CROSS-DOMAIN** | Isolated Enclave Transfer | Simplex Single-Strand Optical Diode | Tier-6 (Multi-Enclave Boundary) | Unidirectional Cauchy-RS FEC, Zero Reverse Wire, Air-Gap Enforcement |
 
@@ -68,14 +68,14 @@ The system is engineered for high-consequence national security operations where
 ### 5.3 Unidirectional Simplex Optical Data Diode Mode
 - **Physical Boundary**: Transmission physically restricted to a single optical strand (Tx LED/Laser connected to Rx photodiode with return fiber removed).
 - **Zero Reverse Channel**: Mathematically zero acknowledgment packets, zero return sockets, zero TCP handshakes.
-- **Loss Recovery**: Employs Galois Field $GF(2^8)$ systematic Cauchy-Reed-Solomon Forward Error Correction (FEC). Files are partitioned into $K$ data chunks and $M$ Cauchy parity chunks. The receiving node recovers 100% of the payload from ANY $K$ chunks out of $K+M$.
+- **Loss Recovery**: Employs Galois Field $GF(2^8)$ systematic Cauchy-Reed-Solomon Forward Error Correction (FEC). Files are partitioned into $K$ data chunks and $M$ Cauchy parity chunks. The receiving node reconstructs the complete payload from ANY $K$ chunks out of $K+M$.
 - **Anti-Penetration Assurance**: Compromise of the receiving station cannot physically pivot across the optical diode into the transmitting classified enclave.
 
 ### 5.4 Anti-SIGINT Wire Camouflage Mode (Hardware-Paced Chaff Clock)
 - **Continuous Wire Pacing**: Drift-compensated scheduler (`PacedScheduler`) emits wire cells at exact monotonic clock intervals (e.g. 50ms ticks).
 - **Cell Quantization**: Every transmission is formatted to the exact 1232-byte non-fragmented IPv6 MTU boundary.
 - **Synthetic Chaff Generation**: When application payload is idle, the node emits authenticated synthetic cover frames (`FTYPE_CHAFF` = `0xFF`) populated with OS CSPRNG entropy and encrypted under the active session key.
-- **Thermodynamic Disguise**: External signals intelligence collectors observe uniform Shannon entropy ($H > 7.95$ bits/byte), completely defeating automated traffic analysis and message timing correlation.
+- **Statistical Wire Pacing**: External signals intelligence collectors observe uniform Shannon entropy ($H > 7.95$ bits/byte), masking burst timing and message lengths against localized wire observers.
 
 ### 5.5 Emergency Zeroization Mode
 - **Triggers**: Repeated TPM PCR tamper alert, unauthorized enclosure tampering, physical capture threat.
@@ -90,7 +90,7 @@ The system is engineered for high-consequence national security operations where
 
 ### 5.6 Full-Duplex Continuous Paced Enclave Channel Mode (`channel`)
 - **Bidirectional Invariance**: Both transmitting and receiving enclaves maintain continuous, constant-rate packet emission paced at exact monotonic intervals (e.g. 15ms or 50ms).
-- **Directional Nonce Separation**: Enclaves enforce strict directional domain separation (`DIR_SEND` 0x00 vs `DIR_RECV` 0x01) within the AES-256-GCM 12-byte nonce, guaranteeing zero nonce collision even under identical sequence counters.
+- **Directional Nonce Separation**: Enclaves enforce strict directional domain separation (`DIR_SEND` 0x00 vs `DIR_RECV` 0x01) within the AES-256-GCM 12-byte nonce, preventing nonce collisions even under identical sequence counters.
 - **In-Band Quantum Padding**: All application payloads are pre-padded to the exact fixed quantum (256B, 512B, 1232B) with OS CSPRNG filler, ensuring physical and statistical indistinguishability from idle synthetic chaff frames.
 - **Real-Time Reactive Dispatch**: Supports in-band message queues, automated reply triggers (`--reply`), and sequence-compacted graceful drain (`--drain-ticks`).
 
@@ -264,19 +264,20 @@ Every operational node MUST initialize an atomic 48-byte state record (`STSTATE1
 ```
 
 ### SOP-7: Deploying Unified Terminal Interface & Field Nodes
+*(Lab-only demonstration launchers below invoke compatibility shim `destroyer_tactical_p2p.py` -> `secure_p2p.py`; `start_tactical_alpha.bat`/`start_tactical_bravo.bat` pass `--auth-sk-file` and require switching to `--auth-tpm-sealed` or `--auth-pkcs11-label` when `P2P_PRODUCTION=1`.)*
 ```bash
 # Automated Dual-Terminal Verification Drill:
-python destroyer_tactical_p2p.py demo
+python secure_p2p.py demo
 
 # Operator Terminal 1 (Base Alpha / Responder):
 start_tactical_alpha.bat
 # Or CLI:
-python destroyer_tactical_p2p.py node --role responder --bind 127.0.0.1 --peer 127.0.0.1 --name NORAD_ALPHA
+python secure_p2p.py node --role responder --bind 127.0.0.1 --peer 127.0.0.1 --name STATION_ALPHA
 
 # Operator Terminal 2 (Base Bravo / Initiator):
 start_tactical_bravo.bat
 # Or CLI:
-python destroyer_tactical_p2p.py node --role initiator --bind 127.0.0.1 --peer 127.0.0.1 --name PENTAGON_BRAVO
+python secure_p2p.py node --role initiator --bind 127.0.0.1 --peer 127.0.0.1 --name STATION_BRAVO
 
 # Spawning Both Field Terminals Simultaneously:
 launch_tactical_terminals.bat
@@ -291,46 +292,46 @@ Interactive field commands:
 - `/zeroize`: Triggers emergency NIST SP 800-88 3-pass hardware sanitization
 - `/quit`: Compacts session state and disconnects
 
-### SOP-8: Launching DEFCON-1 Tactical Web Operations Console
+### SOP-8: Launching Lab-Only Tactical Web Operations Console
 ```bash
-# One-click Windows launcher:
+# Automated Windows launcher (Lab Only; blocked under P2P_PRODUCTION=1):
 launch_tactical_web.bat
 
-# Or CLI:
-python destroyer_tactical_p2p.py web --host 127.0.0.1 --port 8443
+# Or CLI (delegates via destroyer_tactical_p2p.py compatibility shim -> secure_p2p.py):
+python secure_p2p.py web --host 127.0.0.1 --port 8443
 ```
-Accessible at `http://127.0.0.1:8443` featuring:
-- Real-time 50 Hz Hardware Wire Oscilloscope (20ms cadence, 1232B cell invariance)
+Accessible via TLS 1.3 mTLS at `https://127.0.0.1:8443` featuring:
+- Real-time 50 Hz Wire Frame Telemetry (20ms cadence, 1232B cell invariance)
 - Continuous Shannon Entropy Dial ($H \ge 7.95$ bits/byte)
 - Dual-Node Enclave Topography with Mutual SAS Code verification
 - In-Band Encrypted Communications & MIL-STD-6090 Cursor-on-Target dispatcher
 - Cauchy-Reed-Solomon $GF(2^8)$ Simplex Optical Data Diode matrix visualizer
 - Two-Person Integrity (TPI) Dual-Key Emergency Purge Station
 - Architectural comparison matrix table
-- 100% Air-Gapped Operation with zero external CDNs or cloud dependencies
+- Local-Only Air-Gapped Asset Serving with zero external CDNs or cloud dependencies
 
-### SOP-9: Tactical C4ISR Operator Console & ATAK/WinTAK Multicast Gateway
+### SOP-9: Tactical C4ISR Operator Console & Lab Diagnostic Utilities
 ```bash
 # Launch interactive Tactical C4ISR Operator Console:
 python tactical_operator_console.py
 
-# Launch automated battle-readiness drill:
+# Launch automated readiness verification drill:
 python tactical_operator_console.py --drill
 
-# Native Rust CLI Military Subcommands:
+# Native Rust CLI Lab Subcommands (--features lab-surfaces only):
 # 1. Generate & sign NATO MIL-STD-6090 Cursor-on-Target beacon:
 ./rust_data_plane/target/release/secure-transmit cot-beacon \
-  --callsign VIPER-01 --lat 38.8719 --lon -77.0563 \
-  --sk-file keys/operator.sk --out /tmp/viper_beacon.xml
+  --callsign NODE-ALPHA-01 --lat 38.8719 --lon -77.0563 \
+  --sk-file keys/operator.sk --out /tmp/node_alpha_beacon.xml
 
-# 2. Transmit MIL-STD-6040 tactical message with RTB dirty-word filter:
+# 2. Format MIL-STD-6040 tactical message with RTB dirty-word filter:
 ./rust_data_plane/target/release/secure-transmit tactical-msg \
   --precedence Y --clearance TOP_SECRET --caveats NOFORN \
-  --msg "HOSTILE SENSOR DETECTED GRID 14S" --scan-rtb
+  --msg "SENSOR TRACK REPORT GRID 14S" --scan-rtb
 
-# 3. Cryptographic Two-Person Integrity Emergency Action Message validation:
+# 3. File-based Two-Person Integrity EAM lab validation (for production use eam-auth-hw with physical tokens):
 ./rust_data_plane/target/release/secure-transmit eam-auth \
-  --directive "DEFCON-1 IMMEDIATE AIR DEFENSE SCRAMBLE" \
+  --directive "TEST-EAM-DIRECTIVE-01" \
   --officer1-pk keys/officer1.pk --officer1-sig keys/officer1.sig \
   --officer2-pk keys/officer2.pk --officer2-sig keys/officer2.sig
 ```
@@ -406,9 +407,9 @@ The ST2027 baseline is empirically benchmarked against consumer messaging standa
 
 | Defense Vector | Consumer Messaging Standard | ST2027 Baseline | Advantage Factor |
 | :--- | :--- | :--- | :--- |
-| **Traffic Flow & Metadata Camouflage** | Variable-length bursts emitted only during user activity; leaks keystroke timing and identity | Constant-rate hardware-paced scheduler emitting fixed-size wire cells (`1232B` UDP or `496B`/`994B` Tor-aligned Tamaraw cells) with continuous CSPRNG chaff ($H > 7.95$ bits/byte) | **Constant-Rate Masking** (Continuous thermodynamic wire camouflage) |
+| **Traffic Flow & Metadata Camouflage** | Variable-length bursts emitted only during user activity; leaks keystroke timing and identity | Constant-rate hardware-paced scheduler emitting fixed-size wire cells (`1232B` UDP or `496B`/`994B` Tor-aligned Tamaraw cells) with continuous CSPRNG chaff ($H > 7.95$ bits/byte) | **Constant-Rate Masking** (Continuous statistical wire pacing) |
 | **Open-Internet Metadata Anonymity** | Direct IP socket or cloud broker exposes endpoint IP addresses | Privilege-separated embedded Arti (`secure-transmit-tor`, `arti-client 0.48.0`) with `ClientAuthV3` Restricted Discovery, `vanguards = Full`, and zero host listening ports | **Onion Rendezvous + Restricted Discovery** |
-| **Unidirectional Cross-Domain Transit** | Bidirectional TCP/TLS network stack vulnerable to reverse socket penetration | Physical simplex optical single-strand fiber with Cauchy-Reed-Solomon $GF(2^8)$ FEC; zero return wire | **Simplex Isolation** (Physical impossibility of reverse penetration) |
+| **Unidirectional Cross-Domain Transit** | Bidirectional TCP/TLS network stack exposed to reverse socket channels | Physical simplex optical single-strand fiber with Cauchy-Reed-Solomon $GF(2^8)$ FEC; zero return wire | **Simplex Isolation** (Physically severed return strand) |
 | **Post-Quantum Security Margin** | Classical Curve25519 or partial hybrid schemes vulnerable to quantum collection | FIPS 203 ML-KEM-1024 + FIPS 204 ML-DSA-87 + AES-256-GCM + SHA-384 with transcript hash binding | **NIST Category 5 Margin** (Strict CNSA 2.0 Compliance) |
 | **Monotonic Nonce Collision Safety** | In-memory nonce counters susceptible to reset, rollback, or thread race collisions | Persistent locked atomic state file (`STSTATE1`) with sequence reservation before encryption and directional domain separation | **Deterministic Zero Nonce Collision** (NIST SP 800-38D) |
 | **Media Sanitization & Anti-Forensics** | Standard filesystem deletion leaving secret keys and plaintext in flash wear-leveling blocks | NIST SP 800-88 Rev 2 & DoD 5220.22-M 3-pass hardware overwrite (CSPRNG -> 0xFF -> 0x00), cache sync, and unlink | **NIST SP 800-88 Sanitization** |

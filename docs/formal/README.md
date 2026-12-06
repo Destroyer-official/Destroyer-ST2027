@@ -35,7 +35,7 @@ sh docs/formal/check.sh --strict
 
 ### Verified Output
 
-All 10 queries conclude:
+All **14 queries** executed across the five `check.sh --strict` models (`5` in `st2027_handshake.pv`, `4` in `st2027_kex_auth.pv`, `1` in `st2027_pcs.pv`, `1` in `st2027_ratchet_pcs.pv`, `3` in `st2027_tor_rendezvous.pv`) conclude true in their Dolev-Yao model abstraction (**20 queries** total across all 7 `.pv` files in `docs/formal/`):
 
 ```
 RESULT Query not attacker_p1(secret_payload) is true.
@@ -60,8 +60,8 @@ kani_tamaraw_shaper_epoch_modulo_bounds
 
 Execution requires the Kani + CBMC toolchain (`cargo kani`); Linux CI
 (`.github/workflows/kani-proofs.yml`) executes CBMC across the 2 library
-harnesses (`src/shaper.rs`, `src/stream_transport.rs`) and the 6 bounded
-`kani_harness.rs` harnesses (`kani_nonce_domain_separation`,
+harnesses (`rust_data_plane/src/shaper.rs`, `rust_data_plane/src/stream_transport.rs`) and the 6 bounded
+`rust_data_plane/tests/kani_harness.rs` harnesses (`kani_nonce_domain_separation`,
 `kani_max_stream_bytes_cap`, `kani_stream_frame_len_decoder_bounds`,
 `kani_tamaraw_shaper_epoch_modulo_bounds`, `kani_replay_window_monotonic`, and
 `kani_nostd_frame_parse_never_panics`), whereas `kani_frame_split_reassemble_roundtrip`
