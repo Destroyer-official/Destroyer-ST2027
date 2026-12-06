@@ -126,6 +126,12 @@ impl HsmDeviceType {
                 #[cfg(target_os = "windows")]
                 {
                     paths.push(PathBuf::from(
+                        r"C:\Program Files\Yubico\Yubico PIV Tool\bin\libykcs11.dll",
+                    ));
+                    paths.push(PathBuf::from(
+                        r"C:\Program Files (x86)\Yubico\Yubico PIV Tool\bin\libykcs11.dll",
+                    ));
+                    paths.push(PathBuf::from(
                         r"C:\Program Files\Yubico\Yubico PIV Tool\bin\ykcs11.dll",
                     ));
                     paths.push(PathBuf::from(
@@ -134,6 +140,7 @@ impl HsmDeviceType {
                     paths.push(PathBuf::from(
                         r"C:\Program Files\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
                     ));
+                    paths.push(PathBuf::from("libykcs11.dll"));
                     paths.push(PathBuf::from("ykcs11.dll"));
                 }
                 #[cfg(target_os = "linux")]
@@ -186,6 +193,10 @@ impl HsmDeviceType {
                     paths.push(PathBuf::from(
                         r"C:\Program Files\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
                     ));
+                    paths.push(PathBuf::from(r"C:\SoftHSM2\lib\softhsm2-x64.dll"));
+                    paths.push(PathBuf::from(
+                        r"C:\Program Files\SoftHSM2\lib\softhsm2-x64.dll",
+                    ));
                     paths.push(PathBuf::from("opensc-pkcs11.dll"));
                 }
                 #[cfg(target_os = "linux")]
@@ -207,6 +218,10 @@ impl HsmDeviceType {
                 {
                     paths.push(PathBuf::from(
                         r"C:\Program Files\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
+                    ));
+                    paths.push(PathBuf::from(r"C:\SoftHSM2\lib\softhsm2-x64.dll"));
+                    paths.push(PathBuf::from(
+                        r"C:\Program Files\SoftHSM2\lib\softhsm2-x64.dll",
                     ));
                     paths.push(PathBuf::from("opensc-pkcs11.dll"));
                 }
@@ -336,6 +351,27 @@ impl HsmSession {
     /// Initialize PKCS#11 runtime, discover slot, and open authenticated session.
     pub fn open(config: &HsmConfig) -> Result<Self, HsmError> {
         let mod_path = config.resolve_module_path()?;
+        #[cfg(target_os = "windows")]
+        if let Some(parent) = mod_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            // Vendor PKCS#11 drivers such as Yubico libykcs11.dll depend on sibling DLLs
+            // in the same bin directory (e.g., libykpiv.dll) that LoadLibraryExW would
+            // otherwise miss if the vendor bin directory is absent from PATH.
+            let parent_str = parent.to_string_lossy();
+            let cur_path = std::env::var_os("PATH").unwrap_or_default();
+            let already = std::env::split_paths(&cur_path).any(|entry| {
+                entry
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(parent_str.as_ref())
+            });
+            if !already {
+                let paths: Vec<PathBuf> = std::iter::once(parent.to_path_buf())
+                    .chain(std::env::split_paths(&cur_path))
+                    .collect();
+                if let Ok(joined) = std::env::join_paths(&paths) {
+                    std::env::set_var("PATH", joined);
+                }
+            }
+        }
         let pkcs11 = Pkcs11::new(mod_path)?;
         pkcs11.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))?;
 
@@ -376,6 +412,14 @@ impl HsmSession {
         }
 
         let token_info = pkcs11.get_token_info(target_slot).ok();
+        if let Some(ref ti) = token_info {
+            reject_software_token_when(
+                crate::policy::is_production_env(),
+                ti.manufacturer_id(),
+                ti.model(),
+                ti.label(),
+            )?;
+        }
         let detected_type = token_info
             .as_ref()
             .map(|ti| HsmDeviceType::from_token_info(ti.manufacturer_id(), ti.model(), ti.label()))
@@ -500,6 +544,27 @@ fn reject_classical_in_production(mechanism_name: &str) -> Result<(), HsmError> 
     reject_classical_when(crate::policy::is_production_env(), mechanism_name)
 }
 
+/// Refuse software-emulated PKCS#11 tokens (e.g. SoftHSM2) in production posture.
+fn reject_software_token_when(
+    is_prod: bool,
+    manufacturer: &str,
+    model: &str,
+    label: &str,
+) -> Result<(), HsmError> {
+    if !is_prod {
+        return Ok(());
+    }
+    let m = manufacturer.to_lowercase();
+    let md = model.to_lowercase();
+    let l = label.to_lowercase();
+    if m.contains("softhsm") || md.contains("softhsm") || l.contains("softhsm") {
+        return Err(HsmError::HardwareRefusal(
+            "SoftHSM software token cannot satisfy production hardware custody".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Native PKCS#11 hardware signature generation inside HSM / secure element silicon.
 ///
 /// Private key material never leaves hardware containment. Enforces CNSA 2.0
@@ -565,10 +630,8 @@ pub fn sign_with_hsm(
     if let Ok(sig) = session.sign(&mldsa_mech, key_handle, digest) {
         return Ok(sig);
     }
-    let hmldsa_mech = Mechanism::HashMlDsaSha384(SignAdditionalContext::new(
-        HedgeType::Preferred,
-        None,
-    ));
+    let hmldsa_mech =
+        Mechanism::HashMlDsaSha384(SignAdditionalContext::new(HedgeType::Preferred, None));
     if let Ok(sig) = session.sign(&hmldsa_mech, key_handle, digest) {
         return Ok(sig);
     }
@@ -727,12 +790,18 @@ impl AuthSigner {
 }
 
 /// Sign responder transcript leg via `AuthSigner` (PKCS#11 HSM, TPM-unsealed, or non-prod seed).
-pub fn sign_responder_auth(signer: &AuthSigner, transcript: &[u8; 48]) -> Result<Vec<u8>, CoreError> {
+pub fn sign_responder_auth(
+    signer: &AuthSigner,
+    transcript: &[u8; 48],
+) -> Result<Vec<u8>, CoreError> {
     signer.sign(DOMAIN_SIG_RESPONDER, transcript)
 }
 
 /// Sign initiator transcript leg via `AuthSigner` (PKCS#11 HSM, TPM-unsealed, or non-prod seed).
-pub fn sign_initiator_auth(signer: &AuthSigner, transcript: &[u8; 48]) -> Result<Vec<u8>, CoreError> {
+pub fn sign_initiator_auth(
+    signer: &AuthSigner,
+    transcript: &[u8; 48],
+) -> Result<Vec<u8>, CoreError> {
     signer.sign(DOMAIN_SIG_INITIATOR, transcript)
 }
 
@@ -881,10 +950,29 @@ mod tests {
     fn hsm_default_paths_exist_for_all_devices() {
         let yk = HsmDeviceType::YubiKey5Fips.default_driver_paths();
         assert!(!yk.is_empty());
+        #[cfg(target_os = "windows")]
+        assert!(
+            yk.iter()
+                .any(|p| p.to_string_lossy().ends_with("libykcs11.dll")),
+            "Windows YubiKey candidates must include libykcs11.dll"
+        );
         let luna = HsmDeviceType::ThalesLunaPcie.default_driver_paths();
         assert!(!luna.is_empty());
         let nitro = HsmDeviceType::NitrokeyHsm.default_driver_paths();
         assert!(!nitro.is_empty());
+        let generic = HsmDeviceType::GenericPkcs11.default_driver_paths();
+        assert!(!generic.is_empty());
+    }
+
+    #[test]
+    fn hsm_refuses_software_token_in_production() {
+        let err = reject_software_token_when(true, "SoftHSM project", "SoftHSM v2", "DevToken")
+            .expect_err("production must reject SoftHSM software custody");
+        assert!(matches!(err, HsmError::HardwareRefusal(_)));
+        assert!(
+            reject_software_token_when(false, "SoftHSM project", "SoftHSM v2", "DevToken").is_ok()
+        );
+        assert!(reject_software_token_when(true, "Yubico", "YubiKey", "YubiKey PIV").is_ok());
     }
 
     #[test]
