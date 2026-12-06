@@ -11,6 +11,7 @@ and PKCS#11 modules without spoofing hardware custody or CMVP validation:
 """
 
 import ctypes
+import ntpath
 import os
 import secrets
 import shutil
@@ -114,7 +115,7 @@ def test_hw_readiness_verdicts_and_honesty() -> None:
 
 def test_windows_yubikey_driver_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
     prog_files = os.environ.get("ProgramFiles") or "C:\\Program Files"
-    target_lib = os.path.join(prog_files, "Yubico", "Yubico PIV Tool", "bin", "libykcs11.dll")
+    target_lib = ntpath.join(prog_files, "Yubico", "Yubico PIV Tool", "bin", "libykcs11.dll")
     monkeypatch.setattr(phi, "IS_WINDOWS", True)
     monkeypatch.setattr(phi.os.path, "exists", lambda p: p == target_lib)
     monkeypatch.delenv("SOFTHSM2_LIB", raising=False)
