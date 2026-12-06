@@ -809,6 +809,9 @@ def validate_handshake_quote(
     try:
         if not isinstance(envelope, dict):
             return False
+        from production_gate import is_production
+        if is_production():
+            allow_degraded = False
         if not allow_degraded and envelope.get("degraded", False):
             return False
         return verify_quote(
@@ -869,11 +872,9 @@ def read_hardware_pcrs(pcr_indices: Optional[List[int]] = None) -> Dict[int, str
     # If physical hardware read failed or was partial, check production enforcement
     from production_gate import is_production
     from utils.helpers import is_env_true
-    is_prod = is_env_true("P2P_PRODUCTION") or is_env_true("SECURE_P2P_PRODUCTION")
-    allow_sim = is_env_true("P2P_ALLOW_SIMULATED_TPM") or is_env_true("P2P_ALLOW_DEGRADED_TPM")
     is_prod = is_production()
     fail_on_sw = is_env_true("P2P_FAIL_ON_SOFTWARE_FALLBACK")
-    if is_prod and not allow_sim:
+    if is_prod:
         raise HardwareAttestationError("MILITARY FATAL: Physical TPM 2.0 / HSM hardware attestation failed in production (fail-closed)")
     if fail_on_sw:
         raise HardwareAttestationError("MILITARY FATAL: Physical TPM 2.0 PCR read failed under P2P_FAIL_ON_SOFTWARE_FALLBACK=1")

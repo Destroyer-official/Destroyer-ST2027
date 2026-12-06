@@ -308,6 +308,44 @@ pub fn write_key_file_truncate(path: &str, hex: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Read a bounded UTF-8 secret file (e.g., smartcard PIN) with symlink/reparse
+/// refusal and Unix 0600 / Windows owner-only DACL enforcement.
+pub fn read_secret_text_file(
+    path: &str,
+    max_bytes: u64,
+) -> Result<zeroize::Zeroizing<String>, CoreError> {
+    reject_symlink_or_reparse(path)?;
+    let meta = std::fs::metadata(path).map_err(|_| CoreError::Malformed)?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > max_bytes {
+        return Err(CoreError::Malformed);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(CoreError::FilePermissions);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        verify_windows_file_dacl(path)?;
+    }
+    let mut f = OpenOptions::new()
+        .read(true)
+        .open(path)
+        .map_err(|_| CoreError::Malformed)?;
+    let mut raw = zeroize::Zeroizing::new(Vec::new());
+    f.read_to_end(&mut raw).map_err(|_| CoreError::Malformed)?;
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| CoreError::Malformed)?
+        .trim();
+    if text.is_empty() {
+        return Err(CoreError::Malformed);
+    }
+    Ok(zeroize::Zeroizing::new(text.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,6 +421,33 @@ mod tests {
         write_key_file_exclusive(&s, &"ab".repeat(32)).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(read_key_file(&s), Err(CoreError::FilePermissions)));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn secret_text_file_roundtrips_with_dacl_hardening() {
+        let dir = std::env::temp_dir();
+        let p = dir.join(format!("st2027-pin-test-{}-{}", std::process::id(), 7u64));
+        let s = p.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&p);
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&p, b"123456\n").unwrap();
+            harden_windows_file_dacl(&s).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&p)
+                .unwrap();
+            f.write_all(b"123456\n").unwrap();
+        }
+        let pin = read_secret_text_file(&s, 256).unwrap();
+        assert_eq!(pin.as_str(), "123456");
         let _ = std::fs::remove_file(&p);
     }
 }

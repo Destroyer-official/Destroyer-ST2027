@@ -1,10 +1,7 @@
-# ST2027 Zero-Gap Implementation Plan — Maximum Cost-to-Break Doctrine
+# ST2027 Multi-Layer Defense Implementation Plan — Attack-Cost Architecture
 
 **Document:** Full implementation plan, Rev. 1.0 (2026-09-29)
-**Doctrine (binding):** *"Absolute invulnerability in any system is mathematically and physically impossible; therefore, every single transmission
-is made so computationally and physically expensive to break that even millions of coordinated AI agents
-armed with exascale quantum supercomputers cannot justify the cost. Every normal message is sealed with
-the exact same rigor as a nuclear command directive."*
+**Doctrine (binding):** *"Absolute invulnerability in any system is mathematically and physically impossible; therefore, each transmission layer introduces an independent mathematical, protocol, physical, or procedural barrier so compromising any single control yields zero plaintext recovery. Routine transmissions enforce the same authenticated, constant-rate cryptographic framing as high-consequence directives."*
 **Companion:** `docs/ST2027_SPEC.md` (architecture + research bibliography). This document is the execution order.
 
 ---
@@ -14,7 +11,7 @@ the exact same rigor as a nuclear command directive."*
 | Adversary | Capability | Priced counter |
 |---|---|---|
 | A1. Global passive (GPA) | Backbone taps, ISP records, entry/exit correlation | 20 Hz uniform 1232B cells + cover; Tor v3; stated GPA limits disclosed, never claimed away |
-| A2. CRQC operator (2030s) | Shor vs RSA/ECC (RSA-2048: <1M noisy qubits, <1 week — Gidney 2025, down from 20M/8h in 2019); Grover vs AES (2^128 floor) | Zero RSA/ECC/DH in session path; ML-KEM-1024 + ML-DSA-87 (Level 5 = AES-256-equivalent, 2^128 quantum floor); AES-256-GCM records; harvest-now-decrypt-later-proof by construction |
+| A2. CRQC operator (2030s) | Shor vs RSA/ECC (RSA-2048: <1M noisy qubits, <1 week — Gidney 2025, down from 20M/8h in 2019); Grover vs AES (2^128 floor) | Zero RSA/ECC/DH in session path; ML-KEM-1024 + ML-DSA-87 (Level 5 = AES-256-equivalent, 2^128 quantum floor); AES-256-GCM records; harvest-now-decrypt-later mitigation by construction |
 | A3. AI cryptanalysis swarm | Publishable breaks now ~USD 100k + 1 week model time (HAWK precedent, Jul 2026: Mythos halved lattice-reduction block size, 2^150→2^108 gate cost; team withdrew in 24h; 7-round AES-128 research record also fell) | Finalized-standards-only in session path; McEliece/Falcon/HQC quarantined; NEVER_AUTHORIZED gate (IR 8610 round-3, HashML-DSA, FN-DSA-as-primary); structural-attack monitoring (McEliece TII-252 AI-assisted record noted, ePrint 2026/1339) |
 | A4. Supply-chain attacker | Malicious dep, build tamper, Vortex-style implants | Pinned/hashed DLLs + Ed25519, SBOM signatures, reproducible-build gate, hash-manifest CI on concurrently edited files |
 | A5. Insider / coercion | Single operator backmail, theft, duress | DPA two-person rule (DoDI 3150.02 lineage); 3-of-5 CA quorum; duress handling; no single custodian can sign, revoke, or transmit |
@@ -92,14 +89,14 @@ Acceptance: gates 2, 6, 9 green; hardware-present drills when equipped.
 CMVP module path for the Rust core → Common Criteria engagement → ATO sponsorship. Entry criterion:
 Phases 1–3 complete with 12 months of green CI history.
 
-## 4. Zero-Gap Rules (binding on all future work)
+## 4. Architectural Rules (binding on all future work)
 
 1. No new session-path primitive below final-standard status — drafts quarantine by default (HAWK rule).
 2. No new dependency without pin + hash + CVE watch (oqs floor 0.10.1 pattern).
 3. No new TLS group name without RFC codepoint (phantom-purge rule).
 4. No capability claim without a gate that executes it (ProVerif/Kani/memlock precedent).
 5. No count, badge, or "PROVEN" string without the exact artifact (truth-in-claims gates enforce).
-6. Every concurrent-edit surface gets a hash manifest (drift fails loudly, proven in combat).
+6. Every concurrent-edit surface gets a hash manifest (drift fails loudly during validation).
 7. Complexity budget: session path stays minimal; experiments live in `archive/`/`quarantine/`.
 8. Annual review: quantum estimates, AI-break economics, McEliece/HQC/FN-DSA status, Tamaraw follow-ons.
 

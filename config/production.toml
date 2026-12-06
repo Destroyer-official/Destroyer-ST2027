@@ -47,7 +47,7 @@ allow_disk_synthetic_keys = false      # Synthetic JSON signatures prohibited in
 
 [hardware_anti_rollback]
 require_tpm2_nv_counter = true         # Production gates fail closed without provisioned NV counter
-nv_counter_index = "0x1500016"          # Canonical NV monotonic counter index
+nv_counter_index = "0x01800001"         # Canonical NV monotonic counter index
 checkpoint_frequency_reservations = 512 # Monotonic hardware increment per 512 sequence block
 cover_receive_replay_hwm = true        # Dual-monotonic hardware protection (send_seq + recv_hwm)
 pcr_bank = "sha256"

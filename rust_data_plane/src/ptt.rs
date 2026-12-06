@@ -1,7 +1,7 @@
 //! Push-To-Talk (PTT) Tactical Voice Burst Envelope.
 //!
 //! Provides quantized voice-burst metadata encapsulation and audio frame packaging
-//! for low-latency tactical tactical radio transmission across zero-gap multi-layer channels.
+//! for low-latency tactical radio transmission across layered multi-cipher channels.
 
 use crate::policy::CoreError;
 

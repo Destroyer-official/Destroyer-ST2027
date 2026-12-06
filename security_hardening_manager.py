@@ -456,7 +456,7 @@ class SecurityHardeningManager:
                     
                     return True, "CFG protection detected via alternative means"
                 
-                # Fallbacks are strictly forbidden in military grade security
+                # Fallbacks are disabled under strict policy enforcement
                 raise CFGProtectionError("MILITARY FATAL: CFG protection could not be enabled and fallbacks are forbidden.")
                 
                 # Report failure to recovery manager

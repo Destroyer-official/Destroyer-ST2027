@@ -967,7 +967,7 @@ def main():
     parser.add_argument("--require-mutual-auth", action="store_true", help="Require mutual ML-DSA-87 authentication")
     parser.add_argument("--lab", action="store_true", help="Explicit lab mode (lower assurance)")
     parser.add_argument("--drill", action="store_true", help="Run automated 2-base tactical battle drill")
-    parser.add_argument("--sovereign", action="store_true", default=True, help="Launch local Zero-Gap node (secure_p2p.py) [Default]")
+    parser.add_argument("--sovereign", action="store_true", default=True, help="Launch local Multi-Layer Defense node (secure_p2p.py) [Default]")
     parser.add_argument("--legacy-lab-only", action="store_true", help="Explicitly allow deprecated unpaced UDP socket (lab only; never in production)")
 
     args = parser.parse_args()
@@ -977,10 +977,10 @@ def main():
         return
 
     if not args.legacy_lab_only:
-        # Default to the Sovereign Zero-Gap node (secure_p2p.py) with full post-quantum ratchet and 20ms pacing
+        # Default to the hardened multi-layer node (secure_p2p.py) with post-quantum ratchet and 20ms pacing
         from secure_p2p import run_interactive_terminal
         role = "responder" if "alpha" in args.node.lower() else "initiator"
-        print(f"\n{BOLD}{CYAN}[CRYPTO ENGINE] Directing console to Zero-Gap P2P Engine (secure_p2p.py)...{RESET}")
+        print(f"\n{BOLD}{CYAN}[CRYPTO ENGINE] Directing console to Multi-Layer P2P Engine (secure_p2p.py)...{RESET}")
         run_interactive_terminal(
             role=role,
             bind="127.0.0.1",

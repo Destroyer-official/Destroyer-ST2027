@@ -8287,12 +8287,16 @@ fn cmd_eam_auth_hw(args: &[String]) {
                         stdin_flag: &str|
      -> Option<Zeroizing<String>> {
         if let Some(p) = get_flag(args, file_flag) {
-            let raw = std::fs::read_to_string(&p)
-                .unwrap_or_else(|_| fail(&format!("failed to read PIN file for {file_flag}")));
-            return Some(Zeroizing::new(raw.trim().to_string()));
+            return Some(
+                keystore::read_secret_text_file(&p, 256).unwrap_or_else(|e| {
+                    fail(&format!(
+                        "PIN file custody failure for {file_flag}: {e:?}"
+                    ))
+                }),
+            );
         }
         if has_flag(args, stdin_flag) {
-            let mut s = String::new();
+            let mut s = Zeroizing::new(String::new());
             std::io::stdin().read_to_string(&mut s).unwrap_or_else(|_| {
                 fail(&format!("failed to read PIN from stdin for {stdin_flag}"))
             });
@@ -8324,42 +8328,58 @@ fn cmd_eam_auth_hw(args: &[String]) {
     );
     let label2 = get_flag(args, "--token2-key-label");
 
+    #[cfg(feature = "lab-surfaces")]
     let mock_skew_ms: Option<u64> = get_flag(args, "--mock-skew-ms").and_then(|s| s.parse().ok());
+    #[cfg(feature = "lab-surfaces")]
     let mock_same_slot = has_flag(args, "--mock-same-slot");
+    #[cfg(feature = "lab-surfaces")]
     let mock_same_serial = has_flag(args, "--mock-same-serial");
 
+    #[cfg(feature = "lab-surfaces")]
     let is_production =
         destroyer_core::policy::is_production_env() || has_flag(args, "--production");
 
-    if is_mock && is_production {
-        fail("SECURITY VIOLATION: Mock dual smartcards prohibited in production. Physical split-knowledge hardware smartcards required under DoD 5210.41M.");
+    if is_mock {
+        #[cfg(not(feature = "lab-surfaces"))]
+        fail("SECURITY VIOLATION: Dual smartcard simulation is compiled out of production builds. Physical split-knowledge hardware smartcards required under DoD 5210.41M.");
+        #[cfg(feature = "lab-surfaces")]
+        if is_production {
+            fail("SECURITY VIOLATION: Mock dual smartcards prohibited in production. Physical split-knowledge hardware smartcards required under DoD 5210.41M.");
+        }
     }
 
     let (wire_hex, hash_hex, skew_ms) = if is_mock {
-        let p1 = pin1
-            .as_deref()
-            .unwrap_or_else(|| fail("missing officer 1 PIN (--pin1)"));
-        let p2 = pin2
-            .as_deref()
-            .unwrap_or_else(|| fail("missing officer 2 PIN (--pin2)"));
-        let mut sim = destroyer_core::nc3::MockDualSmartcardSimulator::new("123456", "654321")
-            .unwrap_or_else(|e| fail(&format!("Mock dual smartcard simulator init failed: {e:?}")));
-        if let Some(skew) = mock_skew_ms {
-            sim = sim.with_skew_millis(skew);
+        #[cfg(feature = "lab-surfaces")]
+        {
+            let p1 = pin1
+                .as_deref()
+                .unwrap_or_else(|| fail("missing officer 1 PIN (--pin1)"));
+            let p2 = pin2
+                .as_deref()
+                .unwrap_or_else(|| fail("missing officer 2 PIN (--pin2)"));
+            let mut sim = destroyer_core::nc3::MockDualSmartcardSimulator::new("123456", "654321")
+                .unwrap_or_else(|e| fail(&format!("Mock dual smartcard simulator init failed: {e:?}")));
+            if let Some(skew) = mock_skew_ms {
+                sim = sim.with_skew_millis(skew);
+            }
+            if mock_same_slot {
+                sim = sim.with_token2_slot(0);
+            }
+            if mock_same_serial {
+                sim = sim.with_token2_serial("NORAD-CCID-READER1-CARD01");
+            }
+            let pkg = sim
+                .sign_eam(&target, directive.as_bytes(), p1, p2, max_skew_ms)
+                .unwrap_or_else(|e| fail(&format!("{e:?}")));
+            let wire = pkg.to_bytes();
+            let hash = hex_of(&pkg.directive_hash);
+            let skew = pkg.t1_millis.abs_diff(pkg.t2_millis);
+            (hex_of(&wire), hash, skew)
         }
-        if mock_same_slot {
-            sim = sim.with_token2_slot(0);
+        #[cfg(not(feature = "lab-surfaces"))]
+        {
+            unreachable!("mock path fails closed above")
         }
-        if mock_same_serial {
-            sim = sim.with_token2_serial("NORAD-CCID-READER1-CARD01");
-        }
-        let pkg = sim
-            .sign_eam(&target, directive.as_bytes(), p1, p2, max_skew_ms)
-            .unwrap_or_else(|e| fail(&format!("{e:?}")));
-        let wire = pkg.to_bytes();
-        let hash = hex_of(&pkg.directive_hash);
-        let skew = pkg.t1_millis.abs_diff(pkg.t2_millis);
-        (hex_of(&wire), hash, skew)
     } else {
         let p1 = pin1
             .as_deref()

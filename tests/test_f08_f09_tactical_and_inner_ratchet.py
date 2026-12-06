@@ -101,7 +101,7 @@ def test_f09_inner_ratchet_seal_failure_refuses_cleartext_downgrade(monkeypatch,
     node._zero_gap_pipeline.seal.side_effect = RuntimeError("Ratchet state corrupted")
 
     # Starting enclave channel with auto_reply must raise rather than downgrade to cleartext
-    with pytest.raises(RuntimeError, match="Zero-gap seal failure"):
+    with pytest.raises(RuntimeError, match="Multi-Layer seal failure"):
         node.start_enclave_channel(
             peer_addr="127.0.0.1",
             channel_port=9000,
@@ -120,7 +120,7 @@ def test_f09_production_requires_zero_gap_enabled(monkeypatch, tmp_path):
     node.state_path = str(tmp_path / "state.json")
     node.zero_gap_enabled = False
 
-    # In production, zero gap inner pipeline is mandatory
+    # In production, the inner multi-layer pipeline is mandatory
     with pytest.raises(RuntimeError, match="zero_gap inner pipeline mandatory in production"):
         node.start_enclave_channel(
             peer_addr="127.0.0.1",

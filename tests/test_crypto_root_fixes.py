@@ -316,7 +316,7 @@ def test_encrypted_storage_and_memory_zeroization():
 def main():
     os.environ.setdefault("P2P_ENABLE_EXPERIMENTAL", "1")
     print(f"{BOLD}================================================================================")
-    print("  STRATEGIC DEFENSE COMMUNICATIONS // ZERO-GAP AUDIT VERIFICATION")
+    print("  STRATEGIC DEFENSE COMMUNICATIONS // MULTI-LAYER AUDIT VERIFICATION")
     print("  RUNNING ALL 6 CRYPTOGRAPHIC ROOT-LEVEL REMEDIATION BATTERIES")
     print("================================================================================" + RESET)
 

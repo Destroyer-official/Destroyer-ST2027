@@ -7134,17 +7134,17 @@ class EndpointAuthenticationManager:
             # Fail-closed in production unless explicitly allowed for migration.
             import os as _os
             _prod = _tls_is_production()
-            _allow_legacy = is_env_true("P2P_ALLOW_LEGACY_CERTS")
+            _allow_legacy = False if _prod else is_env_true("P2P_ALLOW_LEGACY_CERTS")
             if isinstance(pubkey, ec.EllipticCurvePublicKey):
-                if _prod and not _allow_legacy:
-                    tls_logger.critical("Legacy EC identity proof refused in production (CNSA 2.0 requires ML-DSA-87)")
+                if _prod or not _allow_legacy:
+                    tls_logger.critical("Legacy EC identity proof refused (CNSA 2.0 requires ML-DSA-87 / Ed25519)")
                     return False
                 tls_logger.warning("Legacy EC identity proof accepted (lab/migration only, not CNSA 2.0)")
                 pubkey.verify(sig, data, ec.ECDSA(hashes.SHA384()))
                 return True
             elif hasattr(pubkey, 'verify'):
-                if _prod and not _allow_legacy:
-                    tls_logger.critical("Legacy RSA identity proof refused in production (CNSA 2.0 requires ML-DSA-87)")
+                if _prod or not _allow_legacy:
+                    tls_logger.critical("Legacy RSA identity proof refused (CNSA 2.0 requires ML-DSA-87 / Ed25519)")
                     return False
                 tls_logger.warning("Legacy RSA identity proof accepted (lab/migration only, not CNSA 2.0)")
                 pubkey.verify(sig, data, padding.PSS(mgf=padding.MGF1(hashes.SHA384()), salt_length=padding.PSS.MAX_LENGTH), hashes.SHA384())

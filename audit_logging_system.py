@@ -25,6 +25,14 @@ class SecurityError(Exception):
     """Raised when audit integrity or key material cannot be trusted."""
 
 
+def _audit_is_production() -> bool:
+    try:
+        from production_gate import is_production
+        return is_production()
+    except Exception:
+        return True
+
+
 def _get_audit_salt() -> bytes:
     """Return the per-install random PBKDF2 salt (A4-15, 2026-10-17).
 
@@ -38,6 +46,10 @@ def _get_audit_salt() -> bytes:
     to decrypt the historical database with the legacy static salt.
     """
     if os.environ.get("P2P_AUDIT_LEGACY_SALT", "").strip().lower() in ("1", "true", "yes", "on"):
+        if _audit_is_production():
+            raise SecurityError(
+                "PRODUCTION REFUSAL: P2P_AUDIT_LEGACY_SALT static salt override is prohibited in production mode."
+            )
         logger.warning(
             "P2P_AUDIT_LEGACY_SALT=1: using STATIC historical salt for legacy "
             "database compatibility. Unset this after migration completes."
@@ -199,7 +211,9 @@ def _chain_mac(event_data: str) -> str:
 
 
 def _legacy_chain_allowed() -> bool:
-    """Legacy unkeyed chains are attacker-recomputable; opt-in only."""
+    """Legacy unkeyed chains are attacker-recomputable; lab/migration opt-in only."""
+    if _audit_is_production():
+        return False
     return os.environ.get("P2P_ALLOW_LEGACY_AUDIT_CHAIN", "").strip().lower() in (
         "1", "true", "yes", "on"
     )
@@ -1150,9 +1164,10 @@ class AuditLogger:
             return False, 0, f"File not found: {export_path}"
 
         chain_key = bytes(hmac_key) if hmac_key is not None else _get_audit_chain_key()
-        legacy_allowed = os.environ.get(
-            "P2P_ALLOW_LEGACY_WORM_CHAIN", ""
-        ).strip().lower() in ("1", "true", "yes", "on")
+        legacy_allowed = (not _audit_is_production()) and (
+            os.environ.get("P2P_ALLOW_LEGACY_WORM_CHAIN", "").strip().lower()
+            in ("1", "true", "yes", "on")
+        )
         previous_hash = _WORM_GENESIS
         count = 0
         with open(export_path, 'r', encoding='utf-8') as f:

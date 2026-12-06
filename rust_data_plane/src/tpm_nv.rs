@@ -125,7 +125,26 @@ impl Default for ToolPaths {
 }
 
 impl ToolPaths {
+    pub fn canonical_defaults() -> Self {
+        Self {
+            nvread: "tpm2_nvread".to_string(),
+            nvincrement: "tpm2_nvincrement".to_string(),
+            nvdefine: "tpm2_nvdefine".to_string(),
+            pcrread: "tpm2_pcrread".to_string(),
+            createpolicy: "tpm2_createpolicy".to_string(),
+            createprimary: "tpm2_createprimary".to_string(),
+            create: "tpm2_create".to_string(),
+            load: "tpm2_load".to_string(),
+            unseal: "tpm2_unseal".to_string(),
+            flushcontext: "tpm2_flushcontext".to_string(),
+        }
+    }
+
     pub fn from_env() -> Self {
+        // Production posture prohibits arbitrary P2P_TPM2_* tool path overrides.
+        if crate::policy::is_production_env() {
+            return Self::canonical_defaults();
+        }
         Self {
             nvread: std::env::var("P2P_TPM2_NVREAD").unwrap_or_else(|_| "tpm2_nvread".to_string()),
             nvincrement: std::env::var("P2P_TPM2_NVINCREMENT")
@@ -648,6 +667,27 @@ pub fn transport_from_index_str(index: Option<&str>) -> Result<Option<AnyNvTrans
     }
     let idx = parse_index(raw)?;
     let is_prod = crate::policy::is_production_env();
+    if is_prod {
+        const TOOL_VARS: [&str; 10] = [
+            "P2P_TPM2_NVREAD",
+            "P2P_TPM2_NVINCREMENT",
+            "P2P_TPM2_NVDEFINE",
+            "P2P_TPM2_PCRREAD",
+            "P2P_TPM2_CREATEPOLICY",
+            "P2P_TPM2_CREATEPRIMARY",
+            "P2P_TPM2_CREATE",
+            "P2P_TPM2_LOAD",
+            "P2P_TPM2_UNSEAL",
+            "P2P_TPM2_FLUSHCONTEXT",
+        ];
+        for var in TOOL_VARS {
+            if std::env::var_os(var).is_some() {
+                return Err(format!(
+                    "MILITARY FATAL: {var} tool path override is prohibited in production mode."
+                ));
+            }
+        }
+    }
     if std::env::var("P2P_TPM_EMULATION")
         .map(|v| v == "1" || v.to_lowercase() == "true")
         .unwrap_or(false)
@@ -655,6 +695,9 @@ pub fn transport_from_index_str(index: Option<&str>) -> Result<Option<AnyNvTrans
         if is_prod {
             return Err("MILITARY FATAL: P2P_TPM_EMULATION is strictly prohibited in production mode. Physical TPM 2.0 hardware counter required fail-closed.".to_string());
         }
+        #[cfg(not(any(test, feature = "lab-surfaces")))]
+        return Err("MILITARY FATAL: P2P_TPM_EMULATION is compiled out of production release builds. Physical TPM 2.0 hardware counter required fail-closed.".to_string());
+        #[cfg(any(test, feature = "lab-surfaces"))]
         return Ok(Some(AnyNvTransport::Memory(std::sync::Arc::new(
             std::sync::Mutex::new(None),
         ))));
@@ -742,7 +785,7 @@ pub fn checkpoint_recv(
     recv_hwm: u64,
 ) -> Result<(), String> {
     let idx = std::env::var("P2P_TPM_NV_INDEX").ok();
-    let is_prod = env_flag("P2P_PRODUCTION") || env_flag("SECURE_P2P_PRODUCTION");
+    let is_prod = crate::policy::is_production_env();
     if is_prod && idx.as_deref().unwrap_or("").trim().is_empty() {
         return Err("production mode (P2P_PRODUCTION=1) strictly requires P2P_TPM_NV_INDEX hardware anti-rollback counter".to_string());
     }
@@ -2073,6 +2116,20 @@ mod tests {
             "Got: {}",
             err
         );
+    }
+
+    #[test]
+    fn test_production_mode_rejects_tpm2_tool_override() {
+        let _guard = PROD_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("P2P_PRODUCTION", "1");
+        std::env::set_var("P2P_TPM2_NVREAD", "/tmp/evil_nvread");
+        let res = transport_from_index_str(Some("0x1800001"));
+        std::env::remove_var("P2P_TPM2_NVREAD");
+        std::env::remove_var("P2P_PRODUCTION");
+
+        let err = res.err().expect("P2P_TPM2_NVREAD override must fail in production");
+        assert!(err.contains("MILITARY FATAL"), "Got: {err}");
+        assert!(err.contains("P2P_TPM2_NVREAD"), "Got: {err}");
     }
 
     #[test]

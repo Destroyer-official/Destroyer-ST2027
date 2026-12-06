@@ -723,7 +723,7 @@ class EntropyManager:
         
         # Min-entropy = -log2(max_prob)
         if max_prob == 0:
-            return 8.0  # Perfect entropy
+            return 8.0  # Maximum 8-bit entropy per byte
         
         import math
         return -math.log2(max_prob)

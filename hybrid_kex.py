@@ -223,7 +223,7 @@ class HybridKeyExchange2027:
         peer_p384 = ec.EllipticCurvePublicKey.from_encoded_point(
             ec.SECP384R1(), p384_raw
         )
-        # Fresh ephemeral P-384 keypair generated for this key exchange (guarantees perfect forward secrecy)
+        # Fresh ephemeral P-384 keypair generated for this exchange (forward secrecy)
         eph_p384_priv = ec.generate_private_key(ec.SECP384R1())
         p384_ss = eph_p384_priv.exchange(ec.ECDH(), peer_p384)
 

@@ -277,24 +277,31 @@ def test_deniable_session_production_and_mandatory_nr_refusal(monkeypatch):
     import secrets
     from double_ratchet import DoubleRatchet, SecurityError
     root = secrets.token_bytes(32)
-    # In production, deniable mode must be permitted for repudiable tactical messaging
+    # In production, classical-only enable_pq=False is ALWAYS refused even if P2P_ALLOW_CLASSICAL=1
     monkeypatch.setenv("P2P_PRODUCTION", "1")
     monkeypatch.setenv("P2P_ALLOW_CLASSICAL", "1")
-    a = DoubleRatchet(root, is_initiator=True, enable_pq=False,
+    with pytest.raises(SecurityError, match="enable_pq=False refused in production"):
+        DoubleRatchet(root, is_initiator=True, enable_pq=False,
                       threshold_security=False, hardware_binding=False,
                       protocol_version=2, deniable=True)
-    b = DoubleRatchet(root, is_initiator=False, enable_pq=False,
+
+    # In production with PQ active, deniable mode must be permitted for repudiable tactical messaging
+    a = DoubleRatchet(root, is_initiator=True, enable_pq=True,
                       threshold_security=False, hardware_binding=False,
                       protocol_version=2, deniable=True)
-    a.set_remote_public_key(b.get_public_key())
-    b.set_remote_public_key(a.get_public_key())
+    b = DoubleRatchet(root, is_initiator=False, enable_pq=True,
+                      threshold_security=False, hardware_binding=False,
+                      protocol_version=2, deniable=True)
+    a.set_remote_public_key(b.get_public_key(), b.get_kem_public_key(), b.get_dss_public_key())
+    b.set_remote_public_key(a.get_public_key(), a.get_kem_public_key(), a.get_dss_public_key())
+    b.process_kem_ciphertext(a.get_kem_ciphertext())
     ct = a.encrypt(b"repudiable-in-production")
     assert b.decrypt(ct) == b"repudiable-in-production"
 
     # Strict fail-closed when non-repudiation is explicitly required
     monkeypatch.setenv("P2P_REQUIRE_NON_REPUDIATION", "1")
     with pytest.raises(SecurityError, match="Deniable mode refused: non-repudiation required"):
-        DoubleRatchet(root, is_initiator=True, enable_pq=False,
+        DoubleRatchet(root, is_initiator=True, enable_pq=True,
                       threshold_security=False, hardware_binding=False,
                       protocol_version=2, deniable=True)
 

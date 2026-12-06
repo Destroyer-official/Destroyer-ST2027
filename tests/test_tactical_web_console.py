@@ -199,6 +199,36 @@ class TestTacticalWebConsole(unittest.TestCase):
         handler_drill._handle_api_drill({})
         self.assertEqual(self._parse_response(wfile_drill).get("status"), "WEBAUTHN_L3_VERIFICATION_REQUIRED")
 
+    def test_production_refuses_simulated_web_endpoints_and_missing_mtls(self):
+        """Production mode strictly refuses simulated routes and enforces CAC/PIV mTLS on all POSTs."""
+        import os
+        old_prod = os.environ.get("P2P_PRODUCTION")
+        os.environ["P2P_PRODUCTION"] = "1"
+        try:
+            # 1. Missing TLS/CAC cert on do_POST must fail closed even without connection.getpeercert
+            handler_post, wfile_post = self._create_handler("POST", "/api/send", {"message": "x"})
+            handler_post.do_POST()
+            self.assertIn("CAC/PIV mTLS", self._parse_response(wfile_post).get("error", ""))
+
+            # 2. Simulated routes refuse fail-closed in production (bypassing WebAuthn mock gate check)
+            for fn, body in (
+                ("_handle_api_send", {"sender": "A", "message": "B"}),
+                ("_handle_api_eam", {"directive": "TEST-NOCUSTODY"}),
+                ("_handle_api_cot", {"callsign": "VIPER"}),
+                ("_handle_api_diode_send", {"fileName": "A.BIN"}),
+                ("_handle_api_drill", {}),
+            ):
+                h, w = self._create_handler("POST", "/api/test", body)
+                h._verify_control_action_auth = lambda _p: (True, "OK", {"user_presence": True, "user_verified": True})
+                getattr(h, fn)(body)
+                data = self._parse_response(w)
+                self.assertEqual(data.get("status"), "PRODUCTION_REFUSAL", f"{fn} leaked simulation: {data}")
+        finally:
+            if old_prod is None:
+                os.environ.pop("P2P_PRODUCTION", None)
+            else:
+                os.environ["P2P_PRODUCTION"] = old_prod
+
 
 
 if __name__ == "__main__":

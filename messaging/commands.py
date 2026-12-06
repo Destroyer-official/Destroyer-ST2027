@@ -215,7 +215,7 @@ class CommandProcessor(BaseModule):
         print(f"  {BOLD}/rum-consensus{RESET} - Byzantine fault-tolerant mesh consensus telemetry")
         print(f"  {BOLD}/tfc-status{RESET} - Traffic Flow Confidentiality (TFC) packet bucket status")
         print(f"  {BOLD}/eam <directive>{RESET} - Seal and transmit NC3 Emergency Action Message (Two-Person Rule)")
-        print(f"  {BOLD}/zgdp{RESET} - Sovereign Zero-Gap Defense Pipeline telemetry (multi-language dual-lock)")
+        print(f"  {BOLD}/zgdp{RESET} - Multi-Layer Defense Pipeline telemetry (dual-runtime enforcement)")
         print(f"  {BOLD}/attest{RESET} - Query platform TPM 2.0 hardware PCR measurements")
         print(f"  {BOLD}/cot <lat> <lon> <call>{RESET} - Emit Cursor-on-Target tactical military event")
         print(f"  {BOLD}/tier [level]{RESET} - Inspect or transition operational security tier (LOW/BASIC/MEDIUM/HIGH/CRITICAL)")
@@ -696,7 +696,7 @@ class CommandProcessor(BaseModule):
         print(f"{CYAN}{self.orchestrator.local_username}: {RESET}", end='', flush=True)
 
     def _show_zgdp_status(self, args: list) -> None:
-        """Display Zero-Gap Defense Pipeline status and telemetry."""
+        """Display Multi-Layer Defense Pipeline status and telemetry."""
         print("\r" + " " * 100)
         try:
             mil_mode = os.environ.get("P2P_MILITARY_MODE", "0") in ("1", "true")
@@ -709,7 +709,7 @@ class CommandProcessor(BaseModule):
                 rust_avail = False
 
             print(f"\n{BOLD}{CYAN}================================================================================{RESET}")
-            print(f"  {BOLD}SOVEREIGN ZERO-GAP DEFENSE PIPELINE (ZGDP) TELEMETRY{RESET}")
+            print(f"  {BOLD}MULTI-LAYER DEFENSE PIPELINE (ZGDP) TELEMETRY{RESET}")
             print(f"{BOLD}{CYAN}================================================================================{RESET}")
             print(f"  Military Mode:            {GREEN if mil_mode else YELLOW}{mil_mode}{RESET}")
             print(f"  Production Mode:          {GREEN if prod_mode else YELLOW}{prod_mode}{RESET}")

@@ -420,3 +420,69 @@ def test_node_hardware_smartcard_eam_receiver():
     assert "target: NORAD_HQ" in hw_res.stdout
     assert "action_payload: AUTHENTIC HARDWARE ORDER" in hw_res.stdout
 
+
+def test_eam_auth_hw_pin_file_custody_and_prod_argv_refusal(tmp_path):
+    """Verify --pin1-file/--pin2-file custody and production refusal of CLI argv PINs."""
+    release_bin = CRATE / "target" / "release" / ("secure-transmit.exe" if os.name == "nt" else "secure-transmit")
+    if release_bin.exists():
+        prod_env = os.environ.copy()
+        prod_env["P2P_PRODUCTION"] = "1"
+        refused = subprocess.run([
+            str(release_bin), "eam-auth-hw",
+            "--pin1", "123456",
+            "--pin2", "654321",
+            "--directive", "PROD PIN ARGV TEST",
+        ], env=prod_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert refused.returncode != 0
+        assert "refusing smartcard PIN flags" in refused.stderr
+
+    p1 = tmp_path / "off1.pin"
+    p2 = tmp_path / "off2.pin"
+    p1.write_text("123456\n", encoding="utf-8")
+    p2.write_text("654321\n", encoding="utf-8")
+    if os.name == "nt":
+        user = os.environ.get("USERNAME", "")
+        if user:
+            for p in (p1, p2):
+                subprocess.run(["icacls", str(p), "/inheritance:r", "/grant:r", f"{user}:F"], check=True, stdout=subprocess.DEVNULL)
+    else:
+        os.chmod(p1, 0o600)
+        os.chmod(p2, 0o600)
+
+    res = subprocess.run([
+        str(BIN), "eam-auth-hw",
+        "--mock-dual-smartcard",
+        "--pin1-file", str(p1),
+        "--pin2-file", str(p2),
+        "--target", "STRATCOM_ALPHA",
+        "--directive", "PIN FILE CUSTODY TEST",
+    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert res.returncode == 0, f"eam-auth-hw --pin*-file failed:\n{res.stderr}"
+    assert "eam-auth-hw SUCCESS" in res.stdout
+
+    if release_bin.exists():
+        mock_refused = subprocess.run([
+            str(release_bin), "eam-auth-hw",
+            "--mock-dual-smartcard",
+            "--pin1-file", str(p1),
+            "--pin2-file", str(p2),
+            "--target", "STRATCOM_ALPHA",
+            "--directive", "RELEASE MOCK REFUSAL TEST",
+        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert mock_refused.returncode != 0
+        assert "compiled out of production builds" in mock_refused.stderr
+
+
+def test_nc3_replay_journal_fail_closed_on_symlink(tmp_path):
+    """Verify NC3CommandController fails closed if replay journal path is a symlink or directory."""
+    from nc3_nuclear_command import NC3CommandController, NC3SecurityError
+
+    ctrl = NC3CommandController()
+    bad_dir = tmp_path / "not_a_file_dir"
+    bad_dir.mkdir()
+    ctrl._journal_path = str(bad_dir)
+    with pytest.raises(NC3SecurityError, match="FAIL-CLOSED"):
+        ctrl._load_eam_journal()
+    with pytest.raises(NC3SecurityError, match="FAIL-CLOSED"):
+        ctrl._record_processed_eam("eam-test-fail-closed-001")
+

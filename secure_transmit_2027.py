@@ -1622,7 +1622,7 @@ def resolve_peer_literal(host: str) -> str:
                     return ip.strip().strip("[]")
                 except ValueError:
                     break
-    if _env_true("P2P_PRODUCTION") and not _env_true("P2P_ALLOW_PLAINTEXT_DNS"):
+    if _env_true("P2P_PRODUCTION"):
         raise SecurityError("peer hostname requires DoH mapping (P2P_DOH_MAPPING)")
     return host  # lab only
 
@@ -1652,8 +1652,7 @@ def enforce_ech_prerequisites(peer_host: str, outer_sni: str, peer_id: str = "")
         is_literal = True
     except ValueError:
         is_literal = False
-    if _env_true("P2P_PRODUCTION") and not is_literal \
-            and not _env_true("P2P_ALLOW_PLAINTEXT_DNS"):
+    if _env_true("P2P_PRODUCTION") and not is_literal:
         raise SecurityError("peer must be literal IP or DoH-mapped in production")
     if _env_true("P2P_REQUIRE_ECH"):
         has_ech = hasattr(ssl, "HAS_ECH") or bool(os.environ.get("P2P_ECH_CONFIG"))

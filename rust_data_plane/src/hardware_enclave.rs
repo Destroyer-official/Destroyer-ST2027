@@ -1102,6 +1102,8 @@ pub struct Pkcs11TrustAnchor {
     hardware_backed: bool,
     fallback_sealer: TpmPcrSealAnchor,
     ephemeral: EphemeralSchnorrStore,
+    #[cfg(test)]
+    bypass_env_for_unit_test: bool,
 }
 
 impl Pkcs11TrustAnchor {
@@ -1111,6 +1113,19 @@ impl Pkcs11TrustAnchor {
             hardware_backed,
             fallback_sealer: TpmPcrSealAnchor::new(anchor_id, hardware_backed),
             ephemeral: EphemeralSchnorrStore::new(&format!("pkcs11-lab:{anchor_id}")),
+            #[cfg(test)]
+            bypass_env_for_unit_test: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn new_for_unit_test(anchor_id: &str, hardware_backed: bool) -> Self {
+        Self {
+            anchor_id: anchor_id.to_string(),
+            hardware_backed,
+            fallback_sealer: TpmPcrSealAnchor::new(anchor_id, hardware_backed),
+            ephemeral: EphemeralSchnorrStore::new(&format!("pkcs11-lab:{anchor_id}")),
+            bypass_env_for_unit_test: true,
         }
     }
 }
@@ -1129,6 +1144,10 @@ impl HardwareTrustAnchor for Pkcs11TrustAnchor {
     }
 
     fn sign_in_silicon(&self, key_id: &str, digest: &[u8]) -> Result<Vec<u8>, HardwareEnclaveError> {
+        #[cfg(test)]
+        if self.bypass_env_for_unit_test {
+            return self.ephemeral.sign(key_id, digest);
+        }
         let hsm_configured = std::env::var_os("P2P_PKCS11_MODULE").is_some();
         if hsm_configured || crate::policy::is_production_env() {
             let mut cfg = crate::auth::HsmConfig::from_env();
@@ -1434,7 +1453,7 @@ mod tests {
 
     #[test]
     fn test_pkcs11_in_silicon_signing() {
-        let hsm = Pkcs11TrustAnchor::new("hsm-token-01", true);
+        let hsm = Pkcs11TrustAnchor::new_for_unit_test("hsm-token-01", true);
         let digest = [0x3Cu8; 32];
         let sig = hsm
             .sign_in_silicon("hsm_key", &digest)

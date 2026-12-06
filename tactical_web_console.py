@@ -861,7 +861,7 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
             if ref_origin not in ALLOWED_ORIGINS:
                 self._send_json({"error": "Cross-origin Referer POST rejected"}, status=403)
                 return
-        if _is_production() and hasattr(self, "connection") and hasattr(self.connection, "getpeercert"):
+        if _is_production():
             cert_info = self._get_client_cert_info()
             if not cert_info.get("valid", False):
                 self._send_json({"error": "Valid CAC/PIV mTLS client certificate required in production"}, status=403)
@@ -909,7 +909,7 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
 
     def _send_json(self, data: dict, status: int = 200):
         if "console_mode" not in data:
-            data["console_mode"] = "LOCAL_DEMO_LAB"
+            data["console_mode"] = "PRODUCTION_MTLS" if _is_production() else "LOCAL_DEMO_LAB"
         body = json.dumps(data).encode("utf-8")
         req_origin = None
         if hasattr(self, "headers") and self.headers:
@@ -1048,6 +1048,13 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
             }, status=403)
             return
 
+        if _is_production():
+            self._send_json({
+                "status": "PRODUCTION_REFUSAL",
+                "error": "Simulated loopback dispatch endpoint is disabled in production mode.",
+            }, status=403)
+            return
+
         sender = payload.get("sender", "OPERATOR")
         msg = payload.get("message", "")
         peer = "PENTAGON_BRAVO" if sender == "NORAD_ALPHA" else "NORAD_ALPHA"
@@ -1101,6 +1108,13 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
 
         # --- Demo/simulation path: no custody package supplied ------------
         if not any_custody:
+            if _is_production():
+                self._send_json({
+                    "status": "PRODUCTION_REFUSAL",
+                    "dual_custody": "REJECTED_NO_CUSTODY_PACKAGE",
+                    "error": "Simulated EAM fixture is disabled in production mode; complete 2-of-2 ML-DSA-87 custody package required.",
+                }, status=403)
+                return
             self._send_json({
                 "status": "EAM_SIMULATED_DEMO_FIXTURE",
                 "simulated": True,
@@ -1321,6 +1335,13 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
             }, status=403)
             return
 
+        if _is_production():
+            self._send_json({
+                "status": "PRODUCTION_REFUSAL",
+                "error": "Unsigned CoT demo beacon endpoint is disabled in production mode.",
+            }, status=403)
+            return
+
         callsign = payload.get("callsign", "VIPER_RECON")
         lat = payload.get("lat", 38.8719)
         lon = payload.get("lon", -77.0563)
@@ -1365,6 +1386,13 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
                 "status": "WEBAUTHN_L3_VERIFICATION_REQUIRED",
                 "error": auth_reason,
                 "required_flags": {"user_presence": True, "user_verification": True},
+            }, status=403)
+            return
+
+        if _is_production():
+            self._send_json({
+                "status": "PRODUCTION_REFUSAL",
+                "error": "Software-emulated optical diode endpoint is disabled in production mode.",
             }, status=403)
             return
 
@@ -1449,6 +1477,12 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
                 "status": "WEBAUTHN_L3_VERIFICATION_REQUIRED",
                 "error": auth_reason,
                 "required_flags": {"user_presence": True, "user_verification": True},
+            }, status=403)
+            return
+        if _is_production():
+            self._send_json({
+                "status": "PRODUCTION_REFUSAL",
+                "error": "Simulated tactical drill endpoint is disabled in production mode.",
             }, status=403)
             return
         # Run demo check

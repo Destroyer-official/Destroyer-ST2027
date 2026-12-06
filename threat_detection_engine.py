@@ -878,7 +878,7 @@ class ThreatDetectionEngine:
                 self.logger.info("Hardware security recovered")
                 return True
 
-            # FAIL-CLOSED: Hardware security is mandatory for military grade.
+            # FAIL-CLOSED: Hardware security is mandatory under strict policy.
             # Software fallbacks are unacceptable.
             self.logger.critical("FAIL-CLOSED: Hardware security still unavailable. Military policy prohibits software fallbacks.")
             return False

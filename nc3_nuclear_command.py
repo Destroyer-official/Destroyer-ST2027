@@ -24,6 +24,7 @@ import os
 import sys
 import json
 import time
+import logging
 import secrets
 import hashlib
 from typing import Dict, List, Tuple, Optional, Any
@@ -538,6 +539,12 @@ class NC3CommandController:
 
     def _load_eam_journal(self) -> set:
         processed = set()
+        if not self._journal_path:
+            raise NC3SecurityError("FAIL-CLOSED: NC3 anti-replay journal path cannot be empty.")
+        if os.path.islink(self._journal_path):
+            raise NC3SecurityError(
+                f"FAIL-CLOSED: NC3 anti-replay journal '{self._journal_path}' cannot be a symlink."
+            )
         if os.path.exists(self._journal_path):
             try:
                 with open(self._journal_path, "r", encoding="utf-8") as f:
@@ -545,20 +552,50 @@ class NC3CommandController:
                         eid = line.strip()
                         if eid:
                             processed.add(eid)
-            # AUDITED (B110): intentional best-effort cleanup/probe fallback; no security decision swallowed (triaged 2026-09 waves)
-            except Exception:  # nosec: B110
-                pass
+            except Exception as exc:
+                logging.getLogger("nc3_security").critical(
+                    "FAIL-CLOSED: Unable to load NC3 anti-replay journal '%s': %s",
+                    self._journal_path,
+                    exc,
+                )
+                raise NC3SecurityError(
+                    f"FAIL-CLOSED: Unable to load NC3 anti-replay journal '{self._journal_path}': {exc}"
+                ) from exc
         return processed
 
     def _record_processed_eam(self, eam_id: str) -> None:
         self._processed_eams.add(eam_id)
+        if not self._journal_path:
+            raise NC3SecurityError("FAIL-CLOSED: NC3 anti-replay journal path cannot be empty.")
+        if os.path.islink(self._journal_path):
+            raise NC3SecurityError(
+                f"FAIL-CLOSED: NC3 anti-replay journal '{self._journal_path}' cannot be a symlink."
+            )
+        parent = os.path.dirname(os.path.abspath(self._journal_path))
+        if parent and os.path.islink(parent):
+            raise NC3SecurityError(
+                f"FAIL-CLOSED: NC3 anti-replay journal directory '{parent}' cannot be a symlink."
+            )
         try:
-            os.makedirs(os.path.dirname(self._journal_path), exist_ok=True)
-            with open(self._journal_path, "a", encoding="utf-8") as f:
+            if parent:
+                os.makedirs(parent, mode=0o700, exist_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(self._journal_path, flags, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write(eam_id + "\n")
-        # AUDITED (B110): intentional best-effort cleanup/probe fallback; no security decision swallowed (triaged 2026-09 waves)
-        except Exception:  # nosec: B110
-            pass
+                f.flush()
+                os.fsync(f.fileno())
+        except Exception as exc:
+            logging.getLogger("nc3_security").critical(
+                "FAIL-CLOSED: Unable to persist NC3 anti-replay journal '%s': %s",
+                self._journal_path,
+                exc,
+            )
+            raise NC3SecurityError(
+                f"FAIL-CLOSED: Unable to persist NC3 anti-replay journal '{self._journal_path}': {exc}"
+            ) from exc
 
     @staticmethod
     def generate_officer_credentials(officer_id: str, rank: str, duty_title: str) -> OfficerIdentity:
@@ -1056,7 +1093,7 @@ class NC3CommandController:
                 hw_custodians_list = [hw_responses[0].to_dict(), hw_responses[1].to_dict()]
             else:
                 from production_gate import is_production as _nc3_prod
-                if _nc3_prod() and os.environ.get("P2P_NC3_ALLOW_SOFTWARE_EMULATION", "").strip() != "1":
+                if _nc3_prod():
                     raise DualCustodyViolation(
                         "Hardware dual-custody verification (hw_responses) is mandatory in production mode (F-15). "
                         "Software-only dual custody is prohibited without physical hardware token challenge responses."

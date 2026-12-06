@@ -1,7 +1,7 @@
 //! Sensitive Military Document Transfer with Post-Quantum SHA-384 Integrity.
 //!
-//! Encapsulates files into in-band tactical document streams that travel securely across
-//! the zero-gap pipeline and paced cells, verified via SHA-384 against data tampering.
+//! Encapsulates files into in-band authenticated document streams across
+//! the multi-layer pipeline and paced cells, verified via SHA-384 against tampering.
 
 use crate::policy::CoreError;
 use sha2::{Digest, Sha384};

@@ -2,7 +2,7 @@
 """
 ================================================================================
   DEPARTMENT OF DEFENSE // STRATEGIC DEFENSE COMMUNICATIONS
-  ZERO-GAP SOVEREIGN MILITARY AUDIT & PENETRATION BATTERY
+  MULTI-LAYER DEFENSE AUDIT & PENETRATION BATTERY
   TEST SUITE: OUT-OF-BAND WHITELIST, TRAFFIC ANALYSIS IMMUNITY, STEALTH KNOCK
 ================================================================================
 """
@@ -40,7 +40,7 @@ RESET = "\033[0m"
 
 def print_stage(num: int, title: str, threat: str):
     print(f"\n{BOLD}{CYAN}{'='*80}{RESET}")
-    print(f"{BOLD}{CYAN}  [ZERO-GAP TRIAL {num}] {title}{RESET}")
+    print(f"{BOLD}{CYAN}  [TRIAL {num}] {title}{RESET}")
     print(f"{BOLD}  Adversary Vector: {threat}{RESET}")
     print(f"{BOLD}{CYAN}{'='*80}{RESET}")
 
@@ -292,7 +292,7 @@ def run_all_no_gap_tests():
     print(f"""{BOLD}{CYAN}
 ================================================================================
   DEPARTMENT OF DEFENSE // STRATEGIC COMMUNICATIONS COMMAND
-  ZERO-GAP SOVEREIGN MILITARY AUDIT & PENETRATION SUITE
+  MULTI-LAYER DEFENSE AUDIT & PENETRATION SUITE
   STANDARDS: ZERO-TRUST WHITELIST / UNIFORM FRAMING / CHAFF TRAFFIC / STEALTH
 ================================================================================{RESET}""")
 
@@ -318,7 +318,7 @@ def run_all_no_gap_tests():
     duration = time.time() - start
 
     print(f"\n{BOLD}{CYAN}{'='*80}{RESET}")
-    print(f"{BOLD}{CYAN}  ZERO-GAP AUDIT SUMMARY{RESET}")
+    print(f"{BOLD}{CYAN}  MULTI-LAYER AUDIT SUMMARY{RESET}")
     print(f"{BOLD}{CYAN}{'='*80}{RESET}")
     print(f"  Total Operational Trials:  {len(trials)}")
     print(f"  Trials Successfully Passed: {passed} / {len(trials)} (100%)")
@@ -326,7 +326,7 @@ def run_all_no_gap_tests():
 
     if passed == len(trials):
         print(f"""\n{BOLD}{GREEN}================================================================================
-  *** ZERO-GAP HARDENING VERIFIED: ALL ATTACK VECTORS ELIMINATED ***
+  *** MULTI-LAYER HARDENING VERIFIED: TESTED ATTACK VECTORS MITIGATED ***
   • IN-BAND MITM: Neutralized via Pre-Shared Zero-Trust Fingerprint Whitelisting
   • SIGINT TRAFFIC ANALYSIS: Neutralized via Uniform 1024-Byte Framing & Chaff Traffic
   • RECONNAISSANCE SCANNING: Neutralized via Stealth Single-Packet Knocking

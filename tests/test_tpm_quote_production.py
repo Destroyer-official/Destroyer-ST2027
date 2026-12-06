@@ -182,6 +182,22 @@ class TestTPMQuoteProduction(unittest.TestCase):
                 with self.assertRaises(HardwareAttestationError):
                     read_hardware_pcrs([0, 1, 2, 7])
 
+    def test_09_production_ignores_simulated_tpm_env_override(self):
+        """In production mode, P2P_ALLOW_SIMULATED_TPM=1 and P2P_ALLOW_DEGRADED_TPM=1 cannot unlock software TPM."""
+        from unittest import mock
+        from tpm_quote import HardwareAttestationError
+        with mock.patch.dict(
+            os.environ,
+            {
+                "P2P_PRODUCTION": "1",
+                "P2P_ALLOW_SIMULATED_TPM": "1",
+                "P2P_ALLOW_DEGRADED_TPM": "1",
+            },
+        ):
+            with mock.patch("platform_hsm_interface._windows_tbs_read_pcrs", return_value={}, create=True):
+                with self.assertRaises(HardwareAttestationError):
+                    read_hardware_pcrs([0, 1, 2, 7])
+
 
 
 if __name__ == "__main__":

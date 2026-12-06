@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zero-Gap Defensive Security Audit Suite for Direct-P2P Military Messaging (NC3/EAM)
+Multi-Layer Defensive Security Audit Suite for Direct-P2P Messaging (NC3/EAM)
 Validates:
 1. EAM Gate: Rejects EAM from unverified or PENDING_OOB peers fail-closed.
 2. Pre-Auth DoS limits: 64KB pre-auth frame ceiling, 10s pre-auth timeout, and per-IP rate limiting.

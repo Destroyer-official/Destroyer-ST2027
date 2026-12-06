@@ -2402,7 +2402,8 @@ class SimpleP2PChat:
         - Validates incoming connection parameters
         """
         server_socket = None
-        if os.environ.get("P2P_ALLOW_LEGACY_PLAINTEXT_SERVER", "").strip().lower() not in {"1", "true", "yes"}:
+        from production_gate import is_production as _pg_is_prod
+        if _pg_is_prod() or os.environ.get("P2P_ALLOW_LEGACY_PLAINTEXT_SERVER", "").strip().lower() not in {"1", "true", "yes"}:
             p2p_logger.critical(
                 "SECURITY REJECTION: legacy SimpleP2PChat server listener is disabled; "
                 "use SecureP2PChat from secure_p2p.py"

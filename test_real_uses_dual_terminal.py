@@ -194,7 +194,7 @@ def run_two_terminals_full_test():
         send_cmd(proc_alpha, "NORAD_ALPHA", "/lpd")
         time.sleep(0.5)
         assert wait_for(alpha_lines, "TACTICAL NODE STATUS", timeout=10, desc="Status banner"), "Status banner missing"
-        assert wait_for(alpha_lines, "ZERO-GAP MULTI-LAYER DEFENSE STATUS", timeout=10, desc="Pipeline banner"), "Pipeline banner missing"
+        assert wait_for(alpha_lines, "MULTI-LAYER DEFENSE STATUS", timeout=10, desc="Pipeline banner"), "Pipeline banner missing"
         assert wait_for(alpha_lines, "LOW PROBABILITY OF DETECTION / INTERCEPTION", timeout=10, desc="LPD banner"), "LPD banner missing"
         print(f"{BOLD}{GREEN}[PASS] Telemetry, pipeline, and LPD telemetry inspected and verified.{RESET}")
 

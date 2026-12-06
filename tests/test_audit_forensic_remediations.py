@@ -660,6 +660,20 @@ class TestAuditForensicRemediations(unittest.TestCase):
                             hw_responses=None
                         )
 
+                # In production mode, even P2P_NC3_ALLOW_SOFTWARE_EMULATION=1 must still refuse
+                with mock.patch.dict(os.environ, {"P2P_PRODUCTION": "1", "SECURE_P2P_PRODUCTION": "1", "P2P_NC3_ALLOW_SOFTWARE_EMULATION": "1"}):
+                    with self.assertRaises(DualCustodyViolation):
+                        nc3.create_nuclear_eam(
+                            directive_code="FLASH-DEFCON-1",
+                            target_command="GLOBAL_STRIKE_ALPHA",
+                            pal_code="ALPHA-7792-BRAVO-4411",
+                            officer_1=off1,
+                            officer_2=off2,
+                            pal_key=war_key,
+                            validity_window_seconds=120.0,
+                            hw_responses=None
+                        )
+
 
 if __name__ == "__main__":
     unittest.main()

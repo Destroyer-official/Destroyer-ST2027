@@ -665,7 +665,7 @@ Production operation (`P2P_PRODUCTION=1`, sticky at import) strictly enforces fa
 
 | Security Gate | Default Setting | Production Behavior | Explicit Opt-In (Use = Downgrade) |
 | --- | --- | --- | --- |
-| Classical-only ratchet (`enable_pq=False`) | Refused in prod | `SecurityError` | `P2P_ALLOW_CLASSICAL=1` |
+| Classical-only ratchet (`enable_pq=False`) | Refused in prod | `SecurityError` | none (refused fail-closed in prod; lab only) |
 | Deniable sessions (no per-message signature) | Refused in strict mode | `SecurityError` | `P2P_ALLOW_DENIABLE=1` (non-strict only) |
 | PQXDH v1 combiner | Refused in prod | `SecurityError`, min v2 required | none (lab interop only) |
 | Unpinned peers (TOFU) | Refused in prod | `SecurityError`, pin required | none (lab only) |
@@ -1702,7 +1702,7 @@ The platform includes automated verification suites across Python, native Rust (
 python -m pytest tests/ -q -m "not live"
 python -m pytest tests/ -q -m live
 
-# 2. Native Rust Data-Plane & Tor Transport Bridge Suites (355 pure-Rust --no-default-features tests [357 w/ python-ffi]; 9 tor_transport tests):
+# 2. Native Rust Data-Plane & Tor Transport Bridge Suites (356 pure-Rust --no-default-features tests; 9 tor_transport tests):
 cargo clippy --all-targets --manifest-path rust_data_plane/Cargo.toml -- -D warnings
 cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features
 cargo clippy --all-targets --manifest-path tor_transport/Cargo.toml -- -D warnings

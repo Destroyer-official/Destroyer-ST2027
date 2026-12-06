@@ -1,4 +1,4 @@
-//! Zero-Gap Defense-in-Depth Unified Message Pipeline.
+//! Multi-Layer Defense-in-Depth Unified Message Pipeline.
 //!
 //! Chains independent post-quantum cryptographic layers fail-closed:
 //!   - Pre-flight: NSA RTB dirty-word spillage scan + NC3 safety gate detection
@@ -133,7 +133,7 @@ pub fn unwrap_header(frame: &[u8]) -> Result<(u8, Vec<u8>), CoreError> {
     Ok((msg_type, frame[HEADER_LEN..HEADER_LEN + data_len].to_vec()))
 }
 
-/// Unified Zero-Gap Pipeline state orchestrator.
+/// Unified Multi-Layer Pipeline state orchestrator.
 pub struct ZeroGapPipeline {
     frame_key: Option<FrameKey>,
     epoch_root: Zeroizing<[u8; 32]>,
@@ -153,7 +153,7 @@ impl Drop for ZeroGapPipeline {
 }
 
 impl ZeroGapPipeline {
-    /// Initialize a new Zero-Gap multi-layer defense pipeline.
+    /// Initialize a new multi-layer defense pipeline.
     pub fn new(
         hybrid_root_key: &[u8; 32],
         is_initiator: bool,

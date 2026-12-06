@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-unified_secure_pipeline.py -- Zero-Gap Defense-in-Depth Message Pipeline
+unified_secure_pipeline.py -- Multi-Layer Defense-in-Depth Message Pipeline
 
 Chains every security layer in the Destroyer ST2027 architecture so that
 a single message traverses ALL of the following independent barriers:
@@ -62,10 +62,10 @@ LAYER2_HKDF_INFO = b"destroyer/frame/v1"
 CER_HKDF_SALT = b"destroyer-cer-epoch-v1"
 
 # Pipeline version tag (included in authenticated data)
-PIPELINE_VERSION = b"ZGDP-V1"  # Zero-Gap Defense Pipeline Version 1
+PIPELINE_VERSION = b"ZGDP-V1"  # Layered Defense Pipeline Wire Tag Version 1
 
 # Magic header for pipeline-wrapped messages
-PIPELINE_MAGIC = b"\x5A\x47"  # "ZG" (Zero-Gap)
+PIPELINE_MAGIC = b"\x5A\x47"  # "ZG" wire magic header
 PIPELINE_TYPE_MSG = 0x01
 PIPELINE_TYPE_FILE = 0x02
 PIPELINE_TYPE_NC3 = 0x03
@@ -76,7 +76,7 @@ class PipelineSecurityError(Exception):
 
 
 class UnifiedSecurePipeline:
-    """Zero-Gap Defense-in-Depth pipeline orchestrator.
+    """Multi-Layer Defense-in-Depth pipeline orchestrator.
 
     Seals a message through multiple independent cryptographic layers:
       seal:   plaintext -> ratchet_inner -> rust_outer -> wire_frame
@@ -98,7 +98,7 @@ class UnifiedSecurePipeline:
         self._epoch_root_key: Optional[bytearray] = None
         self._is_initiator = True
         self._pipeline_id = secrets.token_hex(8)
-        log.info(f"[PIPELINE {self._pipeline_id}] Zero-Gap Defense Pipeline initialized")
+        log.info(f"[PIPELINE {self._pipeline_id}] Multi-Layer Defense Pipeline initialized")
 
     # ------------------------------------------------------------------
     # Layer 2: Rust Native AEAD Envelope & Continuous Epoch Ratchet (CER)
@@ -324,7 +324,7 @@ class UnifiedSecurePipeline:
     def seal(self, plaintext: bytes, ratchet, *,
              msg_type: int = PIPELINE_TYPE_MSG,
              stealth: Optional[bool] = None) -> bytes:
-        """Seal a message through the full zero-gap pipeline.
+        """Seal a message through all layers of the multi-layer pipeline.
 
         Args:
             plaintext: The raw plaintext bytes to protect.
@@ -415,7 +415,7 @@ class UnifiedSecurePipeline:
     # ------------------------------------------------------------------
 
     def open(self, frame: bytes, ratchet) -> Tuple[int, bytes]:
-        """Open a message through the full zero-gap pipeline (reverse order).
+        """Open a message through all layers of the multi-layer pipeline (reverse order).
 
         Args:
             frame: The sealed multi-layer ciphertext.
@@ -625,7 +625,7 @@ class UnifiedSecurePipeline:
 # ---------------------------------------------------------------------------
 
 class AutonomousDefenseRatchet:
-    """High-Assurance Forward-Secret Autonomous Ratchet for Zero-Gap Defense.
+    """High-Assurance Forward-Secret Autonomous Ratchet for Multi-Layer Defense.
 
     Provides per-message forward secrecy (FS), break-in recovery, monotonic
     sequence tracking, and dual authentication (AES-256-GCM AEAD + HMAC-SHA384)
@@ -810,7 +810,7 @@ class AutonomousDefenseRatchet:
 
 def create_zero_gap_session(shared_secret: bytes,
                             is_initiator: bool = True) -> Tuple[UnifiedSecurePipeline, AutonomousDefenseRatchet]:
-    """Factory creating a fully armed Zero-Gap Defense Pipeline and Ratchet.
+    """Factory creating an initialized Multi-Layer Defense Pipeline and Ratchet.
 
     Chains:
       - Layer 1: AutonomousDefenseRatchet (AES-256-GCM + HKDF-SHA384 + Per-message FS)

@@ -758,7 +758,8 @@ pub fn execute_dual_smartcard_ceremony(
     })
 }
 
-/// Mock physical CCID smartcard token representation for CI/automated testing.
+/// Mock physical CCID smartcard token representation for test/lab fixtures.
+#[cfg(any(test, feature = "lab-surfaces"))]
 pub struct MockSmartcardToken {
     pub slot_index: usize,
     pub serial: String,
@@ -766,13 +767,15 @@ pub struct MockSmartcardToken {
     pub signing_key: Mldsa87SigningKey,
 }
 
-/// Mock high-assurance dual-smartcard workstation simulator.
+/// Mock high-assurance dual-smartcard workstation simulator (test/lab only).
+#[cfg(any(test, feature = "lab-surfaces"))]
 pub struct MockDualSmartcardSimulator {
     pub token1: MockSmartcardToken,
     pub token2: MockSmartcardToken,
     pub simulated_skew_millis: u64,
 }
 
+#[cfg(any(test, feature = "lab-surfaces"))]
 impl MockDualSmartcardSimulator {
     pub fn new(pin1: &str, pin2: &str) -> Result<Self, CoreError> {
         if crate::policy::is_production_env() {

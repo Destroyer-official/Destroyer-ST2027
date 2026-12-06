@@ -914,26 +914,18 @@ class DeploymentVerifier:
                 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
                 from verify_hardware_tokens import HardwareTokenVerifier
 
-            verifier = HardwareTokenVerifier(strict=prod, allow_simulation=(not prod))
+            verifier = HardwareTokenVerifier(strict=prod, allow_simulation=False)
             res = verifier.verify_two_person_integrity()
             if res.get("compliant") and res.get("mode") == "PHYSICAL_HARDWARE":
                 self._add_result("Hardware Tokens: Two-Person Integrity", VerificationStatus.PASS,
                                  f"Two physical tokens detected with distinct serials ({res.get('readers_found')} readers)",
                                  res)
                 return True
-            elif res.get("compliant"):
-                level = VerificationStatus.FAIL if prod else VerificationStatus.WARN
-                msg = (
-                    f"{res.get('details', 'Simulated tokens active')} "
-                    "(lab simulation fallback; production mandates physical YubiKey 5 FIPS / Nitrokey HSM)"
-                )
-                self._add_result("Hardware Tokens: Two-Person Integrity", level, msg, res)
-                return not prod
             else:
                 level = VerificationStatus.FAIL if prod else VerificationStatus.WARN
                 msg = res.get("details", "Hardware tokens missing")
                 if not prod:
-                    msg += " (lab simulation fallback; production mandates physical YubiKey 5 FIPS / Nitrokey HSM)"
+                    msg += " (physical YubiKey 5 FIPS / Nitrokey HSM hardware required for PASS)"
                 self._add_result("Hardware Tokens: Two-Person Integrity", level, msg, res)
                 return not prod
         except Exception as e:
@@ -1001,9 +993,7 @@ class DeploymentVerifier:
                 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
                 from provision_tpm2_nv_counter import TPM2NvCounterProvisioner, CANONICAL_COUNTER_INDEX
 
-            env_idx = os.environ.get("P2P_TPM_NV_INDEX")
-            allow_sim = not prod and (env_idx is None or "sim" in env_idx.lower())
-            provisioner = TPM2NvCounterProvisioner(index=CANONICAL_COUNTER_INDEX, allow_simulation=allow_sim)
+            provisioner = TPM2NvCounterProvisioner(index=CANONICAL_COUNTER_INDEX, allow_simulation=False)
             prereqs = provisioner.check_tpm_prerequisites()
 
             if prod:
@@ -1022,22 +1012,14 @@ class DeploymentVerifier:
                     return False
             else:
                 assurance = provisioner.verify_monotonic_assurance()
-                if assurance.get("strictly_monotonic"):
-                    hw_verified = bool(
-                        prereqs.get("tpm_tools_installed") and not assurance.get("simulated", False)
-                    )
-                    status = VerificationStatus.PASS if hw_verified else VerificationStatus.WARN
-                    note = (
-                        " (physical hardware TPM 2.0)"
-                        if hw_verified
-                        else " (lab software NV counter simulation; prod mandates hardware tpm2-tools + TPM NV 0x01800001)"
-                    )
-                    self._add_result("TPM Monotonic Counter: 0x01800001", status,
-                                     f"{assurance.get('message')}{note}", assurance)
+                if assurance.get("strictly_monotonic") and prereqs.get("tpm_tools_installed") and not assurance.get("simulated", False):
+                    self._add_result("TPM Monotonic Counter: 0x01800001", VerificationStatus.PASS,
+                                     f"{assurance.get('message')} (physical hardware TPM 2.0)", assurance)
                     return True
                 else:
+                    detail = assurance.get("error") or assurance.get("message") or "tpm2-tools / hardware NV counter unavailable"
                     self._add_result("TPM Monotonic Counter: 0x01800001", VerificationStatus.WARN,
-                                     f"Counter unverified in lab: {assurance.get('message')}", assurance)
+                                     f"Hardware NV counter unverified on workstation: {detail} (physical tpm2-tools + TPM NV 0x01800001 required)", assurance)
                     return True
         except Exception as e:
             level = VerificationStatus.FAIL if prod else VerificationStatus.WARN

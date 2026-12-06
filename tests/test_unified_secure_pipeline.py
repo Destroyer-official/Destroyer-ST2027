@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-test_unified_secure_pipeline.py -- Verify the Zero-Gap Defense Pipeline
+test_unified_secure_pipeline.py -- Verify the Multi-Layer Defense Pipeline
 
 Tests that every message flows through ALL independent cryptographic layers:
   1. Quantized padding (metadata resistance)

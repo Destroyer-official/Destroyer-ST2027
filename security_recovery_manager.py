@@ -205,7 +205,7 @@ class SecurityRecoveryManager:
         if health.should_retry():
             self._attempt_feature_recovery(feature)
         else:
-            # Fallbacks are strictly forbidden in military grade deployments
+            # Fallbacks are disabled under strict production enforcement
             raise SecurityRecoveryError(f"MILITARY FATAL: Security feature {feature.value} failed and could not be recovered. Fallbacks are forbidden.")
         # Notify users of the failure
         self._notify_users(f"Security feature {feature.value} failed: {error_message}")

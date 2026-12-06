@@ -75,3 +75,11 @@ def test_db_chain_legacy_downgrade_is_gated(monkeypatch):
     assert audit._verify_chain_value(payload, legacy) is False  # nosec: B101
     monkeypatch.setenv("P2P_ALLOW_LEGACY_AUDIT_CHAIN", "1")
     assert audit._verify_chain_value(payload, legacy) is True  # nosec: B101
+
+    # Production ignores legacy audit/WORM/salt env overrides fail-closed
+    import pytest
+    monkeypatch.setenv("P2P_PRODUCTION", "1")
+    assert audit._verify_chain_value(payload, legacy) is False  # nosec: B101
+    monkeypatch.setenv("P2P_AUDIT_LEGACY_SALT", "1")
+    with pytest.raises(audit.SecurityError):
+        audit._get_audit_salt()

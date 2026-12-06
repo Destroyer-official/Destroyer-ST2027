@@ -286,6 +286,10 @@ def test_plaintext_dns_hostname_fails_closed_in_production(monkeypatch):
     monkeypatch.delenv("P2P_DOH_MAPPING", raising=False)
     with pytest.raises(st.SecurityError):
         st.resolve_peer_literal("peer.example.com")
+    # Setting P2P_ALLOW_PLAINTEXT_DNS=1 cannot bypass DoH requirement in production
+    monkeypatch.setenv("P2P_ALLOW_PLAINTEXT_DNS", "1")
+    with pytest.raises(st.SecurityError):
+        st.resolve_peer_literal("peer.example.com")
 
 
 def test_doh_mapping_allows_hostname(monkeypatch):

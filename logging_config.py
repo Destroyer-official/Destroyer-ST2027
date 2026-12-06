@@ -134,7 +134,7 @@ def setup_performance_logging():
     console_handler.setLevel(logging.INFO)
     console_handler.addFilter(PerformanceLogFilter())
     
-    # Ultra-minimal console format for speed
+    # Minimal console format for low overhead
     console_formatter = logging.Formatter('%(asctime)s [%(levelname)s] %(message)s', datefmt='%H:%M:%S')
     console_handler.setFormatter(console_formatter)
     

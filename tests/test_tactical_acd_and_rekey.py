@@ -60,7 +60,7 @@ class TestTacticalACDAndRekey:
 
         self.node.print_pipeline_status()
         out = capsys.readouterr().out
-        assert "ZERO-GAP MULTI-LAYER DEFENSE STATUS" in out
+        assert "MULTI-LAYER DEFENSE STATUS" in out
         assert "Dual-Engine (Inner Ratchet + Outer Rust AEAD)" in out
         assert "CER Epoch" in out
 
@@ -151,7 +151,7 @@ class TestTacticalACDAndRekey:
         assert opened_tactical == tactical_msg
 
     def test_07_unsealed_plaintext_rejected_by_acd(self):
-        """Unsealed plaintext messages violate Zero-Gap doctrine and trigger traffic_anomaly ACD event."""
+        """Unsealed plaintext messages violate policy and trigger traffic_anomaly ACD event."""
         acts = self.node.acd_engine.ingest_event(
             event_type="traffic_anomaly",
             peer_id=self.node.peer_addr,

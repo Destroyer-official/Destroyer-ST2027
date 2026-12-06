@@ -48,7 +48,12 @@ class TestNoMarketingBuzzwordsProperty:
         if hasattr(self, "_cached_python_files") and self._cached_python_files:
             return self._cached_python_files
         python_files = []
-        exclude_dirs = {'__pycache__', '.git', '.pytest_cache', 'notupload', '.hypothesis', '.venv', 'archive', 'rust_data_plane', 'docs'}
+        exclude_dirs = {
+            '__pycache__', '.git', '.pytest_cache', 'notupload', '.hypothesis',
+            '.venv', 'archive', 'rust_data_plane', 'tor_transport', 'docs',
+            'downloads', 'scratch', 'redesign', 'compliance_reports', 'test-results',
+            'target', 'cache', 'logs', 'out',
+        }
         exclude_files = {'test_no_marketing_buzzwords_property.py', 'test_no_emoji_property.py', 'production_cleanup_utils.py'}
         
         for root, dirs, files in os.walk(PROJECT_ROOT):

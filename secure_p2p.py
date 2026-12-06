@@ -2261,13 +2261,13 @@ class SecureP2PChat:
         self.custodian_officer_2 = None
         self._cached_nc3_war_key = None
 
-        # Zero-Gap Defense Pipeline — chains all security layers into a single
+        # Multi-Layer Defense Pipeline — chains security layers into a single
         # seal/open interface: Inner (PQ Ratchet) → Outer (Rust AEAD) → metadata
         # padding. Replaces ad-hoc _rust_plane() bridge calls.
         try:
             from unified_secure_pipeline import UnifiedSecurePipeline
             self._zero_gap_pipeline = UnifiedSecurePipeline()
-            log.info("[PASS] Zero-Gap Defense Pipeline initialized")
+            log.info("[PASS] Multi-Layer Defense Pipeline initialized")
         except ImportError as e:
             import os as _os
             from production_gate import is_production as _gate_prod
@@ -4985,15 +4985,15 @@ class SecureP2PChat:
                 log.debug("Initializing Double Ratchet as initiator")
                 self.ratchet = DoubleRatchet(self.hybrid_root_key, is_initiator=True)
 
-                # Initialize Zero-Gap Defense Pipeline and Rust AEAD layer BEFORE root key erasure
+                # Initialize Multi-Layer Defense Pipeline and Rust AEAD layer BEFORE root key erasure
                 if getattr(self, '_zero_gap_pipeline', None) is not None and self.hybrid_root_key:
                     try:
                         self._zero_gap_pipeline.establish_rust_layer(self.hybrid_root_key, is_initiator=True)
                         if getattr(self._zero_gap_pipeline, '_rust_node', None) is not None:
                             self._rust_node = self._zero_gap_pipeline._rust_node
-                            log.info("[PASS] Zero-Gap Pipeline & Rust AEAD layer armed (client)")
+                            log.info("[PASS] Multi-Layer Pipeline & Rust AEAD layer armed (client)")
                     except Exception as e_pipe:
-                        log.debug(f"Zero-Gap Rust setup notice: {e_pipe}")
+                        log.debug(f"Multi-Layer Rust setup notice: {e_pipe}")
 
                 # Exchange ratchet public keys
                 # Send our ratchet public key
@@ -5519,15 +5519,15 @@ class SecureP2PChat:
                     self.is_ratchet_initiator = False  # Server is the responder
                     self.ratchet = DoubleRatchet(self.hybrid_root_key, is_initiator=False)
 
-                    # Initialize Zero-Gap Defense Pipeline and Rust AEAD layer BEFORE root key erasure
+                    # Initialize Multi-Layer Defense Pipeline and Rust AEAD layer BEFORE root key erasure
                     if getattr(self, '_zero_gap_pipeline', None) is not None and self.hybrid_root_key:
                         try:
                             self._zero_gap_pipeline.establish_rust_layer(self.hybrid_root_key, is_initiator=False)
                             if getattr(self._zero_gap_pipeline, '_rust_node', None) is not None:
                                 self._rust_node = self._zero_gap_pipeline._rust_node
-                                log.info("[PASS] Zero-Gap Pipeline & Rust AEAD layer armed (server)")
+                                log.info("[PASS] Multi-Layer Pipeline & Rust AEAD layer armed (server)")
                         except Exception as e_pipe:
-                            log.debug(f"Zero-Gap Rust setup notice: {e_pipe}")
+                            log.debug(f"Multi-Layer Rust setup notice: {e_pipe}")
 
                     # Exchange ratchet public keys
                     # Receive peer's ratchet public key first
@@ -8372,7 +8372,7 @@ class SecureP2PChat:
         if node is not None:
             return node
 
-        # Check if Zero-Gap defense pipeline already holds an active Rust node
+        # Check if Multi-Layer defense pipeline already holds an active Rust node
         pipeline = getattr(self, '_zero_gap_pipeline', None)
         if pipeline is not None and getattr(pipeline, '_rust_node', None) is not None:
             self._rust_node = pipeline._rust_node
@@ -8541,8 +8541,8 @@ class SecureP2PChat:
             # Convert message to bytes
             plaintext = message.encode('utf-8')
 
-            # --- ZERO-GAP DEFENSE PIPELINE (Phase 1) ---
-            # If the unified pipeline is available, seal through ALL layers
+            # --- MULTI-LAYER DEFENSE PIPELINE ---
+            # If the unified pipeline is available, seal through all layers
             # in a single atomic operation: padding → ratchet → Rust AEAD.
             pipeline = getattr(self, '_zero_gap_pipeline', None)
             if pipeline is not None:
@@ -8555,11 +8555,11 @@ class SecureP2PChat:
                 from unified_secure_pipeline import PipelineSecurityError
                 try:
                     sealed = pipeline.seal(plaintext, self.ratchet)
-                    log.debug(f"[ENCRYPT] Zero-Gap seal: {len(plaintext)} → {len(sealed)} bytes "
+                    log.debug(f"[ENCRYPT] Multi-Layer seal: {len(plaintext)} → {len(sealed)} bytes "
                               f"(layers: ratchet{'+ Rust AEAD' if pipeline.is_fully_armed else ''})")
                     return sealed
                 except PipelineSecurityError as e:
-                    return _deny(f"[ENCRYPT] Zero-Gap pipeline seal failed: {e}", "critical")
+                    return _deny(f"[ENCRYPT] Multi-Layer pipeline seal failed: {e}", "critical")
 
             # --- LEGACY PATH (fallback when pipeline module not installed) ---
             # Add random padding for traffic analysis protection
@@ -8633,9 +8633,9 @@ class SecureP2PChat:
             raise SecurityError("Double Ratchet not initialized")
 
         try:
-            # --- ZERO-GAP DEFENSE PIPELINE (Phase 1) ---
+            # --- MULTI-LAYER DEFENSE PIPELINE ---
             # If the unified pipeline is available and the frame is pipeline-wrapped,
-            # open through ALL layers in reverse: Rust AEAD → ratchet → unpad.
+            # open through layers in reverse: Rust AEAD → ratchet → unpad.
             pipeline = getattr(self, '_zero_gap_pipeline', None)
             if pipeline is not None:
                 # Lazy-establish the Rust AEAD layer from the hybrid root key if not already armed
@@ -8648,10 +8648,10 @@ class SecureP2PChat:
                 if encrypted_data[:2] == PIPELINE_MAGIC:
                     try:
                         msg_type, plaintext = pipeline.open(encrypted_data, self.ratchet)
-                        log.debug(f"[DECRYPT] Zero-Gap open: {len(encrypted_data)} → {len(plaintext)} bytes")
+                        log.debug(f"[DECRYPT] Multi-Layer open: {len(encrypted_data)} → {len(plaintext)} bytes")
                         return plaintext.decode('utf-8')
                     except PipelineSecurityError as e:
-                        log.error(f"[DECRYPT] Zero-Gap pipeline open failed: {e}")
+                        log.error(f"[DECRYPT] Multi-Layer pipeline open failed: {e}")
                         raise SecurityError(f"Message decryption failed: {e}")
 
             # --- LEGACY PATH (for frames without pipeline header) ---
@@ -10225,7 +10225,7 @@ class SecureP2PChat:
             print(f"  {BOLD}/nc3-verify{RESET} - Dual-authenticate and unseal pending Emergency Action Message")
             print(f"  {BOLD}/eam <text>{RESET} - Issue high-priority NC3 directive under Two-Person Rule")
             print(f"  {BOLD}/nuclear <text>{RESET} - Alias for /eam nuclear-grade command transmission")
-            print(f"  {BOLD}/zgdp{RESET} - Display Zero-Gap Defense Pipeline telemetry")
+            print(f"  {BOLD}/zgdp{RESET} - Display Multi-Layer Defense Pipeline telemetry")
             print(f"  {BOLD}/tpm{RESET} - Query hardware platform TPM 2.0 PCR attestation quote")
             print(f"  {BOLD}/channel <bind> <peer>{RESET} - Launch bare-metal isochronous 15ms Rust channel")
             print(f"  {BOLD}/chaff <ip> <port>{RESET} - Stream flat CSPRNG wire chaff (H >= 7.95 b/B)")
@@ -12446,14 +12446,14 @@ class SecureP2PChat:
 
     async def _refresh_stun(self):
         """Refresh STUN discovery of public IP/port."""
+        if _production():
+            raise SecurityError(
+                "PRODUCTION REFUSAL: Unauthenticated external STUN discovery is disabled in production mode."
+            )
         print(f"{CYAN}Rediscovering public IPv6 address via STUN...{RESET}")
         try:
-            # Set secure memory settings
-            os.environ['P2P_USE_SODIUM_MEM'] = os.environ.get('P2P_USE_SODIUM_MEM', 'true')
-
-            # Set memory protection settings
-            os.environ['P2P_ENABLE_DEP'] = os.environ.get('P2P_ENABLE_DEP', 'false')
-            os.environ['P2P_SKIP_MITIGATION'] = os.environ.get('P2P_SKIP_MITIGATION', 'true')
+            # Ensure memory hardening remains enabled (never set insecure defaults)
+            os.environ['P2P_USE_SODIUM_MEM'] = 'true'
 
             old_ip = self.public_ip
             old_port = self.public_port
@@ -13826,7 +13826,7 @@ class SecureP2PChat:
         if role == "responder":
             bind_kex = f"{bind_addr}:{kex_port}"
             cmd = [
-                str(NATIVE_BIN), "kex-listen",
+                str(_native_bin_for_mode(lab=bool(getattr(self, "lab_mode", False)))), "kex-listen",
                 "--bind", bind_kex,
                 "--out-key", self.key_path,
                 "--timeout-ms", str(timeout_sec * 1000)
@@ -13838,7 +13838,7 @@ class SecureP2PChat:
             time.sleep(0.3)
             peer_kex = f"{peer_addr}:{peer_kex_port}"
             cmd = [
-                str(NATIVE_BIN), "kex-connect",
+                str(_native_bin_for_mode(lab=bool(getattr(self, "lab_mode", False)))), "kex-connect",
                 "--to", peer_kex,
                 "--out-key", self.key_path,
                 "--timeout-ms", str(timeout_sec * 1000)
@@ -13862,7 +13862,7 @@ class SecureP2PChat:
         print(f"{BOLD}{MAGENTA}[{name} OOB SAS] Verification Code: [ {self.sas} ]{RESET}")
         print(f"{DIM}[{name}] Key secured at {self.key_path} (mode 0600){RESET}")
 
-        # Initialize Zero-Gap Multi-Layer Defense Pipeline from derived session key
+        # Initialize Multi-Layer Defense Pipeline from derived session key
         # In production mode (P2P_PRODUCTION=1), session keys are held strictly in native memory/file
         # to prevent non-deterministic immutable bytes retention in CPython.
         if _production():
@@ -13876,9 +13876,9 @@ class SecureP2PChat:
             self._zero_gap_pipeline, self.zero_gap_ratchet = create_zero_gap_session(
                 root_bytes, is_initiator=(role == "initiator")
             )
-            print(f"{GREEN}[{name} ZERO-GAP] Multi-Layer Defense Pipeline Armed (Inner Ratchet + Outer AEAD + Pacing){RESET}")
+            print(f"{GREEN}[{name} PIPELINE] Multi-Layer Defense Pipeline Armed (Inner Ratchet + Outer AEAD + Pacing){RESET}")
         except Exception as e:
-            print(f"{YELLOW}[{name} ZERO-GAP NOTICE] Pipeline fallback notice: {e}{RESET}")
+            print(f"{YELLOW}[{name} PIPELINE NOTICE] Pipeline fallback notice: {e}{RESET}")
 
         return True
 
@@ -13933,7 +13933,7 @@ class SecureP2PChat:
             "--quantum", str(quantum),
             "--drain-ticks", "8"
         ]
-        if is_lab:
+        if is_lab and Path(chan_bin) != Path(NATIVE_BIN):
             cmd.append("--lab")
 
         if interactive:
@@ -13944,15 +13944,15 @@ class SecureP2PChat:
         if auto_reply:
             if self.zero_gap_enabled:
                 if not (self._zero_gap_pipeline and self.zero_gap_ratchet):
-                    raise RuntimeError(f"[{name}] Zero-gap inner pipeline required but uninitialized")
+                    raise RuntimeError(f"[{name}] Multi-Layer inner pipeline required but uninitialized")
                 try:
                     sealed = self._zero_gap_pipeline.seal(auto_reply.encode("utf-8"), self.zero_gap_ratchet)
                     auto_reply = "ZGDP:" + base64.b64encode(sealed).decode("ascii")
                     cmd.extend(["--reply", auto_reply])
                 except Exception as e:
                     if _production():
-                        raise RuntimeError(f"[{name}] Zero-gap seal failure (downgrade refused): {e}") from e
-                    print(f"{RED}[{name} ZERO-GAP] auto_reply seal failure (dropped): {e}{RESET}")
+                        raise RuntimeError(f"[{name}] Multi-Layer seal failure (downgrade refused): {e}") from e
+                    print(f"{RED}[{name} PIPELINE] auto_reply seal failure (dropped): {e}{RESET}")
             else:
                 cmd.extend(["--reply", auto_reply])
 
@@ -13963,15 +13963,15 @@ class SecureP2PChat:
             for m in initial_msgs:
                 if self.zero_gap_enabled:
                     if not (self._zero_gap_pipeline and self.zero_gap_ratchet):
-                        raise RuntimeError(f"[{name}] Zero-gap inner pipeline required but uninitialized")
+                        raise RuntimeError(f"[{name}] Multi-Layer inner pipeline required but uninitialized")
                     try:
                         sealed = self._zero_gap_pipeline.seal(m.encode("utf-8"), self.zero_gap_ratchet)
                         m = "ZGDP:" + base64.b64encode(sealed).decode("ascii")
                         cmd.extend(["--msg", m])
                     except Exception as e:
                         if _production():
-                            raise RuntimeError(f"[{name}] Zero-gap initial_msg seal failure (downgrade refused): {e}") from e
-                        print(f"{RED}[{name} ZERO-GAP] initial_msg seal failure (dropped): {e}{RESET}")
+                            raise RuntimeError(f"[{name}] Multi-Layer initial_msg seal failure (downgrade refused): {e}") from e
+                        print(f"{RED}[{name} PIPELINE] initial_msg seal failure (dropped): {e}{RESET}")
                 else:
                     cmd.extend(["--msg", m])
 
@@ -14027,12 +14027,12 @@ class SecureP2PChat:
                                     continue
                             elif msg_decoded.startswith("COT:"):
                                 cot_json = msg_decoded[4:]
-                                print(f"\n{BOLD}{YELLOW}[{name} ZERO-GAP COT BEACON RECEIVED]{RESET} {cot_json}\n[{name}] > ", end="", flush=True)
+                                print(f"\n{BOLD}{YELLOW}[{name} MULTI-LAYER COT BEACON RECEIVED]{RESET} {cot_json}\n[{name}] > ", end="", flush=True)
                             else:
-                                print(f"\n{BOLD}{GREEN}[{name} INCOMING ZERO-GAP TACTICAL MESSAGE]{RESET} {BOLD}{msg_decoded}{RESET}\n[{name}] > ", end="", flush=True)
+                                print(f"\n{BOLD}{GREEN}[{name} INCOMING MULTI-LAYER TACTICAL MESSAGE]{RESET} {BOLD}{msg_decoded}{RESET}\n[{name}] > ", end="", flush=True)
                             continue
                         except Exception as e:
-                            print(f"\n{BOLD}{RED}[{name} ZERO-GAP INTEGRITY ERROR] Message unseal failed: {e}{RESET}\n[{name}] > ", end="", flush=True)
+                            print(f"\n{BOLD}{RED}[{name} MULTI-LAYER INTEGRITY ERROR] Message unseal failed: {e}{RESET}\n[{name}] > ", end="", flush=True)
 
                     self.recv_msgs_count += 1
                     if payload.startswith("COT:"):
@@ -14057,7 +14057,7 @@ class SecureP2PChat:
         if self.channel_proc and self.channel_proc.stdin:
             if self.zero_gap_enabled:
                 if not (self._zero_gap_pipeline and self.zero_gap_ratchet):
-                    print(f"{RED}[ZERO-GAP VIOLATION] Refusing to send unsealed message under zero-gap military doctrine.{RESET}")
+                    print(f"{RED}[POLICY VIOLATION] Refusing to send unsealed message under multi-layer defense policy.{RESET}")
                     return
                 try:
                     sealed_bytes = self._zero_gap_pipeline.seal(message.encode("utf-8"), self.zero_gap_ratchet)
@@ -14066,7 +14066,7 @@ class SecureP2PChat:
                     self.channel_proc.stdin.flush()
                     return
                 except Exception as e:
-                    print(f"{RED}[ZERO-GAP ERROR] Seal failed, fail-closed abort: {e}{RESET}")
+                    print(f"{RED}[PIPELINE ERROR] Seal failed, fail-closed abort: {e}{RESET}")
                     return
             self.channel_proc.stdin.write(message + "\n")
             self.channel_proc.stdin.flush()
@@ -14077,7 +14077,7 @@ class SecureP2PChat:
             print(f"{RED}[ERROR] Paced channel offline. Cannot transmit EAM.{RESET}")
             return False
         if not (self._zero_gap_pipeline and self.zero_gap_ratchet):
-            print(f"{RED}[ZERO-GAP VIOLATION] EAM requires active multi-layer Zero-Gap pipeline.{RESET}")
+            print(f"{RED}[POLICY VIOLATION] EAM requires active Multi-Layer pipeline.{RESET}")
             return False
 
         try:
@@ -14219,7 +14219,7 @@ class SecureP2PChat:
 # Protocol: NSA CNSA Suite 2.0 / FIPS 203 ML-KEM-1024 / FIPS 204 ML-DSA-87
 # Data Plane: Hardware-Paced Wire Camouflage & Cauchy-RS Simplex Data Diode
 # Classification: TOP SECRET // NC3 STRATEGIC DEFENSE DIRECTIVE // NOFORN
-# Continuous Defense: Zero-Gap Multi-Layer (Inner Ratchet + Outer Rust AEAD)
+# Continuous Defense: Multi-Layer Pipeline (Inner Ratchet + Outer Rust AEAD)
 # Real-Time Monitoring: DoD cATO Active Cyber Defense + Continuous Zero-Trust
 # Sanitization: NIST SP 800-88 3-Pass Media Wipe + Native Volatile Zeroization
 # ==============================================================================
@@ -14249,16 +14249,18 @@ if not NATIVE_BIN.exists():
 
 
 def _native_bin_for_mode(lab: bool = False) -> Path:
-    """Select the debug (lab-surfaces) binary for explicit non-production lab channels."""
-    if lab and not _production():
-        debug_bin = ROOT / "rust_data_plane" / "target" / "debug" / (
-            "secure-transmit.exe" if os.name == "nt" else "secure-transmit"
-        )
-        release_bin = ROOT / "rust_data_plane" / "target" / "release" / (
-            "secure-transmit.exe" if os.name == "nt" else "secure-transmit"
-        )
-        if Path(NATIVE_BIN) == release_bin and debug_bin.exists():
-            return debug_bin
+    """Select the native binary: strictly release (--no-default-features) in production."""
+    exe_name = "secure-transmit.exe" if os.name == "nt" else "secure-transmit"
+    release_bin = ROOT / "rust_data_plane" / "target" / "release" / exe_name
+    debug_bin = ROOT / "rust_data_plane" / "target" / "debug" / exe_name
+    if _production():
+        if not release_bin.exists():
+            raise SecurityError(
+                f"PRODUCTION REFUSAL: release binary missing at {release_bin} (refusing debug fallback)."
+            )
+        return release_bin
+    if lab and debug_bin.exists():
+        return debug_bin
     return NATIVE_BIN
 
 # ANSI Terminal Styling
@@ -14597,7 +14599,7 @@ class TacticalP2PNode:
         if self.role == "responder":
             bind_kex = _format_endpoint(self.bind_addr, self.kex_port)
             cmd = [
-                str(NATIVE_BIN), "kex-listen",
+                str(_native_bin_for_mode(lab=False)), "kex-listen",
                 "--bind", bind_kex,
                 "--out-key", self.key_path,
                 "--timeout-ms", str(timeout_sec * 1000)
@@ -14626,7 +14628,7 @@ class TacticalP2PNode:
                 this_timeout = max(1, min(attempt_sec, remaining))
                 peer_kex = _format_endpoint(self.peer_addr, self.peer_kex_port)
                 cmd = [
-                    str(NATIVE_BIN), "kex-connect",
+                    str(_native_bin_for_mode(lab=False)), "kex-connect",
                     "--to", peer_kex,
                     "--out-key", self.key_path,
                     "--timeout-ms", str(this_timeout * 1000)
@@ -14687,12 +14689,12 @@ class TacticalP2PNode:
                 info=b"NC3-WAR-ORDER-PAL-KEY-DERIVATION-v1",
             )
             self.derived_war_key = hkdf.derive(root_bytes)
-            print(f"{GREEN}[{self.name} ZERO-GAP] Multi-Layer Defense Pipeline Armed (Inner Ratchet + Outer AEAD + Pacing){RESET}")
+            print(f"{GREEN}[{self.name} PIPELINE] Multi-Layer Defense Pipeline Armed (Inner Ratchet + Outer AEAD + Pacing){RESET}")
         except Exception as e:
             if _production() or not self.lab_mode:
-                print(f"{RED}[{self.name} ERROR] Zero-Gap multi-layer defense pipeline failed to arm: {e}. Refusing session under zero-gap military doctrine (fail-closed).{RESET}")
+                print(f"{RED}[{self.name} ERROR] Multi-Layer defense pipeline failed to arm: {e}. Refusing session (fail-closed).{RESET}")
                 return False
-            print(f"{YELLOW}[{self.name} ZERO-GAP NOTICE] Pipeline optional fallback (lab mode only): {e}{RESET}")
+            print(f"{YELLOW}[{self.name} PIPELINE NOTICE] Pipeline optional fallback (lab mode only): {e}{RESET}")
 
         return True
 
@@ -14724,7 +14726,7 @@ class TacticalP2PNode:
             "--quantum", str(quantum),
             "--drain-ticks", "8"
         ]
-        if is_lab:
+        if is_lab and Path(chan_bin) != Path(NATIVE_BIN):
             cmd.append("--lab")
 
         if interactive:
@@ -14734,12 +14736,12 @@ class TacticalP2PNode:
                 if _production():
                     from production_gate import enforce_control_plane_boundary
                     enforce_control_plane_boundary("TacticalP2PNode.start_enclave_channel(auto_reply)")
-                raise SecurityError("Cannot send auto_reply: Zero-Gap multi-layer defense pipeline not armed.")
+                raise SecurityError("Cannot send auto_reply: Multi-Layer defense pipeline not armed.")
             try:
                 sealed = self.zero_gap_pipeline.seal(auto_reply.encode("utf-8"), self.zero_gap_ratchet)
                 auto_reply = "ZGDP:" + base64.b64encode(sealed).decode("ascii")
             except Exception as e:
-                raise SecurityError(f"Zero-Gap seal failed on auto_reply: {e}")
+                raise SecurityError(f"Multi-Layer seal failed on auto_reply: {e}")
             cmd.extend(["--reply", auto_reply])
         if recv_count > 0:
             cmd.extend(["--recv-count", str(recv_count)])
@@ -14749,12 +14751,12 @@ class TacticalP2PNode:
                     if _production():
                         from production_gate import enforce_control_plane_boundary
                         enforce_control_plane_boundary("TacticalP2PNode.start_enclave_channel(initial_msgs)")
-                    raise SecurityError("Cannot send initial_msgs: Zero-Gap multi-layer defense pipeline not armed.")
+                    raise SecurityError("Cannot send initial_msgs: Multi-Layer defense pipeline not armed.")
                 try:
                     sealed = self.zero_gap_pipeline.seal(m.encode("utf-8"), self.zero_gap_ratchet)
                     m = "ZGDP:" + base64.b64encode(sealed).decode("ascii")
                 except Exception as e:
-                    raise SecurityError(f"Zero-Gap seal failed on initial_msg: {e}")
+                    raise SecurityError(f"Multi-Layer seal failed on initial_msg: {e}")
                 cmd.extend(["--msg", m])
 
         self._channel_active_event = threading.Event()
@@ -14783,7 +14785,7 @@ class TacticalP2PNode:
                         print(f"\n{BOLD}{RED}[{self.name} ACD QUARANTINE] Silently dropping datagram from quarantined/blocked peer {self.peer_addr}{RESET}\n[{self.name}] > ", end="", flush=True)
                         continue
 
-                    # Check if payload is sealed with Zero-Gap Defense Pipeline (single cell or multi-cell fragment)
+                    # Check if payload is sealed with Multi-Layer Defense Pipeline (single cell or multi-cell fragment)
                     raw_sealed = None
                     if payload.startswith("ZGDP_FRAG:"):
                         reassembled = None
@@ -15058,7 +15060,7 @@ class TacticalP2PNode:
                                 with self._lock:
                                     self.received_messages.append(msg_decoded)
                                     self.recv_msgs_count += 1
-                                print(f"\n{BOLD}{YELLOW}[{self.name} ZERO-GAP COT BEACON RECEIVED]{RESET} {cot_json}\n[{self.name}] > ", end="", flush=True)
+                                print(f"\n{BOLD}{YELLOW}[{self.name} MULTI-LAYER COT BEACON RECEIVED]{RESET} {cot_json}\n[{self.name}] > ", end="", flush=True)
 
                             elif msg_decoded.startswith("MMHS:"):
                                 prec_code = None
@@ -15118,7 +15120,7 @@ class TacticalP2PNode:
                                         self.zt_engine.record_success(self.peer_addr)
                                     except Exception:
                                         pass
-                                print(f"\n{BOLD}{GREEN}[{self.name} INCOMING ZERO-GAP TACTICAL MESSAGE]{RESET} {BOLD}{msg_decoded}{RESET}\n[{self.name}] > ", end="", flush=True)
+                                print(f"\n{BOLD}{GREEN}[{self.name} INCOMING MULTI-LAYER TACTICAL MESSAGE]{RESET} {BOLD}{msg_decoded}{RESET}\n[{self.name}] > ", end="", flush=True)
                             continue
                         except Exception as e:
                             err_str = str(e).lower()
@@ -15139,7 +15141,7 @@ class TacticalP2PNode:
                                     print(f"\n{BOLD}{RED}[{self.name} ZERO-TRUST BREACH] Continuous verification failure: {zte}. Emergency zeroization.{RESET}")
                                     self.emergency_zeroize()
                                     sys.exit(3)
-                            print(f"\n{BOLD}{RED}[{self.name} ZERO-GAP INTEGRITY ERROR] Message unseal failed: {e}{RESET}")
+                            print(f"\n{BOLD}{RED}[{self.name} MULTI-LAYER INTEGRITY ERROR] Message unseal failed: {e}{RESET}")
                             for act in actions:
                                 pb = act.get("playbook")
                                 print(f"{BOLD}{RED}[{self.name} ACD ACTION EXECUTED] {pb}: {act.get('reason')}{RESET}")
@@ -15153,10 +15155,10 @@ class TacticalP2PNode:
                     if payload.startswith("ZGDP:"):
                         if self.acd_engine:
                             self.acd_engine.ingest_event("tamper_detected", peer_id=self.peer_addr, source_ip=self.peer_addr)
-                        print(f"\n{BOLD}{RED}[{self.name} ZERO-GAP INTEGRITY ERROR] Sealed payload received but the Zero-Gap pipeline is unavailable; discarded.{RESET}\n[{self.name}] > ", end="", flush=True)
+                        print(f"\n{BOLD}{RED}[{self.name} MULTI-LAYER INTEGRITY ERROR] Sealed payload received but the multi-layer pipeline is unavailable; discarded.{RESET}\n[{self.name}] > ", end="", flush=True)
                         continue
 
-                    # Unsealed/plaintext payload rejected under military doctrine
+                    # Unsealed/plaintext payload rejected under policy
                     if self.acd_engine:
                         self.acd_engine.ingest_event("traffic_anomaly", peer_id=self.peer_addr, source_ip=self.peer_addr, details={"reason": "unsealed_payload"})
                     if self.zt_engine:
@@ -15166,7 +15168,7 @@ class TacticalP2PNode:
                             print(f"\n{BOLD}{RED}[{self.name} ZERO-TRUST BREACH] Unsealed payload breached threshold: {zte}. Emergency zeroization.{RESET}")
                             self.emergency_zeroize()
                             sys.exit(3)
-                    print(f"\n{BOLD}{RED}[{self.name} ZERO-GAP SECURITY VIOLATION] Plaintext/unsealed payload rejected under military doctrine.{RESET}\n[{self.name}] > ", end="", flush=True)
+                    print(f"\n{BOLD}{RED}[{self.name} SECURITY POLICY VIOLATION] Plaintext/unsealed payload rejected.{RESET}\n[{self.name}] > ", end="", flush=True)
                     continue
 
                 elif "EMIT_MSG" in line_str:
@@ -15214,7 +15216,7 @@ class TacticalP2PNode:
             if _production():
                 from production_gate import enforce_control_plane_boundary
                 enforce_control_plane_boundary("TacticalP2PNode.send_large_payload")
-            print(f"{RED}[{self.name} ZERO-GAP VIOLATION] Refusing unsealed transmission.{RESET}")
+            print(f"{RED}[{self.name} POLICY VIOLATION] Refusing unsealed transmission.{RESET}")
             return False
 
         try:
@@ -15247,11 +15249,11 @@ class TacticalP2PNode:
                     self.channel_proc.stdin.flush()
             return True
         except Exception as e:
-            print(f"{RED}[{self.name} ZERO-GAP ERROR] Multi-cell transmission failed: {e}{RESET}")
+            print(f"{RED}[{self.name} PIPELINE ERROR] Multi-cell transmission failed: {e}{RESET}")
             return False
 
     def send_chat_message(self, message: str) -> bool:
-        """Send an interactive chat message through the paced channel stdin with Zero-Gap defense."""
+        """Send an interactive chat message through the paced channel stdin with multi-layer defense."""
         if not (self.channel_proc and self.channel_proc.stdin):
             print(f"{RED}[{self.name} ERROR] Paced channel not active. Cannot send message.{RESET}")
             return False
@@ -15285,7 +15287,7 @@ class TacticalP2PNode:
             if _production():
                 from production_gate import enforce_control_plane_boundary
                 enforce_control_plane_boundary("TacticalP2PNode.send_chat_message")
-            print(f"{RED}[{self.name} ZERO-GAP VIOLATION] Refusing to send unsealed message under zero-gap military doctrine.{RESET}")
+            print(f"{RED}[{self.name} POLICY VIOLATION] Refusing unsealed message under multi-layer defense policy.{RESET}")
             if self.acd_engine:
                 self.acd_engine.ingest_event("security_violation", peer_id=self.peer_addr, source_ip=self.peer_addr, details={"reason": "unsealed_attempt"})
             return False
@@ -15332,12 +15334,22 @@ class TacticalP2PNode:
             if _production():
                 from production_gate import enforce_control_plane_boundary
                 enforce_control_plane_boundary("TacticalP2PNode.send_eam")
-            print(f"{RED}[{self.name} ZERO-GAP VIOLATION] EAM requires active multi-layer Zero-Gap pipeline.{RESET}")
+            print(f"{RED}[{self.name} POLICY VIOLATION] EAM requires active Multi-Layer pipeline.{RESET}")
             return False
 
         # In production mode, enforce DoD 5210.41M split-knowledge doctrine:
         # refuse synthetic disk-based signatures fail-closed and require physical tokens.
-        has_hw_tokens = bool(self.token1_module or self.token2_module or os.environ.get("P2P_TOKEN1_MODULE") or os.environ.get("P2P_MOCK_DUAL_SMARTCARD") == "1")
+        allow_mock_smartcard = (
+            not _production()
+            and bool(getattr(self, "lab_mode", False))
+            and os.environ.get("P2P_MOCK_DUAL_SMARTCARD") == "1"
+        )
+        has_hw_tokens = bool(
+            self.token1_module
+            or self.token2_module
+            or os.environ.get("P2P_TOKEN1_MODULE")
+            or allow_mock_smartcard
+        )
         if not self.lab_mode and not has_hw_tokens:
             print(f"{RED}[{self.name} CRITICAL TPI VIOLATION] Disk-based synthetic JSON signatures are strictly prohibited in production. "
                   f"DoD 5210.41M Two-Person Integrity requires physical hardware smartcard tokens (e.g. dual YubiKeys or HSM). "
@@ -15347,29 +15359,71 @@ class TacticalP2PNode:
         if has_hw_tokens or not self.lab_mode:
             try:
                 from unified_secure_pipeline import PIPELINE_TYPE_NC3
+                use_lab_bin = bool(getattr(self, "lab_mode", False)) and not _production()
                 cmd = [
-                    str(NATIVE_BIN), "eam-auth-hw",
+                    str(_native_bin_for_mode(lab=use_lab_bin)), "eam-auth-hw",
                     "--directive", directive,
                     "--target", target,
                 ]
-                if not (self.token1_module or self.token2_module) and os.environ.get("P2P_MOCK_DUAL_SMARTCARD") == "1":
+                if not (self.token1_module or self.token2_module) and allow_mock_smartcard:
                     cmd.append("--mock-dual-smartcard")
                 pin1 = self.token1_pin or os.environ.get("P2P_TOKEN1_PIN")
                 pin2 = self.token2_pin or os.environ.get("P2P_TOKEN2_PIN")
-                if not pin1 and os.environ.get("P2P_MOCK_DUAL_SMARTCARD") == "1":
+                if not pin1 and allow_mock_smartcard:
                     pin1 = "123456"
-                if not pin2 and os.environ.get("P2P_MOCK_DUAL_SMARTCARD") == "1":
+                if not pin2 and allow_mock_smartcard:
                     pin2 = "654321"
                 if self.token1_module: cmd.extend(["--token1-module", self.token1_module])
                 if self.token1_slot is not None: cmd.extend(["--token1-slot", str(self.token1_slot)])
-                if pin1: cmd.extend(["--token1-pin", pin1])
                 if self.token1_key_label: cmd.extend(["--token1-key-label", self.token1_key_label])
                 if self.token2_module: cmd.extend(["--token2-module", self.token2_module])
                 if self.token2_slot is not None: cmd.extend(["--token2-slot", str(self.token2_slot)])
-                if pin2: cmd.extend(["--token2-pin", pin2])
                 if self.token2_key_label: cmd.extend(["--token2-key-label", self.token2_key_label])
 
-                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                pin_tmp_dir = tempfile.mkdtemp(prefix="st2027_pin_")
+                try:
+                    def _write_locked_pin(filename: str, secret_pin: str) -> str:
+                        pin_path = os.path.join(pin_tmp_dir, filename)
+                        if os.name == "nt":
+                            # Create owner-restricted ACL file before writing secret PIN
+                            open(pin_path, "wb").close()
+                            user = os.environ.get("USERNAME", "")
+                            if user:
+                                subprocess.run(
+                                    ["icacls", pin_path, "/inheritance:r", "/grant:r", f"{user}:F"],
+                                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                )
+                            with open(pin_path, "wb") as pf:
+                                pf.write(secret_pin.encode("utf-8"))
+                        else:
+                            fd = os.open(pin_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                            with os.fdopen(fd, "wb") as pf:
+                                pf.write(secret_pin.encode("utf-8"))
+                        return pin_path
+
+                    if pin1:
+                        cmd.extend(["--pin1-file", _write_locked_pin("officer1.pin", pin1)])
+                    if pin2:
+                        cmd.extend(["--pin2-file", _write_locked_pin("officer2.pin", pin2)])
+
+                    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                finally:
+                    for root_dir, _, files in os.walk(pin_tmp_dir):
+                        for fn in files:
+                            fp = os.path.join(root_dir, fn)
+                            try:
+                                sz = max(32, os.path.getsize(fp))
+                                with open(fp, "r+b") as wf:
+                                    for pat in (b"\x00", b"\xff"):
+                                        wf.seek(0)
+                                        wf.write(pat * sz)
+                                        wf.flush()
+                                    wf.seek(0)
+                                    wf.write(os.urandom(sz))
+                                    wf.flush()
+                            except OSError:
+                                pass
+                    shutil.rmtree(pin_tmp_dir, ignore_errors=True)
                 if res.returncode != 0:
                     print(f"{RED}[{self.name} EAM HW ERROR] Hardware Two-Person Integrity co-signing failed:\n{res.stderr}{RESET}")
                     return False
@@ -15694,7 +15748,7 @@ class TacticalP2PNode:
     def trigger_rekey(self):
         """Execute on-demand Continuous Epoch Ratchet (CER) rotation & notify peer."""
         if not (self.zero_gap_pipeline and self.zero_gap_ratchet):
-            print(f"{RED}[{self.name} REKEY ERROR] Zero-Gap Pipeline not active.{RESET}")
+            print(f"{RED}[{self.name} REKEY ERROR] Multi-Layer Pipeline not active.{RESET}")
             return None
         try:
             target_epoch = self.zero_gap_pipeline.current_epoch + 1
@@ -15717,7 +15771,7 @@ class TacticalP2PNode:
         key exchange authenticated with pinned mutual ML-DSA-87 identities and
         a PSK, deriving an entirely independent session key. The previous
         (possibly compromised) key material is zeroized and discarded; the Rust
-        channel and the Zero-Gap pipeline are re-established on the new key.
+        channel and the Multi-Layer pipeline are re-established on the new key.
 
         This is the only construction in this codebase that heals against a
         full compromise of the prior epoch key. It requires both peers to
@@ -15882,12 +15936,12 @@ class TacticalP2PNode:
     def print_pipeline_status(self):
         """Display real-time multi-layer defense pipeline telemetry."""
         if not self.zero_gap_pipeline:
-            print(f"{YELLOW}[{self.name}] Zero-Gap Pipeline: INACTIVE{RESET}")
+            print(f"{YELLOW}[{self.name}] Multi-Layer Pipeline: INACTIVE{RESET}")
             return
         st = self.zero_gap_pipeline.status()
         r = self.zero_gap_ratchet
         print(f"""
-{BOLD}[ZERO-GAP MULTI-LAYER DEFENSE STATUS: {self.name}]{RESET}
+{BOLD}[MULTI-LAYER DEFENSE STATUS: {self.name}]{RESET}
   Pipeline ID       : {st.get('pipeline_id', 'N/A')}
   Defense-in-Depth   : Dual-Engine (Inner Ratchet + Outer Rust AEAD)
   Outer Engine      : Rust Native (AES-256-GCM + Monotonic Nonces + Sliding Window)
@@ -16144,7 +16198,7 @@ def run_interactive_terminal(role: str, bind: str, peer: str, name: str,
         ("/sitrep", "Display tactical station operational situation report"),
         ("/rekey", "Trigger on-demand Continuous Epoch Ratchet (CER) rotation (PCS)"),
         ("/attest", "Query TPM 2.0 PCR-0/7/11 hardware attestation state"),
-        ("/pipeline", "Display Zero-Gap multi-layer defense status"),
+        ("/pipeline", "Display Multi-Layer defense pipeline status"),
         ("/trust", "Display Continuous Zero-Trust evaluation score (0-100)"),
         ("/acd", "Display Active Cyber Defense (ACD) threat telemetry & playbooks"),
         ("/lpd", "Display Low Probability of Detection & Interception (LPD/LPI) telemetry"),
@@ -16526,7 +16580,7 @@ def run_automated_two_terminal_drill() -> bool:
             time.sleep(0.1)
         if not any("NORAD-EARLY-WARNING-01" in m for m in pentagon.received_messages):
             raise RuntimeError("Pentagon failed to receive CoT beacon")
-        print(f"{BOLD}{GREEN}[+] ZERO-GAP MIL-STD CURSOR-ON-TARGET SITUATIONAL BEACON CONFIRMED!{RESET}")
+        print(f"{BOLD}{GREEN}[+] MULTI-LAYER MIL-STD CURSOR-ON-TARGET SITUATIONAL BEACON CONFIRMED!{RESET}")
 
         print(f"\n[*] Executing Emergency Media Sanitization Drill...")
         if not norad.emergency_zeroize():
@@ -16947,7 +17001,7 @@ def run_production_selftest() -> bool:
     record("AES-256-GCM authentication", aes_gcm_check)
     record("HKDF-SHA384 derivation", hkdf_check)
     record("Live SecP384r1MLKEM1024 PSK + mutual ML-DSA-87 KEX", native_kex_check)
-    record("Zero-Gap pipeline + Rust AEAD", pipeline_check)
+    record("Multi-Layer pipeline + Rust AEAD", pipeline_check)
     record("Weak-algorithm absence in active code", weak_algorithm_scan)
     record("PSK file permission policy", psk_permission_check)
 

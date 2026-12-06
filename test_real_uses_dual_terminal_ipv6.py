@@ -155,7 +155,7 @@ def run_ipv6_dual_terminal_test():
 
     print(f"\n{BOLD}[TEST STEP 6] Real Use Case 4: Cursor-on-Target (CoT) Telemetry & Blue Force Tracking...{RESET}")
     send_cmd(proc_bravo, "PENTAGON_BRAVO_IPV6", "/cot 38.8719 -77.0563 PENTAGON_C2")
-    assert wait_for(alpha_lines, "ZERO-GAP COT BEACON RECEIVED", timeout=15, desc="Alpha received CoT beacon"), "Alpha did not receive CoT beacon"
+    assert wait_for(alpha_lines, "MULTI-LAYER COT BEACON RECEIVED", timeout=15, desc="Alpha received CoT beacon"), "Alpha did not receive CoT beacon"
     send_cmd(proc_alpha, "NORAD_ALPHA_IPV6", "/bft")
     assert wait_for(alpha_lines, "BLUE FORCE TRACKING", timeout=10, desc="Alpha BFT rendered"), "Alpha failed to render BFT table"
     print(f"{GREEN}[PASS] CoT beacon ingested over real IPv6 and populated into Blue Force Tracking.{RESET}")
@@ -164,7 +164,7 @@ def run_ipv6_dual_terminal_test():
     send_cmd(proc_alpha, "NORAD_ALPHA_IPV6", "/rekey")
     assert wait_for(bravo_lines, "Synchronized CER epoch rotation", timeout=15, desc="Bravo CER sync"), "Bravo failed to sync CER rotation"
     send_cmd(proc_alpha, "NORAD_ALPHA_IPV6", "/pipeline")
-    assert wait_for(alpha_lines, "ZERO-GAP MULTI-LAYER DEFENSE STATUS", timeout=10, desc="Alpha pipeline shows zero-gap status"), "Pipeline status missing"
+    assert wait_for(alpha_lines, "MULTI-LAYER DEFENSE STATUS", timeout=10, desc="Alpha pipeline shows multi-layer status"), "Pipeline status missing"
     print(f"{GREEN}[PASS] Continuous Epoch Ratchet (CER) rotated in-band and pipeline verified over IPv6.{RESET}")
 
     print(f"\n{BOLD}[TEST STEP 8] Real Use Case 6: In-Band Document Streaming & SHA-384 Verification (/doc)...{RESET}")

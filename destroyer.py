@@ -2,13 +2,13 @@
 """
 ST2027 PROTOCOL SUITE COMMAND CENTER
 ====================================================
-Master Operational Launcher & Zero-Gap Defense Orchestrator
+Master Operational Launcher & Multi-Layer Defense Orchestrator
 NSA CNSA Suite 2.0 // FIPS 203 / 204 / 205 // Two-Person Rule
 
 Unified single-command interface integrating:
   1. Tactical Web Console (DEFCON-1 Mission Control GUI)
   2. P2P Terminal Node (Hardware-Paced Wire Camouflage)
-  3. Interactive Operations Suite (Comprehensive 5-Year Monolith + Zero-Gap Pipeline)
+  3. Interactive Operations Suite (Legacy Core + Multi-Layer Pipeline)
   4. Simplex Optical Data Diode (Air-Gapped Unidirectional Transmission)
   5. Master Defense Audit Harness (10/10 Cryptographic Assurance Gates)
   6. Protocol Performance Benchmark Drill
@@ -107,7 +107,7 @@ def probe_hardware_and_environment():
         pass
     print(f"  • Hardware TPM 2.0 / HSM   : {tpm_status}")
 
-    # 5. Zero-Gap Unified Pipeline
+    # 5. Multi-Layer Unified Pipeline
     try:
         from unified_secure_pipeline import UnifiedSecurePipeline
         pipe = UnifiedSecurePipeline()
@@ -116,7 +116,7 @@ def probe_hardware_and_environment():
     except Exception as e:
         pipe_ok = False
         pipe_status = f"{RED}[ERROR]{RESET} {e}"
-    print(f"  • Zero-Gap Unified Pipeline: {pipe_status}")
+    print(f"  • Multi-Layer Unified Pipeline: {pipe_status}")
 
     # 6. CMT Laboratory & AO Submittal Packet
     submittal_tar = ROOT / "compliance_reports" / "cmt_lab_submission_packet.tar.gz"
@@ -156,7 +156,7 @@ def launch_tactical_node(role: str = "interactive"):
 
 
 def launch_interactive_chat():
-    """Launch the Tactical Operations Suite armed with Zero-Gap Pipeline."""
+    """Launch the Operations Suite with the Multi-Layer Defense Pipeline."""
     print(f"\n{BOLD}{CYAN}[COMMAND] Launching Tactical Operations Node (NORAD Alpha DEFCON-1 Mode)...{RESET}")
     cmd = [sys.executable, str(ROOT / "secure_p2p.py"), "alpha"]
     subprocess.run(cmd)
@@ -656,7 +656,7 @@ def interactive_menu_loop():
         print(f"\n{BOLD}{CYAN}COMMAND CENTER — SELECT MODULE:{RESET}")
         print(f"  {GREEN}[1] Tactical Web Console (DEFCON-1 Mission Control GUI on localhost:8080){RESET}")
         print(f"  {GREEN}[2] P2P Terminal Node (Hardware-Paced Enclave){RESET}")
-        print(f"  {GREEN}[3] Full Interactive Operations Suite (5-Year Monolith + Zero-Gap Pipeline){RESET}")
+        print(f"  {GREEN}[3] Full Interactive Operations Suite (Legacy Core + Multi-Layer Pipeline){RESET}")
         print(f"  {GREEN}[4] Simplex Optical Data Diode Air-Gap Transfer Station{RESET}")
         print(f"  {GREEN}[5] Spawn Dual Tactical Military Terminals Side-by-Side (NORAD vs Pentagon){RESET}")
         print(f"  {CYAN}[6] Execute DoD CJADC2 Phase 6 Tactical Data Fabric & MLS Cross-Domain Drill{RESET}")
@@ -694,22 +694,30 @@ def interactive_menu_loop():
         elif choice == "5":
             launch_dual_tactical_terminals()
         elif choice == "6":
+            if _refuse_drill_in_production("cjadc2"):
+                continue
             run_cjadc2_data_fabric_drill()
         elif choice == "7":
             run_master_defense_audit()
         elif choice == "8":
             run_cryptographic_performance_benchmark()
         elif choice == "9":
+            if _refuse_drill_in_production("drill"):
+                continue
             run_tactical_automated_drill()
         elif choice == "10":
             inspect_tpm_quote()
         elif choice in ("11", "s", "S", "sel4"):
+            if _refuse_drill_in_production("sel4"):
+                continue
             run_sovereign_sel4_appliance_drill()
         elif choice == "12":
             run_emergency_zeroize()
         elif choice == "13":
             run_cmt_submittal_audit()
         elif choice in ("14", "p", "P", "pqc", "kex"):
+            if _refuse_drill_in_production("pqc"):
+                continue
             run_multi_assumption_pqc_kex_drill()
         elif choice in ("16", "acvp"):
             run_acvp_validation_cmd()
@@ -728,6 +736,16 @@ def interactive_menu_loop():
             break
         else:
             print(f"{RED}Invalid selection. Please choose 1-21.{RESET}")
+
+
+def _refuse_drill_in_production(label: str) -> bool:
+    """Return True and print a refusal message when drill/simulation mode runs under production posture."""
+    import production_gate
+
+    if not production_gate.is_production():
+        return False
+    print(f"{RED}[PRODUCTION REFUSAL] '{label}' simulation/drill mode is disabled under production posture.{RESET}")
+    return True
 
 
 def main():
@@ -751,6 +769,10 @@ def main():
         import production_gate
         production_gate.arm_production_gate("destroyer_cli_default")
         os.environ.setdefault("P2P_DATA_PLANE", "rust")
+
+    _drill_modes = {"drill", "cjadc2", "sel4", "pqc", "kex"}
+    if args.mode in _drill_modes and _refuse_drill_in_production(args.mode):
+        sys.exit(1)
 
     if args.mode == "interactive":
         interactive_menu_loop()

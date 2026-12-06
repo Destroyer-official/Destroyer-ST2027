@@ -2113,7 +2113,7 @@ class DoubleRatchet:
         import os as _os
         from production_gate import is_production as _gate_prod
         _prod = _gate_prod()
-        if not enable_pq and _prod and _os.environ.get("P2P_ALLOW_CLASSICAL", "0") != "1":
+        if not enable_pq and _prod:
             raise SecurityError("FATAL: enable_pq=False refused in production (classical-only, no PQ PCS)")
         if not enable_pq:
             import logging as _logging

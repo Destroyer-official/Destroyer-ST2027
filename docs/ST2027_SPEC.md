@@ -212,7 +212,7 @@ hardware target, CMVP validation of the Rust core, AO authorization.
 
 ## 6. Roadmap (sequenced)
 
-Execution order lives in `docs/ST2027_IMPLEMENTATION_PLAN.md` (zero-gap doctrine, cost ledger,
+Execution order lives in `docs/ST2027_IMPLEMENTATION_PLAN.md` (multi-layer doctrine, cost ledger,
 pillar mapping, phase acceptance criteria). Status deltas below.
 
 1. Release build of `secure-transmit` — DONE 2026-09-29 (406 KB, LTO, `panic=abort`).

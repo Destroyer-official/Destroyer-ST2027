@@ -313,7 +313,8 @@ class InputValidator:
             # Reject localhost and loopback (security risk in P2P context, unless local testing authorized)
             if first_octet == 127:
                 import os
-                if os.environ.get("P2P_ALLOW_LOOPBACK", "").lower() in ("true", "1", "yes"):
+                from production_gate import is_production as _pg_is_prod
+                if not _pg_is_prod() and os.environ.get("P2P_ALLOW_LOOPBACK", "").lower() in ("true", "1", "yes"):
                     log.warning(f"LOCAL TESTING: Loopback IP address permitted: {ip}")
                     return True
                 log.error(f"SECURITY VIOLATION: Loopback IP address not allowed: {ip} - mandatory rejection")
@@ -337,7 +338,8 @@ class InputValidator:
             # Check for IPv6 loopback
             if ipv6_addr.is_loopback:
                 import os
-                if os.environ.get("P2P_ALLOW_LOOPBACK", "").lower() in ("true", "1", "yes"):
+                from production_gate import is_production as _pg_is_prod
+                if not _pg_is_prod() and os.environ.get("P2P_ALLOW_LOOPBACK", "").lower() in ("true", "1", "yes"):
                     log.warning(f"LOCAL TESTING: Loopback IPv6 address permitted: {ip}")
                     return True
                 log.error(f"SECURITY VIOLATION: IPv6 loopback address not allowed: {ip} - mandatory rejection")

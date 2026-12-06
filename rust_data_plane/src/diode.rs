@@ -3,7 +3,7 @@
 //! Conforming to:
 //! - Physical glass optical data diode architecture (unidirectional transmit fiber only, zero return wire).
 //! - Zero reverse channel / zero ACKs security invariant.
-//! - Tolerates up to 25% (and up to 33%+) burst packet loss with 100% bitwise reconstruction.
+//! - Tolerates up to 25% (and up to 33%+) burst packet loss with exact bitwise reconstruction.
 //! - Post-quantum digital signatures: each 1232-byte chunk packet is signed with ML-DSA-87 (FIPS 204).
 
 use std::collections::{HashMap, HashSet, VecDeque};

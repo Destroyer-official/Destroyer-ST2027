@@ -2,7 +2,7 @@
 """
 test_critical_audit_remediations.py
 
-Comprehensive test suite verifying zero-gap defense remediations for
+Comprehensive test suite verifying multi-layer defense remediations for
 Critical Audit Findings 1 through 7:
 - Finding 1: DHT signature verification with ML-DSA-87 (fail-closed)
 - Finding 2: DHT wire correlation and quorum consensus

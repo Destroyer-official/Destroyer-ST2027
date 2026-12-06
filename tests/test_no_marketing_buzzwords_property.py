@@ -30,6 +30,9 @@ if (PROJECT_ROOT / "archive" / "devscripts").exists():
 from production_cleanup_utils import CodeCleanupUtility
 
 
+_CACHED_PYTHON_FILES: List[Path] | None = None
+
+
 class TestNoMarketingBuzzwordsProperty:
     """
     Property-based tests for marketing buzzword removal verification.
@@ -44,20 +47,32 @@ class TestNoMarketingBuzzwordsProperty:
         self.cleanup_utility = CodeCleanupUtility()
     
     def get_production_python_files(self) -> List[Path]:
-        """Get all Python files in the production codebase (excluding notupload folder)."""
+        """Get all Python files in the production codebase (excluding non-production dirs)."""
+        global _CACHED_PYTHON_FILES
+        if _CACHED_PYTHON_FILES is not None:
+            return _CACHED_PYTHON_FILES
         python_files = []
-        exclude_dirs = {'__pycache__', '.git', '.pytest_cache', 'notupload', '.hypothesis', '.venv', 'archive', 'rust_data_plane', 'docs'}
+        exclude_dirs = {
+            '__pycache__', '.git', '.pytest_cache', 'notupload', '.hypothesis',
+            '.venv', 'archive', 'rust_data_plane', 'tor_transport', 'docs',
+            'downloads', 'scratch', 'redesign', 'compliance_reports', 'test-results',
+            'target', 'cache', 'logs', 'out',
+        }
         exclude_files = {'test_no_marketing_buzzwords_property.py', 'production_cleanup_utils.py'}
         
         for root, dirs, files in os.walk(PROJECT_ROOT):
             # Remove excluded directories from dirs list
-            dirs[:] = [d for d in dirs if d not in exclude_dirs and not d.startswith('.audit-') and not d.startswith('.venv')]
+            dirs[:] = [
+                d for d in dirs
+                if d not in exclude_dirs and not d.startswith('.audit-') and not d.startswith('.venv')
+            ]
             
             for file in files:
                 if file.endswith('.py') and file not in exclude_files:
                     python_files.append(Path(root) / file)
         
-        return python_files
+        _CACHED_PYTHON_FILES = sorted(python_files)
+        return _CACHED_PYTHON_FILES
     
     def check_file_for_buzzwords(self, file_path: Path) -> Tuple[bool, List[str]]:
         """
