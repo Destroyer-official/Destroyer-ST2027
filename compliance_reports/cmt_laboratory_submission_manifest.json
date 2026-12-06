@@ -1,8 +1,8 @@
 {
   "cmt_laboratory_submittal_manifest": {
-    "manifest_id": "CMT-SUBMITTAL-47c11052-f4ff-4663-af97-6f07dba2b14a",
+    "manifest_id": "CMT-SUBMITTAL-768b4417-36eb-4817-ad5f-e55f17fe299c",
     "schema_version": "2027.1.0-CNSA2-MIL",
-    "published_utc": "2026-11-25T07:48:59.318214+00:00",
+    "published_utc": "2026-12-06T12:13:37.967572+00:00",
     "submittal_type": "Cryptographic Module Testing (CMT) Laboratory Evaluation Dossier & Authorizing Official (AO) Authorization Package",
     "module_identification": {
       "module_name": "Secure P2P Sovereign Cryptographic Module",
@@ -52,9 +52,9 @@
         "category": "FIPS 140-3 Cryptographic Module Security Policy (CMSP)",
         "standard": "ISO/IEC 19790:2012 \u00a77.2 / NIST SP 800-140B",
         "description": "Non-proprietary cryptographic module security policy detailing physical/logical boundaries, roles, services, CSP lifecycle, self-tests, and zeroization.",
-        "file_size_bytes": 20016,
-        "sha384": "31d002452d4caaff4a9ae80e0e467d1e1be2f8e85767b709bfa3189d8e331d83c4a6616c74d947f6e8d9a1d2372a29c3",
-        "sha512": "7609114291b8304da379063b17b52a1a1b0da63a992833efba66d0e82428a31d2fbc266e793531a44e7249f091ead690ddd494238c35b17ad8a5be34d84961d7",
+        "file_size_bytes": 21019,
+        "sha384": "f84d1c40646277d4c3b4f9cec315eb1f17b01ae78f8209d45fc64ff1cef52306598ad05f08db8fb2e31e4c0d512975c0",
+        "sha512": "99ff90e82baab1d641a791390ca2bb33b3f506e24e88325846174c0d7c0b9142b31b4ff0ced91c71ed072a124197f31e2d1070e71a7b76ce38458b85f3a81f5c",
         "cryptographic_signature": {
           "algorithm": "N/A",
           "status": "N/A",
