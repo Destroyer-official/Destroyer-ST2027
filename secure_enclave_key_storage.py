@@ -790,37 +790,73 @@ class PKCS11HSMBackend(KeyStorageBackendInterface):
         self._pin = pin
         self._lock = threading.RLock()
         self._pkcs11 = None
+        self._is_software_token = False
         self._initialize()
     
     def _initialize(self) -> None:
         try:
             import pkcs11
             from pkcs11 import KeyType, ObjectClass, Mechanism
+            from production_gate import is_production as _gate_prod
+            is_prod = _gate_prod()
             self._pkcs11 = pkcs11
             self._KeyType = KeyType
             self._ObjectClass = ObjectClass
             self._Mechanism = Mechanism
             lib_path = self._library_path or self._find_pkcs11_library()
             if lib_path and os.path.exists(lib_path):
+                if is_prod and "softhsm" in lib_path.lower():
+                    log.warning("Refusing SoftHSM software library in production mode")
+                    return
                 self._lib = pkcs11.lib(lib_path)
                 tokens = list(self._lib.get_tokens())
-                if tokens:
-                    self._token = tokens[0]
+                for tok in tokens:
+                    mfr = str(getattr(tok, "manufacturer_id", "") or "").lower()
+                    model = str(getattr(tok, "model", "") or "").lower()
+                    is_sw = ("softhsm" in lib_path.lower()) or ("softhsm" in mfr) or ("softhsm" in model)
+                    if is_prod and is_sw:
+                        continue
+                    self._token = tok
+                    self._is_software_token = is_sw
                     self._available = True
                     log.info(f"PKCS#11 HSM backend initialized: {self._token.label}")
+                    break
         except ImportError:
             log.info("python-pkcs11 not installed")
         except Exception as e:
             log.debug(f"PKCS#11 initialization failed: {e}")
     
     def _find_pkcs11_library(self) -> Optional[str]:
+        from production_gate import is_production as _gate_prod
+        is_prod = _gate_prod()
         paths = []
         if platform.system() == "Windows":
-            paths = [r"C:\Windows\System32\opensc-pkcs11.dll", r"C:\SoftHSM2\lib\softhsm2.dll"]
+            sys_root = os.environ.get("SystemRoot")
+            if sys_root:
+                paths.append(os.path.join(sys_root, "System32", "opensc-pkcs11.dll"))
+            for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+                pdir = os.environ.get(var)
+                if pdir:
+                    paths.append(os.path.join(pdir, "OpenSC Project", "OpenSC", "pkcs11", "opensc-pkcs11.dll"))
+                    paths.append(os.path.join(pdir, "Yubico", "Yubico PIV Tool", "bin", "libykcs11.dll"))
+            if not is_prod:
+                if os.environ.get("SOFTHSM2_LIB"):
+                    paths.append(os.environ["SOFTHSM2_LIB"])
+                sys_drive = os.environ.get("SystemDrive")
+                shsm_root = os.environ.get("SOFTHSM2_ROOT") or (
+                    os.path.join(sys_drive + os.sep, "SoftHSM2") if sys_drive else None
+                )
+                if shsm_root:
+                    dll = "softhsm2-x64.dll" if sys.maxsize > 2**32 else "softhsm2.dll"
+                    paths.append(os.path.join(shsm_root, "lib", dll))
         elif platform.system() == "Linux":
-            paths = ["/usr/lib/softhsm/libsofthsm2.so", "/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so"]
+            paths = ["/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so", "/usr/lib/opensc-pkcs11.so"]
+            if not is_prod:
+                paths.extend(["/usr/lib/softhsm/libsofthsm2.so", "/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so"])
         elif platform.system() == "Darwin":
-            paths = ["/usr/local/lib/softhsm/libsofthsm2.so", "/opt/homebrew/lib/softhsm/libsofthsm2.so"]
+            paths = ["/usr/local/lib/opensc-pkcs11.so", "/opt/homebrew/lib/opensc-pkcs11.so"]
+            if not is_prod:
+                paths.extend(["/usr/local/lib/softhsm/libsofthsm2.so", "/opt/homebrew/lib/softhsm/libsofthsm2.so"])
         for path in paths:
             if os.path.exists(path):
                 return path
@@ -831,8 +867,8 @@ class PKCS11HSMBackend(KeyStorageBackendInterface):
 
     @property
     def is_hardware_bound(self) -> bool:
-        # PKCS#11 token objects are created extractable=False on hardware.
-        return True
+        # False for software-emulated PKCS#11 tokens such as SoftHSM2.
+        return bool(self._available and not self._is_software_token)
 
     def _get_session(self):
         if self._session is None and self._token:

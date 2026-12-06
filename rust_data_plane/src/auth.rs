@@ -120,26 +120,48 @@ impl HsmDeviceType {
 
     /// Default PKCS#11 driver candidate library paths on the current operating system.
     pub fn default_driver_paths(&self) -> Vec<PathBuf> {
+        #[cfg(target_os = "windows")]
+        fn windows_program_dirs() -> Vec<PathBuf> {
+            let mut dirs = Vec::new();
+            for var in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+                if let Some(val) = std::env::var_os(var) {
+                    let p = PathBuf::from(val);
+                    if !dirs.contains(&p) {
+                        dirs.push(p);
+                    }
+                }
+            }
+            if dirs.is_empty() {
+                if let Some(sys_drive) = std::env::var_os("SystemDrive") {
+                    let base = PathBuf::from(format!("{}\\", sys_drive.to_string_lossy()));
+                    dirs.push(base.join("Program Files"));
+                    dirs.push(base.join("Program Files (x86)"));
+                }
+            }
+            dirs
+        }
+
+        #[cfg(target_os = "windows")]
+        fn push_under_program_dirs(paths: &mut Vec<PathBuf>, rel: &str) {
+            for base in windows_program_dirs() {
+                paths.push(base.join(rel));
+            }
+        }
+
         let mut paths = Vec::new();
         match self {
             HsmDeviceType::YubiKey5Fips => {
                 #[cfg(target_os = "windows")]
                 {
-                    paths.push(PathBuf::from(
-                        r"C:\Program Files\Yubico\Yubico PIV Tool\bin\libykcs11.dll",
-                    ));
-                    paths.push(PathBuf::from(
-                        r"C:\Program Files (x86)\Yubico\Yubico PIV Tool\bin\libykcs11.dll",
-                    ));
-                    paths.push(PathBuf::from(
-                        r"C:\Program Files\Yubico\Yubico PIV Tool\bin\ykcs11.dll",
-                    ));
-                    paths.push(PathBuf::from(
-                        r"C:\Program Files (x86)\Yubico\Yubico PIV Tool\bin\ykcs11.dll",
-                    ));
-                    paths.push(PathBuf::from(
-                        r"C:\Program Files\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
-                    ));
+                    push_under_program_dirs(
+                        &mut paths,
+                        r"Yubico\Yubico PIV Tool\bin\libykcs11.dll",
+                    );
+                    push_under_program_dirs(&mut paths, r"Yubico\Yubico PIV Tool\bin\ykcs11.dll");
+                    push_under_program_dirs(
+                        &mut paths,
+                        r"OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
+                    );
                     paths.push(PathBuf::from("libykcs11.dll"));
                     paths.push(PathBuf::from("ykcs11.dll"));
                 }
@@ -162,12 +184,8 @@ impl HsmDeviceType {
             HsmDeviceType::ThalesLunaPcie => {
                 #[cfg(target_os = "windows")]
                 {
-                    paths.push(PathBuf::from(
-                        r"C:\Program Files\SafeNet\LunaClient\bin\cryptoki.dll",
-                    ));
-                    paths.push(PathBuf::from(
-                        r"C:\Program Files\SafeNet\LunaClient\bin64\cryptoki.dll",
-                    ));
+                    push_under_program_dirs(&mut paths, r"SafeNet\LunaClient\bin\cryptoki.dll");
+                    push_under_program_dirs(&mut paths, r"SafeNet\LunaClient\bin64\cryptoki.dll");
                     paths.push(PathBuf::from("cryptoki.dll"));
                 }
                 #[cfg(target_os = "linux")]
@@ -190,13 +208,10 @@ impl HsmDeviceType {
             HsmDeviceType::NitrokeyHsm => {
                 #[cfg(target_os = "windows")]
                 {
-                    paths.push(PathBuf::from(
-                        r"C:\Program Files\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
-                    ));
-                    paths.push(PathBuf::from(r"C:\SoftHSM2\lib\softhsm2-x64.dll"));
-                    paths.push(PathBuf::from(
-                        r"C:\Program Files\SoftHSM2\lib\softhsm2-x64.dll",
-                    ));
+                    push_under_program_dirs(
+                        &mut paths,
+                        r"OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
+                    );
                     paths.push(PathBuf::from("opensc-pkcs11.dll"));
                 }
                 #[cfg(target_os = "linux")]
@@ -216,13 +231,25 @@ impl HsmDeviceType {
             HsmDeviceType::GenericPkcs11 => {
                 #[cfg(target_os = "windows")]
                 {
-                    paths.push(PathBuf::from(
-                        r"C:\Program Files\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
-                    ));
-                    paths.push(PathBuf::from(r"C:\SoftHSM2\lib\softhsm2-x64.dll"));
-                    paths.push(PathBuf::from(
-                        r"C:\Program Files\SoftHSM2\lib\softhsm2-x64.dll",
-                    ));
+                    push_under_program_dirs(
+                        &mut paths,
+                        r"OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
+                    );
+                    if let Some(lib_env) = std::env::var_os("SOFTHSM2_LIB") {
+                        paths.push(PathBuf::from(lib_env));
+                    }
+                    if let Some(root_env) = std::env::var_os("SOFTHSM2_ROOT") {
+                        paths.push(PathBuf::from(root_env).join("lib").join("softhsm2-x64.dll"));
+                    }
+                    push_under_program_dirs(&mut paths, r"SoftHSM2\lib\softhsm2-x64.dll");
+                    if let Some(sys_drive) = std::env::var_os("SystemDrive") {
+                        paths.push(
+                            PathBuf::from(format!("{}\\", sys_drive.to_string_lossy()))
+                                .join("SoftHSM2")
+                                .join("lib")
+                                .join("softhsm2-x64.dll"),
+                        );
+                    }
                     paths.push(PathBuf::from("opensc-pkcs11.dll"));
                 }
                 #[cfg(target_os = "linux")]

@@ -1575,31 +1575,48 @@ class PKCS11HardwareTokenBackend:
 
     @staticmethod
     def _candidate_pkcs11_libraries() -> list[str]:
+        import shutil
         from production_gate import is_production as _gate_prod
         is_prod = _gate_prod()
         candidates: list[str] = []
         if sys.platform == "win32":
-            candidates.extend([
-                r"C:\Program Files\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
-                r"C:\Program Files (x86)\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
-                r"C:\Windows\System32\opensc-pkcs11.dll",
-                r"C:\Program Files\Yubico\Yubico PIV Tool\bin\libykcs11.dll",
-            ])
+            prog_dirs = []
+            for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+                val = os.environ.get(var)
+                if val and val not in prog_dirs:
+                    prog_dirs.append(val)
+            sys_root = os.environ.get("SystemRoot")
+            for pdir in prog_dirs:
+                candidates.append(os.path.join(pdir, "OpenSC Project", "OpenSC", "pkcs11", "opensc-pkcs11.dll"))
+            if sys_root:
+                candidates.append(os.path.join(sys_root, "System32", "opensc-pkcs11.dll"))
+            for pdir in prog_dirs:
+                candidates.append(os.path.join(pdir, "Yubico", "Yubico PIV Tool", "bin", "libykcs11.dll"))
             if not is_prod:
                 env_lib = os.environ.get("SOFTHSM2_LIB")
                 if env_lib:
                     candidates.append(env_lib)
-                if sys.maxsize > 2**32:
-                    candidates.extend([
-                        r"C:\SoftHSM2\lib\softhsm2-x64.dll",
-                        r"C:\Program Files\SoftHSM2\lib\softhsm2-x64.dll",
-                        r"C:\SoftHSM2\lib\softhsm2.dll",
-                    ])
-                else:
-                    candidates.extend([
-                        r"C:\SoftHSM2\lib\softhsm2.dll",
-                        r"C:\Program Files (x86)\SoftHSM2\lib\softhsm2.dll",
-                    ])
+                dll_names = (
+                    ("softhsm2-x64.dll", "softhsm2.dll")
+                    if sys.maxsize > 2**32
+                    else ("softhsm2.dll",)
+                )
+                shsm_roots = []
+                if os.environ.get("SOFTHSM2_ROOT"):
+                    shsm_roots.append(os.environ["SOFTHSM2_ROOT"])
+                util_which = shutil.which("softhsm2-util")
+                if util_which:
+                    shsm_roots.append(os.path.dirname(os.path.dirname(os.path.abspath(util_which))))
+                for pdir in prog_dirs:
+                    shsm_roots.append(os.path.join(pdir, "SoftHSM2"))
+                sys_drive = os.environ.get("SystemDrive")
+                if sys_drive:
+                    shsm_roots.append(os.path.join(sys_drive + os.sep, "SoftHSM2"))
+                for root in shsm_roots:
+                    for dll in dll_names:
+                        cand = os.path.join(root, "lib", dll)
+                        if cand not in candidates:
+                            candidates.append(cand)
         elif sys.platform == "linux":
             candidates.extend([
                 "/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so",
@@ -1687,7 +1704,6 @@ class PKCS11HardwareTokenBackend:
             raise HardwareTokenAuthenticationError(
                 f"PKCS#11 hardware token absent or library not loaded (path: {self._library_path})"
             )
-        import pkcs11
         from pkcs11 import Attribute, KeyType, ObjectClass
         from pkcs11.util.ec import encode_named_curve_parameters
         with self._token.open(rw=True, user_pin=self._pin) as session:

@@ -113,7 +113,8 @@ def test_hw_readiness_verdicts_and_honesty() -> None:
 
 
 def test_windows_yubikey_driver_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
-    target_lib = "C:\\Program Files\\Yubico\\Yubico PIV Tool\\bin\\libykcs11.dll"
+    prog_files = os.environ.get("ProgramFiles") or "C:\\Program Files"
+    target_lib = os.path.join(prog_files, "Yubico", "Yubico PIV Tool", "bin", "libykcs11.dll")
     monkeypatch.setattr(phi, "IS_WINDOWS", True)
     monkeypatch.setattr(phi.os.path, "exists", lambda p: p == target_lib)
     monkeypatch.delenv("SOFTHSM2_LIB", raising=False)
@@ -121,21 +122,58 @@ def test_windows_yubikey_driver_discovery(monkeypatch: pytest.MonkeyPatch) -> No
     assert target_lib in found
 
 
-def test_softhsm2_lab_session_and_production_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    candidates = [
-        (Path(r"C:\SoftHSM2\lib\softhsm2-x64.dll"), Path(r"C:\SoftHSM2\etc\softhsm2.conf")),
-        (Path("/usr/lib/softhsm/libsofthsm2.so"), None),
-        (Path("/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so"), None),
-    ]
-    lib_path = None
-    conf_path = None
-    for cand_lib, cand_conf in candidates:
-        if cand_lib.exists() and (cand_conf is None or cand_conf.exists()):
-            lib_path = cand_lib
-            conf_path = cand_conf
-            break
+def _locate_softhsm2_installation() -> tuple[Path | None, Path | None, Path | None]:
+    """Discover SoftHSM2 shared library, config, and CLI dynamically without hardcoded drive paths."""
+    util_which = shutil.which("softhsm2-util")
+    util_bin = Path(util_which) if util_which else None
+    shsm_roots: list[Path] = []
+    if os.environ.get("SOFTHSM2_ROOT"):
+        shsm_roots.append(Path(os.environ["SOFTHSM2_ROOT"]))
+    if util_bin is not None:
+        shsm_roots.append(util_bin.parent.parent)
+    if os.name == "nt":
+        for var in ("ProgramFiles", "ProgramW6432"):
+            if os.environ.get(var):
+                shsm_roots.append(Path(os.environ[var]) / "SoftHSM2")
+        if os.environ.get("SystemDrive"):
+            shsm_roots.append(Path(os.environ["SystemDrive"] + os.sep) / "SoftHSM2")
 
-    if lib_path is None:
+    if util_bin is None:
+        exe_name = "softhsm2-util.exe" if os.name == "nt" else "softhsm2-util"
+        for root in shsm_roots:
+            cand = root / "bin" / exe_name
+            if cand.exists():
+                util_bin = cand
+                break
+
+    lib_candidates: list[Path] = []
+    if os.environ.get("SOFTHSM2_LIB"):
+        lib_candidates.append(Path(os.environ["SOFTHSM2_LIB"]))
+    if os.name == "nt":
+        dll_name = "softhsm2-x64.dll" if sys.maxsize > 2**32 else "softhsm2.dll"
+        for root in shsm_roots:
+            lib_candidates.append(root / "lib" / dll_name)
+    else:
+        lib_candidates.extend([
+            Path("/usr/lib/softhsm/libsofthsm2.so"),
+            Path("/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so"),
+            Path("/usr/local/lib/softhsm/libsofthsm2.so"),
+        ])
+
+    lib_path = next((p for p in lib_candidates if p.exists()), None)
+
+    conf_candidates: list[Path] = []
+    if os.environ.get("SOFTHSM2_CONF"):
+        conf_candidates.append(Path(os.environ["SOFTHSM2_CONF"]))
+    for root in shsm_roots:
+        conf_candidates.append(root / "etc" / "softhsm2.conf")
+    conf_path = next((p for p in conf_candidates if p.exists()), None)
+    return lib_path, conf_path, util_bin
+
+
+def test_softhsm2_lab_session_and_production_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    lib_path, conf_path, _ = _locate_softhsm2_installation()
+    if lib_path is None or (os.name == "nt" and conf_path is None):
         pytest.skip("SoftHSM2 library not installed on this host")
 
     pkcs11 = pytest.importorskip("pkcs11")
@@ -160,16 +198,11 @@ def test_softhsm2_nc3_dual_officer_roundtrip_and_prod_refusal(
     """Exercise PKCS11HardwareTokenBackend + NC3 dual-officer EAM via SoftHSM2 in test mode,
     while proving P2P_PRODUCTION=1 strictly rejects SoftHSM2 software custody.
     """
-    util_bin = (
-        Path(r"C:\SoftHSM2\bin\softhsm2-util.exe")
-        if Path(r"C:\SoftHSM2\bin\softhsm2-util.exe").exists()
-        else (Path(shutil.which("softhsm2-util")) if shutil.which("softhsm2-util") else None)
-    )
+    _, _, util_bin = _locate_softhsm2_installation()
     if util_bin is None:
         pytest.skip("softhsm2-util not installed on this host")
 
     pytest.importorskip("pkcs11")
-    import nc3_nuclear_command as nc3
 
     tokens_dir = tmp_path / "softhsm_tokens"
     tokens_dir.mkdir()
@@ -183,7 +216,7 @@ def test_softhsm2_nc3_dual_officer_roundtrip_and_prod_refusal(
     so_pin = secrets.token_hex(4)
     user_pin = secrets.token_hex(4)
     init_cmd = [str(util_bin)]
-    win_mod = Path(r"C:\SoftHSM2\lib\softhsm2.dll")
+    win_mod = util_bin.parent.parent / "lib" / "softhsm2.dll"
     if win_mod.exists():
         init_cmd.extend(["--module", str(win_mod)])
     init_cmd.extend([
