@@ -391,7 +391,7 @@ def test_14_receiver_bind_security():
         OpticalDiodeReceiver(bind_host="127.0.0.1", bind_port=0)
 
     # Explicit allow_wildcard permits binding
-    rx = OpticalDiodeReceiver(bind_host="127.0.0.1", bind_port=55304, allow_wildcard=True)
+    rx = OpticalDiodeReceiver(bind_host="127.0.0.1", bind_port=_free_udp_port("127.0.0.1"), allow_wildcard=True)
     rx.close()
 
 
@@ -503,7 +503,7 @@ def test_18_duplicate_chunk_deduplication():
     sender = OpticalDiodeSender()
     receiver = OpticalDiodeReceiver(
         bind_host="127.0.0.1",
-        bind_port=55399,
+        bind_port=_free_udp_port("127.0.0.1"),
         expected_sender_vk=sender.verifying_key,
     )
 

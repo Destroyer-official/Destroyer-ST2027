@@ -16,6 +16,7 @@ Fast, loopback only. No network beyond localhost UDP.
 
 import ast
 import inspect
+import socket
 
 import pytest
 
@@ -36,9 +37,16 @@ def test_transmitter_rejects_bad_config():
             DiodeTransmitter(egress_ifname="eth0")
 
 
+def _free_udp_port(host: str = "127.0.0.1") -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
+
+
 def test_transmitter_egress_pinned_roundtrip():
-    rx = DiodeReceiver(bind_host="127.0.0.1", bind_port=55231)
-    tx = DiodeTransmitter(target_host="127.0.0.1", target_port=55231,
+    port = _free_udp_port("127.0.0.1")
+    rx = DiodeReceiver(bind_host="127.0.0.1", bind_port=port)
+    tx = DiodeTransmitter(target_host="127.0.0.1", target_port=port,
                           chunk_payload_size=64, egress_source_ip="127.0.0.1")
     try:
         assert tx._explicit_bind is True  # nosec: B101
@@ -54,7 +62,7 @@ def test_transmitter_egress_pinned_roundtrip():
 
 
 def test_transmitter_unpinned_by_default():
-    tx = DiodeTransmitter(target_host="127.0.0.1", target_port=55232)
+    tx = DiodeTransmitter(target_host="127.0.0.1", target_port=_free_udp_port("127.0.0.1"))
     try:
         assert tx._explicit_bind is False  # nosec: B101
     finally:
@@ -73,7 +81,7 @@ def test_receiver_rejects_wildcard_and_bad_config():
     with pytest.raises(ValueError):
         DiodeReceiver(bind_host="127.0.0.1", bind_port=0)
     # Explicit opt-in still constructs (logged loudly by the module).
-    rx = DiodeReceiver(bind_host="127.0.0.1", bind_port=55234,
+    rx = DiodeReceiver(bind_host="127.0.0.1", bind_port=_free_udp_port("127.0.0.1"),
                        allow_wildcard=True)
     rx.close()
 
