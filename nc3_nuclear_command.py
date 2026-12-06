@@ -1562,7 +1562,8 @@ class PKCS11HardwareTokenBackend:
         pin: Optional[str] = None,
         token_label_filter: Optional[str] = None
     ):
-        self._library_path = library_path or self.find_pkcs11_library()
+        self._explicit_library_path = library_path
+        self._library_path = library_path
         self._pin = pin
         self._token_label_filter = token_label_filter
         # AUDITED (B105): false positive / test fixture, verified individually 2026-09
@@ -1573,51 +1574,146 @@ class PKCS11HardwareTokenBackend:
         self._init_backend()
 
     @staticmethod
-    def find_pkcs11_library() -> Optional[str]:
-        candidates = []
+    def _candidate_pkcs11_libraries() -> list[str]:
+        from production_gate import is_production as _gate_prod
+        is_prod = _gate_prod()
+        candidates: list[str] = []
         if sys.platform == "win32":
-            candidates = [
+            candidates.extend([
                 r"C:\Program Files\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
                 r"C:\Program Files (x86)\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
                 r"C:\Windows\System32\opensc-pkcs11.dll",
                 r"C:\Program Files\Yubico\Yubico PIV Tool\bin\libykcs11.dll",
-                r"C:\SoftHSM2\lib\softhsm2.dll",
-            ]
+            ])
+            if not is_prod:
+                env_lib = os.environ.get("SOFTHSM2_LIB")
+                if env_lib:
+                    candidates.append(env_lib)
+                if sys.maxsize > 2**32:
+                    candidates.extend([
+                        r"C:\SoftHSM2\lib\softhsm2-x64.dll",
+                        r"C:\Program Files\SoftHSM2\lib\softhsm2-x64.dll",
+                        r"C:\SoftHSM2\lib\softhsm2.dll",
+                    ])
+                else:
+                    candidates.extend([
+                        r"C:\SoftHSM2\lib\softhsm2.dll",
+                        r"C:\Program Files (x86)\SoftHSM2\lib\softhsm2.dll",
+                    ])
         elif sys.platform == "linux":
-            candidates = [
+            candidates.extend([
                 "/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so",
                 "/usr/lib/opensc-pkcs11.so",
-                "/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so",
-                "/usr/lib/softhsm/libsofthsm2.so",
                 "/usr/lib/x86_64-linux-gnu/libtpm2_pkcs11.so",
-            ]
+            ])
+            if not is_prod:
+                env_lib = os.environ.get("SOFTHSM2_LIB")
+                if env_lib:
+                    candidates.append(env_lib)
+                candidates.extend([
+                    "/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so",
+                    "/usr/lib/softhsm/libsofthsm2.so",
+                ])
         elif sys.platform == "darwin":
-            candidates = [
+            candidates.extend([
                 "/usr/local/lib/opensc-pkcs11.so",
                 "/opt/homebrew/lib/opensc-pkcs11.so",
-                "/usr/local/lib/softhsm/libsofthsm2.so",
-            ]
-        for c in candidates:
+            ])
+            if not is_prod:
+                env_lib = os.environ.get("SOFTHSM2_LIB")
+                if env_lib:
+                    candidates.append(env_lib)
+                candidates.append("/usr/local/lib/softhsm/libsofthsm2.so")
+        return candidates
+
+    @staticmethod
+    def find_pkcs11_library() -> Optional[str]:
+        for c in PKCS11HardwareTokenBackend._candidate_pkcs11_libraries():
             if os.path.exists(c):
                 return c
         return None
 
     def _init_backend(self) -> None:
-        if not self._library_path or not os.path.exists(self._library_path):
+        from production_gate import is_production as _gate_prod
+        is_prod = _gate_prod()
+        if self._explicit_library_path is not None:
+            paths = [self._explicit_library_path]
+        else:
+            paths = [c for c in self._candidate_pkcs11_libraries() if os.path.exists(c)]
+
+        if not paths:
             return
+        if self._library_path is None:
+            self._library_path = paths[0]
+
         try:
             import pkcs11
-            self._lib = pkcs11.lib(self._library_path)
-            tokens = list(self._lib.get_tokens())
-            if tokens:
+        except Exception:
+            return
+
+        for path in paths:
+            if not path or not os.path.exists(path):
+                continue
+            if is_prod and "softhsm" in path.lower():
+                continue
+            try:
+                if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
+                    parent = os.path.dirname(os.path.abspath(path))
+                    if parent and os.path.isdir(parent):
+                        try:
+                            os.add_dll_directory(parent)
+                        except OSError:
+                            pass
+                lib = pkcs11.lib(path)
+                tokens = list(lib.get_tokens())
                 for t in tokens:
+                    mfr = str(getattr(t, "manufacturer_id", "") or "").lower()
+                    model = str(getattr(t, "model", "") or "").lower()
+                    if is_prod and ("softhsm" in mfr or "softhsm" in model):
+                        continue
                     if not self._token_label_filter or self._token_label_filter.lower() in t.label.lower():
+                        self._library_path = path
+                        self._lib = lib
                         self._token = t
                         self._token_label = t.label
                         self._available = True
-                        break
-        except Exception:
-            self._available = False
+                        return
+            except Exception:
+                continue
+
+    def register_key(self, key_label: str) -> None:
+        """Provision or verify an ECDSA SECP384R1 keypair on the active PKCS#11 token."""
+        if not self._available or not self._token:
+            raise HardwareTokenAuthenticationError(
+                f"PKCS#11 hardware token absent or library not loaded (path: {self._library_path})"
+            )
+        import pkcs11
+        from pkcs11 import Attribute, KeyType, ObjectClass
+        from pkcs11.util.ec import encode_named_curve_parameters
+        with self._token.open(rw=True, user_pin=self._pin) as session:
+            try:
+                session.get_key(label=key_label, object_class=ObjectClass.PRIVATE_KEY)
+                return
+            except Exception:
+                pass
+            params = session.create_domain_parameters(
+                KeyType.EC,
+                {Attribute.EC_PARAMS: encode_named_curve_parameters("secp384r1")},
+                local=True,
+            )
+            params.generate_keypair(label=key_label, store=True)
+
+    def get_public_key_der(self, key_label: str) -> bytes:
+        """Export the P-384 SubjectPublicKeyInfo DER bytes for a key on the PKCS#11 token."""
+        if not self._available or not self._token:
+            raise HardwareTokenAuthenticationError(
+                f"PKCS#11 hardware token absent or library not loaded (path: {self._library_path})"
+            )
+        from pkcs11 import ObjectClass
+        from pkcs11.util.ec import encode_ec_public_key
+        with self._token.open(user_pin=self._pin) as session:
+            pub = session.get_key(label=key_label, object_class=ObjectClass.PUBLIC_KEY)
+            return bytes(encode_ec_public_key(pub))
 
     def is_available(self) -> bool:
         return self._available

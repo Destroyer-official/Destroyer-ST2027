@@ -12,7 +12,11 @@ and PKCS#11 modules without spoofing hardware custody or CMVP validation:
 
 import ctypes
 import os
+import secrets
+import shutil
 import ssl
+import subprocess  # nosec: B404
+import sys
 from pathlib import Path
 
 import pytest
@@ -148,3 +152,100 @@ def test_softhsm2_lab_session_and_production_refusal(monkeypatch: pytest.MonkeyP
     if att.hardware:
         assert "softhsm" not in att.detail.lower()
         assert "softhsm" not in att.provider_type.lower()
+
+
+def test_softhsm2_nc3_dual_officer_roundtrip_and_prod_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise PKCS11HardwareTokenBackend + NC3 dual-officer EAM via SoftHSM2 in test mode,
+    while proving P2P_PRODUCTION=1 strictly rejects SoftHSM2 software custody.
+    """
+    util_bin = (
+        Path(r"C:\SoftHSM2\bin\softhsm2-util.exe")
+        if Path(r"C:\SoftHSM2\bin\softhsm2-util.exe").exists()
+        else (Path(shutil.which("softhsm2-util")) if shutil.which("softhsm2-util") else None)
+    )
+    if util_bin is None:
+        pytest.skip("softhsm2-util not installed on this host")
+
+    pytest.importorskip("pkcs11")
+    import nc3_nuclear_command as nc3
+
+    tokens_dir = tmp_path / "softhsm_tokens"
+    tokens_dir.mkdir()
+    conf = tmp_path / "softhsm2.conf"
+    conf.write_text(
+        f"directories.tokendir = {tokens_dir.as_posix()}\nobjectstore.backend = file\nlog.level = INFO\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SOFTHSM2_CONF", str(conf))
+
+    so_pin = secrets.token_hex(4)
+    user_pin = secrets.token_hex(4)
+    init_cmd = [str(util_bin)]
+    win_mod = Path(r"C:\SoftHSM2\lib\softhsm2.dll")
+    if win_mod.exists():
+        init_cmd.extend(["--module", str(win_mod)])
+    init_cmd.extend([
+        "--init-token", "--free", "--label", "ST2027-TEST-TOK",
+        "--so-pin", so_pin, "--pin", user_pin,
+    ])
+    res = subprocess.run(init_cmd, capture_output=True, text=True, check=False)  # nosec: B603
+    if res.returncode != 0:
+        pytest.skip(f"softhsm2-util unavailable for token init: {res.stderr}")
+
+    # SoftHSM2 reads SOFTHSM2_CONF once per process during C_Initialize; run the
+    # ephemeral token roundtrip and production refusal in an isolated subprocess.
+    script = """
+import os, sys, json
+import nc3_nuclear_command as nc3
+
+user_pin = sys.argv[1]
+os.environ.pop("P2P_PRODUCTION", None)
+backend = nc3.PKCS11HardwareTokenBackend(pin=user_pin, token_label_filter="ST2027-TEST-TOK")
+assert backend.is_available() is True, f"Expected SoftHSM2 available, lib={backend._library_path}"
+backend.register_key("OFFICER-ALPHA")
+backend.register_key("OFFICER-BRAVO")
+pk1 = backend.get_public_key_der("OFFICER-ALPHA")
+pk2 = backend.get_public_key_der("OFFICER-BRAVO")
+
+ctrl = nc3.NC3CommandController()
+off1 = nc3.OfficerIdentity(
+    officer_id="COL_ALPHA", rank="O-6", duty_title="CDR",
+    public_key=b"\\x00" * 2592, auth_scheme="PKCS11-ECDSA-P384",
+    token_label="OFFICER-ALPHA", token_pubkey=pk1,
+)
+off2 = nc3.OfficerIdentity(
+    officer_id="CAPT_BRAVO", rank="O-6", duty_title="XO",
+    public_key=b"\\x00" * 2592, auth_scheme="PKCS11-ECDSA-P384",
+    token_label="OFFICER-BRAVO", token_pubkey=pk2,
+)
+ch = ctrl.issue_hardware_challenge(expiry_seconds=30.0)
+r1 = ctrl.create_token_backed_response(off1, ch, backend)
+r2 = ctrl.create_token_backed_response(off2, ch, backend)
+assert len(r1.auth_signature) == 96
+assert len(r2.auth_signature) == 96
+assert ctrl.verify_dual_hardware_responses(
+    ch, r1, r2, b"\\x00" * 2592, b"\\x00" * 2592,
+    officer_1_auth={"scheme": "PKCS11-ECDSA-P384", "token_pubkey": pk1},
+    officer_2_auth={"scheme": "PKCS11-ECDSA-P384", "token_pubkey": pk2},
+) is True
+
+os.environ["P2P_PRODUCTION"] = "1"
+prod_backend = nc3.PKCS11HardwareTokenBackend(pin=user_pin, token_label_filter="ST2027-TEST-TOK")
+assert prod_backend.is_available() is False
+print("SUBPROC_SOFTHSM2_OK")
+"""
+    env = os.environ.copy()
+    env["SOFTHSM2_CONF"] = str(conf)
+    for k in ("P2P_PRODUCTION", "SECURE_P2P_PRODUCTION"):
+        env.pop(k, None)
+    run_res = subprocess.run(  # nosec: B603
+        [sys.executable, "-c", script, user_pin],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run_res.returncode == 0, run_res.stdout + "\n" + run_res.stderr
+    assert "SUBPROC_SOFTHSM2_OK" in run_res.stdout
