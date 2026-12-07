@@ -168,7 +168,7 @@ The system is engineered for high-consequence national security operations where
 ## 7. Standard Operating Procedures (SOP) for Field Operators
 
 ### SOP-1: Initializing Monotonic State & Key Provisioning
-Every operational node MUST initialize an atomic 48-byte state record (`STSTATE1`) before transmission:
+Every operational node MUST initialize an atomic 328-byte HMAC-SHA384 state record (`STSTATE3`) before transmission:
 
 ```bash
 # Step 1: Generate fresh 32-byte frame key into protected key file (mode 0600)
@@ -411,7 +411,7 @@ The ST2027 baseline is empirically benchmarked against consumer messaging standa
 | **Open-Internet Metadata Anonymity** | Direct IP socket or cloud broker exposes endpoint IP addresses | Privilege-separated embedded Arti (`secure-transmit-tor`, `arti-client 0.48.0`) with `ClientAuthV3` Restricted Discovery, `vanguards = Full`, and zero host listening ports | **Onion Rendezvous + Restricted Discovery** |
 | **Unidirectional Cross-Domain Transit** | Bidirectional TCP/TLS network stack exposed to reverse socket channels | Physical simplex optical single-strand fiber with Cauchy-Reed-Solomon $GF(2^8)$ FEC; zero return wire | **Simplex Isolation** (Physically severed return strand) |
 | **Post-Quantum Security Margin** | Classical Curve25519 or partial hybrid schemes vulnerable to quantum collection | FIPS 203 ML-KEM-1024 + FIPS 204 ML-DSA-87 + AES-256-GCM + SHA-384 with transcript hash binding | **NIST Category 5 Margin** (Strict CNSA 2.0 Compliance) |
-| **Monotonic Nonce Collision Safety** | In-memory nonce counters susceptible to reset, rollback, or thread race collisions | Persistent locked atomic state file (`STSTATE1`) with sequence reservation before encryption and directional domain separation | **Deterministic Zero Nonce Collision** (NIST SP 800-38D) |
+| **Monotonic Nonce Collision Safety** | In-memory nonce counters susceptible to reset, rollback, or thread race collisions | Persistent locked 328-byte HMAC-SHA384 state file (`STSTATE3`) with sequence reservation before encryption and directional domain separation | **Deterministic Zero Nonce Collision** (NIST SP 800-38D) |
 | **Media Sanitization & Anti-Forensics** | Standard filesystem deletion leaving secret keys and plaintext in flash wear-leveling blocks | NIST SP 800-88 Rev 2 & DoD 5220.22-M 3-pass hardware overwrite (CSPRNG -> 0xFF -> 0x00), cache sync, and unlink | **NIST SP 800-88 Sanitization** |
 
 Automated empirical evaluation script: `scripts/verify_ratchet_performance.py`.

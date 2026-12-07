@@ -28,16 +28,16 @@
 3. **Media Sanitization Standard:**
    Media and volatile memory zeroization protocols conform to NIST SP 800-88 Revision 2 (September 2025: Guidelines for Media Sanitization) and DoD 5220.22-M multi-pass overwrite sequences. Fixed-pass cryptographic overwrites apply to unmanaged magnetic and volatile structures; flash and wear-leveled SSD media require cryptographic erase (CE) via drive firmware or physical destruction per SP 800-88 Rev 2 Section 4.
 
-3. **Stateful Hash-Based Signatures (XMSS/LMS):**
+4. **Stateful Hash-Based Signatures (XMSS/LMS):**
    Custom Python state-advancement implementations of XMSS and LMS are quarantined as unaudited. Production deployments are restricted to stateless SLH-DSA-256f and ML-DSA-87.
 
 ---
 
 ## 3. Architecture & Dual-Stack Maintenance
 
-1. **Prototype Monolith Co-Existence:**
-   The monolithic prototype `secure_p2p.py` (14,886 lines) co-exists with the modular package `core/orchestrator.py` (1,714 lines). Changes to session handling and protocol logic must currently be maintained in both implementations until the monolith is formally retired.
+1. **Orchestration Monolith Co-Existence:**
+   `secure_p2p.py` (~17,870 lines) co-exists with modular `core/orchestrator.py` (`1,714` lines) while authoritative production transit executes in native Rust (`rust_data_plane` + `tor_transport`). Changes to session orchestration should stay aligned across modules.
 
-2. **Platform Specificity:**
-   Native x86_64 CPU assembly for hardware entropy sampling (`entropy_manager.py`) and memory page locking (`memlock.py`) are tailored for Windows AMD64 systems via Win32 APIs (`VirtualAlloc`, `VirtualLock`). Deployment to Linux/seL4 requires native POSIX bindings (`mlock`, `getrandom`).
+2. **Platform Memory Locking Specificity:**
+   Python-side `entropy_manager.py` and Windows Win32 APIs (`VirtualAlloc`, `VirtualLock`) target Windows hosts, while the native Rust data plane (`rust_data_plane/src/memlock.rs`) and `ts_rt` support both Windows `VirtualLock` and Linux/POSIX `mlock` (`setrlimit`/`CAP_IPC_LOCK` required for locked buffers).
 

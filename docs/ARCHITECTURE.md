@@ -44,14 +44,14 @@ Authoritative production paths enforce CNSA Suite 2.0 and RFC 10024 Category 5:
 ```
 (Legacy SOCKS5 Tor carriage in `transport_anonymity.py` and outer TLS `secure_transmit_2027.py` remain supported for Python reference paths.)
 
-### B. Legacy P2P Research Prototype (`secure_p2p.py`)
-Maintained for multi-party chat research and experimental comparison (contains non-CNSA Falcon/McEliece algorithms):
+### B. Legacy P2P Research & Quarantined Compatibility Paths (`secure_p2p.py`, `hybrid_kex_legacy.py`)
+Authoritative `hybrid_kex.py` (`HybridKeyExchange2027`) uses **P-384 + ML-KEM-1024 + ML-DSA-87 + HKDF-SHA384**. Legacy compatibility paths (`hybrid_kex_legacy.py` X25519 + ML-KEM-1024 and non-CNSA Falcon research algorithms in `pqc_algorithms.py`) are quarantined to non-production `--lab` evaluation (`P2P_PRODUCTION=1` refuses `--lab` fail-closed):
 ```
 [0] IPv6 direct transport (TCP/UDP) ................................. p2p_core.py
 [1] Mutual TLS 1.3 (TLS_AES_256_GCM_SHA384) ........................ tls_channel_manager.py
-[2] Hybrid X3DH+PQ Handshake (X25519 + ML-KEM-1024 + Falcon) ........ hybrid_kex.py
-[3] Double Ratchet (HKDF-SHA512, AES-256-GCM) ....................... double_ratchet.py
-[4] Quarantined Legacy Prototypes & Historical Logs ................. archive/legacy_prototype/
+[2] Authoritative Hybrid KEX (P-384 + ML-KEM-1024 + ML-DSA-87) ..... hybrid_kex.py (legacy X25519/Falcon in hybrid_kex_legacy.py)
+[3] Double Ratchet (HKDF-SHA384 / PQC braid, AES-256-GCM) .......... double_ratchet.py
+[4] Quarantined Legacy Artifacts & Historical Logs ................. archive/legacy_prototype/
 ```
 
 ### C. Fail-Closed Multi-Layer Defense Pipeline (`unified_secure_pipeline.py`)
@@ -66,10 +66,14 @@ Binds independent cryptographic barriers into an atomic, fail-closed multi-layer
 ## 4. KEM-DEM Data Flow (2027 Top-Secret Path)
 
 ```
-Payload → DPO 2-Person Approval → Fragment into 1205B Chunks
-→ Authenticated 1232B Cell (AES-256-GCM) → AES-256-CTR Whitening
-→ Constant-Rate Scheduler (50ms / 20 cells/sec) → SOCKS5 Tor / Dedicated Tunnel
-→ Outer TLS 1.3 Session → Wire
+Native Production Path (`secure-transmit`):
+Payload -> Dual-Custody Gate (NC3/DPO) -> Fragment into <= 1205B Payloads
+-> Authenticated Quantized Cell (AES-256-GCM + SHA384("ST2027-HEADER-MASK-v2") 11B header mask)
+-> Constant-Rate Tamaraw Shaper (50ms / 20 cells/sec; 496B Tor cells or 256/512/1232B UDP cells)
+-> Privilege-Separated Arti Tor v3 Bridge (ClientAuthV3, stdio IPC) or Direct IPv6 UDP
+
+Secondary Python Reference Path (`secure_transmit_2027.py`, non-production):
+Payload -> AES-256-GCM Framing -> Outer mTLS 1.3 / SOCKS5 Tor Transport
 ```
 
 ## 5. Standards Mapping (2027 Top-Secret Path)
@@ -83,19 +87,19 @@ Payload → DPO 2-Person Approval → Fragment into 1205B Chunks
 | **Bulk AEAD Encryption** | AES-256-GCM | NIST SP 800-38D, FIPS 197 |
 | **Key Derivation (KDF)** | HKDF-SHA384 | RFC 5869, NIST SP 800-56C Rev 2 |
 | **Formal Verification** | Machine-Checked ProVerif 2.05 | RFC 9420 / Noise-PQ formal models |
-| **Two-Person Rule** | Dual-Person Operation (DPO) | DoD Directive S-5210.41M, CJCSI 3265.01 |
+| **Two-Person Rule** | Dual-Person Operation (DPO) | DoD Directive S-5210.41M, CJCSI 3260.01E |
 | **Platform Attestation** | TPM-Bound Evidence Envelope | IETF RATS (RFC 9334) |
-| **Hardware Custody** | Windows CNG / PKCS#11 (`libykcs11.dll`, `opensc-pkcs11.dll`, `cryptoki.dll`; `SoftHSM2` lab-only & refused in `P2P_PRODUCTION=1`) | FIPS 140-3 Level 3/4 Physical Enclosure (OpenSSL 3.5.9 FIPS requires CMVP #4985 Level 1 `P2P_FIPS_RECORD` in strict TS mode) |
+| **Hardware Custody** | Windows CNG / PKCS#11 (`libykcs11.dll`, `opensc-pkcs11.dll`, `cryptoki.dll`; `SoftHSM2` lab-only & refused in `P2P_PRODUCTION=1`; `ts_hw_layer.probe_hardware_custody` rejects software fallbacks; `keystore.rs` verifies Win32 owner SID + DACL) | FIPS 140-3 Level 3/4 Physical Enclosure (OpenSSL 3.5.9 FIPS requires CMVP #4985 Level 1 `P2P_FIPS_RECORD` in strict TS mode) |
 | **Facility Shielding** | TEMPEST Accreditation Registry | NATO SDIP-27/3, SDIP-28/3, SDIP-29 |
 | **Unidirectional Boundary** | Hardware Optical Diode Gate | Common Criteria ISO/IEC 15408 EAL4+/EAL7+ |
-| **Anonymity Overlay** | Tor v3 SOCKS5 / Dedicated APN | RFC 1928, Loopix / Sphinx Packet Design |
+| **Anonymity Overlay** | Embedded Arti Tor v3 (`ClientAuthV3` Restricted Discovery auto-enforced in prod, Conflux `--tor-circuits 1..4`), `STMIX1` SHA-384 Mixnet, `BP7AN1` DTN, IT-XOR-PIR (`pir.rs`) | Arti 0.48.0 / Tor Prop 329, Outfox/Sphinx, Bellare IK-CCA, Chor IT-PIR |
 
 ## 6. Security Properties (Formally Verified)
 
 - **Cryptographic Confidentiality:** Formally proved in ProVerif 2.05 (`docs/formal/st2027_handshake.pv`). Queries prove that no passive or active polynomial-time adversary can obtain the payload ciphertext.
 - **Mutual Authentication:** Injective agreement proved for both initiator (`inj-event(S_Accepts)`) and responder (`inj-event(R_Receives)`).
 - **Post-Compromise Security (PCS) & Forward Secrecy:** Formally proved in `docs/formal/st2027_pcs.pv`. Ephemeral key leakage in Epoch $N$ does not compromise Epoch $N-1$ (PFS) and is actively healed in Epoch $N+1$ upon fresh hybrid re-keying (PCS).
-- **Continuous Epoch Ratchet (CER) with hybrid ML-KEM-1024 / P-384 interleaving:** the primary tactical channel (`secure_transmit_2027.py: Channel`) rotates epochs via a fresh ephemeral Noise_XXhfs exchange interleaved into the session key chain (old epoch key zeroized) every **128 sealed records / 1 MiB / 15 min idle, whichever first** (`CER_EPOCH_MESSAGES`, `SESSION_REKEY_BYTES`, `SESSION_REKEY_SECONDS`). Per-record AES-GCM with monotonic nonces gives per-record forward secrecy; the symmetric chain alone has no PCS (deterministic KDF — Signal Double Ratchet decomposition), so the epoch ratchet is the healing mechanism: transient compromise heals within one epoch. PQ ratchet material is ~71x bulkier than classical DH (NIST PQC-Signal analysis), hence message-counted epochs rather than per-message PQ operations — stated cost/healing tradeoff.
+- **Continuous Epoch Ratchet (CER) with hybrid ML-KEM-1024 / P-384 interleaving:** In the authoritative native Rust data plane (`rust_data_plane/src/policy.rs`, `ratchet.rs`), epochs force-rotate at **`ROLLOVER_PACKET_THRESHOLD = 10,000` packets or `ROLLOVER_BYTE_THRESHOLD = 10 MiB`** (`10,485,760` bytes), while `secure-transmit node`/`terminal` also schedule periodic in-band rekeys (defaults: `128` ticks on `node`, `200` on `terminal`, or `/rekey`). In the secondary Python channel (`secure_transmit_2027.py: Channel`), epochs rotate every **128 sealed records / 1 MiB / 15 min idle, whichever first**. Per-record AES-GCM with monotonic nonces gives per-record forward secrecy; the symmetric chain alone has no PCS, so the epoch ratchet heals transient compromise within one epoch (old epoch keys zeroized via `ZeroizeOnDrop`). At-rest Python registries (`multi_device_manager.py` `DEVENC_V2:`, `utils/error_handler.py` `ENC_QUEUE_V2`) seal sensitive state with per-file 32-byte random CSPRNG salts and `0o600` permissions.
 - **Traffic Analysis Resistance:** 50ms tick constant-rate emission with 1232-byte uniform noise cells conceals packet lengths, message boundaries, and idle/burst patterns from backbone SIGINT taps.
 - **Fail-Closed Execution:** Any deviation in hardware posture, missing FIPS provider, unaccredited facility record, memory corruption, or signature failure immediately triggers emergency zeroization and aborts.
 
@@ -148,7 +152,7 @@ To enforce comprehensive security controls across electronic warfare (EW), signa
 
 ### Phase K: Deductive Formal Code Contracts & Mathematical Proofs
 - **Threat Model:** Memory corruption, panic-induced Denial of Service, timing side-channels, and integer overflow exploits.
-- **Methodology:** SMT-backed (Kani / Verus / Z3) deductive proofs guaranteeing zero panics, zero integer overflows, and strictly constant-time execution across the native Rust data plane.
+- **Methodology (Model-Scoped):** 8 Kani bounded CBMC harnesses executed on Linux CI (`.github/workflows/kani-proofs.yml`, out of 10 defined) + SMT-LIB2 lemma export (`scripts/verify_mathematical_contracts.py --export-smt`, no Verus execution in CI). Verify targeted Rust functions within bounded unwinding limits rather than whole-program equivalence.
 - **Verified Contracts:** Constant-time timing invariance (`subtle::ConstantTimeEq`), bounded arithmetic intervals $[0, 2^{32}-1]$, sliding-window anti-replay inductive invariant, and untrusted parser crash-freedom.
 
 ### Phase L: Free-Space Optical (FSO) / Visual Air-Gap Fountain Transceiver
@@ -162,8 +166,8 @@ To enforce comprehensive security controls across electronic warfare (EW), signa
 
 ```bash
 # Unified Rust Data Plane & Tor Transport Bridge Verification:
-cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 355 passed, 0 failed
-cargo test --manifest-path rust_data_plane/Cargo.toml --locked --features python-ffi      # 357 passed (includes PyO3 FFI)
+cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 358 passed on Windows / 357 on Linux
+cargo test --manifest-path rust_data_plane/Cargo.toml --locked --features python-ffi      # 360 passed on Windows / 359 on Linux (includes PyO3 FFI)
 cargo test --manifest-path tor_transport/Cargo.toml --locked                         # 9 passed, 0 failed
 
 # Phase G-L Tactical Verification Battery (DTN, PQ-ZKP, SDR-DSSS, Blinded CDS, Formal Contracts, Visual Airgap):

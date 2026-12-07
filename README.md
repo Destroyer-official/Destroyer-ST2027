@@ -33,18 +33,18 @@ Evaluation Status     : CONTROLLED PRE-EVALUATION ENGINEERING BASELINE (Software
 - [1. Architectural Reality & Triple-Plane System Topology](#1-architectural-reality--triple-plane-system-topology)
 - [2. Defense Communication Topologies & Operational Doctrine](#2-defense-communication-topologies--operational-doctrine-operational-environment-matrix)
 - [3. Cryptographic Stack & Mathematical Specifications](#3-cryptographic-stack--mathematical-specifications)
-- [4. Protocol Handshake State Machines & Sequence Transitions](#4-protocol-handshake-state-machines--sequence-transitions)
-- [5. Hardware Roots of Trust, Isolation & Physical Security Layers](#5-hardware-roots-of-trust-isolation--physical-security-layers)
+- [4. End-to-End Architectural Security Flow: From Silicon to Wire](#4-end-to-end-architectural-security-flow-from-silicon-to-wire)
+- [5. Hardware Security Architecture: Prerequisites, Physical Interfaces & Exact Guarantees](#5-hardware-security-architecture-prerequisites-physical-interfaces--exact-guarantees)
 - [6. Comparative Engineering Analysis](#6-comparative-engineering-analysis-st2027-vs-contemporary-paradigms)
 - [7. Combined Defense-in-Depth Matrix](#7-combined-defense-in-depth-matrix-software--hardware-combined-security-posture)
 - [8. Formal Protocol Specification & Wire Format Layout](#8-formal-protocol-specification--wire-format-layout)
-- [9. Formal Verification Architecture (ProVerif, Kani & DudeCT)](#9-formal-verification-architecture-proverif-kani--dudect)
+- [9. Machine-Checked Formal Analysis & Bounded Model Checking](#9-machine-checked-formal-analysis--bounded-model-checking)
 - [10. Master Documentation Compendium & The 7 Research Tracks](#10-master-documentation-compendium--the-7-research-tracks)
 - [11. Implementation Engines, Toolchain Prerequisites & Operational Quick Start](#11-implementation-engines-toolchain-prerequisites--operational-quick-start)
 - [12. Standards & Authorizing Official (AO) Compliance Matrix](#12-standards--authorizing-official-ao-compliance-matrix)
-- [13. Automated Verification Test Suite, Quality Gates & VCRM](#13-automated-verification-test-suite--quality-gates)
+- [13. Automated Verification Test Suite & Quality Gates](#13-automated-verification-test-suite--quality-gates)
 - [14. Residual Risk Register & Evaluator Non-Claims](#14-residual-risk-register--evaluator-non-claims)
-- [15. Primary References & Order of Precedence](#15-primary-references--standard-specifications)
+- [15. Primary References & Standard Specifications](#15-primary-references--standard-specifications)
 - [16. License & Attribution](#16-license--attribution)
 - [17. Acronyms & Definitions](#17-acronyms--definitions)
 
@@ -75,7 +75,7 @@ To maintain absolute scientific transparency and prevent unearned accreditation 
 > [!WARNING]
 > **STATISTICAL TRAFFIC ANALYSIS RESISTANCE SCOPE:**  
 > Constant-rate traffic shaping (50ms interval) provides statistical masking against localized ISP/packet sniffers. It does not provide mathematical security against a global passive adversary with full autonomous network vantage points.
-> **Implemented Layered Countermeasures & Mathematical Boundary (See [Section 3.12](#312-tor-integration--traffic-shaping)):** To close every solvable metadata leakage vector around single-circuit Tor/constant-rate shaping, the native Rust data plane additionally implements `PacedKexConfig` `496B` Tamaraw handshake pacing from byte 0, `--tor-circuits 2..=4` Conflux-style multipath striping via `TorClient::isolated_client()`, `--min-session-cells` fixed-volume session window cell padding, `STMIX1` `1..=4`-hop Post-Quantum `ML-KEM-1024` layered onion mixing with Stop-and-Go Poisson relays (`mix-keygen`/`mix-seal`/`mix-peel`/`mix-decoy`/`mix-relay`), `BP7AN1` Key-Private sealed-sender `>= 16 KiB` DTN dead-drops (`dtn-seal --anonymous`/`dtn-decoy`), and `2..=8`-server Information-Theoretic XOR-PIR (`pir-query`/`pir-serve`/`pir-recover`). Low-latency bidirectional links still face the information-theoretic Anonymity Trilemma against an omniscient GPA, whereas `STMIX1` and IT-XOR-PIR achieve strong unlinkability when deployed with independent crowd mix volume and >=1 non-colluding hop/mirror.
+> **Implemented Layered Countermeasures & Mathematical Boundary (See [Section 3.12](#312-keystroke-timing-decoupling-isochronous-wire-pacing--memoryless-poisson-camouflage)):** To close every solvable metadata leakage vector around single-circuit Tor/constant-rate shaping, the native Rust data plane additionally implements `PacedKexConfig` `496B` Tamaraw handshake pacing from byte 0, `--tor-circuits 2..=4` Conflux-style multipath striping via `TorClient::isolated_client()`, `--min-session-cells` fixed-volume session window cell padding, `STMIX1` `1..=4`-hop Post-Quantum `ML-KEM-1024` layered onion mixing with Stop-and-Go Poisson relays (`mix-keygen`/`mix-seal`/`mix-peel`/`mix-decoy`/`mix-relay`), `BP7AN1` Key-Private sealed-sender `>= 16 KiB` DTN dead-drops (`dtn-seal --anonymous`/`dtn-decoy`), and `2..=8`-server Information-Theoretic XOR-PIR (`pir-query`/`pir-serve`/`pir-recover`/`pir-server`/`pir-fetch`). Low-latency bidirectional links still face the information-theoretic Anonymity Trilemma against an omniscient GPA, whereas `STMIX1` and IT-XOR-PIR achieve strong unlinkability when deployed with independent crowd mix volume and >=1 non-colluding hop/mirror.
 
 ---
 
@@ -582,7 +582,7 @@ an external adversary observing packet departure events learns zero statistical 
 - **Relay & Dead-Drop Sealed-Sender Metadata Privacy (`BP7AN1` & `dtn-decoy`):** When latency tolerance allows asynchronous store-and-forward transfer, `dtn-seal --anonymous` wraps the `BP7PQC` 0-RTT bundle (`source_eid`, `destination_eid`, `creation_time`, pinned `sender_mldsa_pub`, and payload) inside a `BP7AN1` outer container using Key-Private (`IK-CCA`, Bellare et al.) `ML-KEM-1024` encapsulation + `HKDF-SHA512` + `AES-256-GCM` padded with CSPRNG bytes to fixed power-of-2 buckets (`>= 16 KiB`), stripping all plaintext routing/sender/size metadata from relays and untrusted storage. `dtn-decoy` generates wire-indistinguishable cover envelopes, and `dtn-open --anonymous` refuses unsealed `BP7PQC` downgrade bundles fail-closed.
 - **Post-Quantum Multi-Hop Sphinx/Outfox Mixnet, Tor Conflux Multipath & `k`-Server IT-XOR-PIR:** To directly address single-circuit flow correlation and dead-drop access leakage:
   - `--tor-circuits 2..4` ([`tor_transport/src/main.rs`](tor_transport/src/main.rs)) stripes quantum-enforced Tor cells across `N` independent `TorClient::isolated_client()` circuits with bounded out-of-order reassembly, while `--min-session-cells N` equalizes total session wire volume.
-  - `mixnet.rs` (`STMIX1`: `mix-keygen`, `mix-seal`, `mix-peel`, `mix-decoy`, `mix-relay`) implements a fixed-`32 KiB` (`MIX_PACKET_BYTES`) 1..4-hop Post-Quantum Sphinx/Outfox layered onion format (`ML-KEM-1024` + `AES-256-GCM` + Danezis-Goldberg stream filler) with Stop-and-Go exponential delays and persistent `--replay-db` `SHA3-256` replay protection (mandatory under `P2P_PRODUCTION=1`), capable of encapsulating full `16 KiB` `BP7AN1` bundles.
+  - `mixnet.rs` (`STMIX1`: `mix-keygen`, `mix-seal`, `mix-peel`, `mix-decoy`, `mix-relay`) implements a fixed-`32 KiB` (`MIX_PACKET_BYTES`) 1..4-hop Post-Quantum Sphinx/Outfox layered onion format (`ML-KEM-1024` + `AES-256-GCM` + Danezis-Goldberg stream filler) with Stop-and-Go exponential delays and persistent `--replay-db` **SHA-384** replay protection (mandatory under `P2P_PRODUCTION=1`), capable of encapsulating full `16 KiB` `BP7AN1` bundles.
   - `pir.rs` (`PIRQ1`/`PIRR1`: `pir-query`, `pir-serve`, `pir-recover`, `pir-server`, `pir-fetch`) implements `2..=8`-server Information-Theoretic XOR-PIR (Chor et al.) with constant-mask database scanning and live TCP mirror daemon/client streaming, providing unconditional index privacy against any strict subset of non-colluding mirrors without downloading full `O(N)` boards.
 
 #### Peer-Reviewed GPA & Traffic-Analysis Boundary (Solved vs. Out-of-Scope / Bounded)
@@ -725,7 +725,7 @@ Stage 3: Dual-PRF Binding, Key Extraction & Mutual Confirmation
   3. auth_binding   <- SHA-384("ST2027-KEX-v2::auth-binding" || transcript || len(sigma_R) || sigma_R || len(sigma_I) || sigma_I)
   4. session_key    <- HKDF-SHA384(salt=PSK?, IKM=hybrid_ss, info="ST2027-KEX-v2::session" || auth_binding, L=32)
   5. Confirm tags   <- HMAC-SHA384(session_key, "ST2027-RESPONDER-CONFIRM" / "ST2027-INITIATOR-CONFIRM" || auth_binding)[..32]
-  6. SAS            <- HexGroups_8x4(SHA-384(transcript_bound)[..16])
+  6. SAS            <- HexGroups_8x4(SHA-384(session_key || transcript_hash)[..16])
   7. Zeroize ephemeral P-384/ML-KEM secrets and intermediate hybrid_ss immediately on scope exit
 ```
 
@@ -746,8 +746,8 @@ Rekey Step (Sender -> Receiver via FTYPE_IN_BAND_EPOCH_REKEY = 0x07):
        (optional mldsa_sig 4627B binding long-term sender identity; verified BEFORE decapsulating)
   4. Fragment across fixed wire quanta and emit on paced ticks
   5. Both sides verify MAC tag (and ML-DSA-87 signature in identity mode), then mix fresh hybrid secret:
-       RK_{e+1} <- HKDF-SHA384(RK_e || hybrid_ss, info="ST2027-EPOCH-RATCHET::root" || epoch)
-       CK_{e+1} <- HKDF-SHA384(CK_e || hybrid_ss, info="ST2027-RATCHET-v2::chain" || epoch)
+       RK_{e+1} <- HKDF-SHA384(salt=RK_e, IKM=hybrid_ss, info="ST2027-EPOCH-RATCHET::root" || Uint32BE(e+1))
+       CK_{e+1} <- HKDF-SHA384(salt="ST2027-RATCHET-v2::chain", IKM=RK_{e+1}, info=Uint32BE(e+1))
   6. Old secrets zeroized via ZeroizeOnDrop
 ```
 
@@ -757,7 +757,7 @@ Rekey Step (Sender -> Receiver via FTYPE_IN_BAND_EPOCH_REKEY = 0x07):
 Input:
   FrameKey K (32B) with hp_key <- HKDF-SHA384(None, K, "destroyer/header-protection/v2", L=32)
   Sequence S (u64 >= 1, reserved monotonically before seal), Direction d in {0x00 (DIR_SEND), 0x01 (DIR_RECV)}
-  Payload P (0 <= len(P) <= 1205 bytes), FrameType T in {0x01, 0x02, 0x05, 0x06, 0x07, 0xFF}
+  Payload P (0 <= len(P) <= 1205 bytes), FrameType T in {0x01, 0x02, 0x05, 0x06, 0x07, 0x08, 0xFF}
 Output:
   WireCell C_wire quantized to {256, 512, 1232} bytes (FRAME_OVERHEAD = 27 bytes)
 
@@ -1012,7 +1012,7 @@ Software cannot create physical tamper boundaries or measure physical emissions.
 
 ### 5.8 Physical RED / BLACK Interface Separation
 
-- **Hardware Interface:** Distinct physical Network Interface Cards (NICs) connected to isolated physical network segments ([`ts_hw_layer.py:L410`](ts_hw_layer.py)).
+- **Hardware Interface:** Distinct physical Network Interface Cards (NICs) connected to isolated physical network segments ([`ts_hw_layer.py` `verify_red_black`](ts_hw_layer.py#L594-L631) / `enforce_bind`).
 - **Prerequisite:** Multi-homed server host with at least two isolated physical PCIe network controllers.
 - **Security Provided:**
   - *Domain Separation:* The RED interface is restricted exclusively to local, unencrypted plaintext processing (e.g., local enclaves, terminal I/O). The BLACK interface is restricted exclusively to encrypted ciphertext transmission over external untrusted networks.
@@ -1104,6 +1104,7 @@ The ST2027 native wire engine quantizes frames to fixed packet classes `FRAME_QU
   - `0x05`: `FTYPE_ATTESTATION_EVIDENCE` — Attestation evidence & RFC 9881 X.509 certificate chain envelope
   - `0x06`: `FTYPE_REVOCATION` — In-band threshold Certificate Revocation List (CRL) broadcast
   - `0x07`: `FTYPE_IN_BAND_EPOCH_REKEY` — Hybrid P-384 + ML-KEM-1024 CER payload (`3366B` base or `7993B` with `4627B` ML-DSA-87 signature)
+  - `0x08`: `FTYPE_DOC` — Chunked authenticated document transfer frames
   - `0xFF`: `FTYPE_CHAFF` — Constant-rate cover traffic (discarded silently by recipient before surfacing)
 - **Header Whitening:** The 11-byte plaintext header (`seq || len || ftype`) is XORed with `SHA384("ST2027-HEADER-MASK-v2" || hp_key || tag)[..11]` where `hp_key = HKDF-SHA384(None, frame_key, "destroyer/header-protection/v2")`.
 - **Encrypted Payload + Padding:** Ciphertext produced strictly by AES-256-GCM (NIST SP 800-38D) with `IV = seq_BE(8) || dir(1) || 0x00(3)` (`DIR_SEND = 0x00`, `DIR_RECV = 0x01`), padded up to the selected `{256, 512, 1232}` quantum size.
@@ -1265,7 +1266,7 @@ cargo build --manifest-path rust_data_plane/Cargo.toml --features lab-surfaces -
 
 ### 11.2 Native Data-Plane Command Catalog (`secure-transmit`, `verify-binaries`, `secure-transmit-tor`, `secure_transmit_2027.py`)
 
-In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmit` dispatches **50 subcommands** (`zeroize` also aliases `purge`, plus `help`/`-h`/`--help`), while standalone binary `verify-binaries` ([`rust_data_plane/src/bin/verify_binaries.rs`](rust_data_plane/src/bin/verify_binaries.rs)) performs out-of-process SHA-384 and SHA3-512 verification of `oqs.dll` and `libsodium.dll`. Only `cot-beacon`, `tactical-msg`, and `eam-auth` are marked `[lab-surfaces only]` (`#[cfg(feature = "lab-surfaces")]`) and compiled out in release `--no-default-features` builds; `threat-eval` and `zero-trust-eval` remain active evaluation subcommands in release builds:
+In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmit` dispatches **50 subcommands** (`zeroize` also aliases `purge`, plus `help`/`-h`/`--help`), while standalone binary `verify-binaries` ([`rust_data_plane/src/bin/verify_binaries.rs`](rust_data_plane/src/bin/verify_binaries.rs)) performs out-of-process SHA-384 and SHA3-512 verification of `oqs.dll` and `libsodium.dll`. Only `cot-beacon`, `tactical-msg`, and `eam-auth` are marked `[lab-surfaces only]` (`#[cfg(feature = "lab-surfaces")]`) and compiled out in release `--no-default-features` builds; `threat-eval` and `zero-trust-eval` are diagnostic subcommands compiled into release binaries that **fail closed at runtime under `P2P_PRODUCTION=1`** (`main.rs`):
 
 | Command | Category | Purpose & Security Enforcement |
 | --- | --- | --- |
@@ -1293,7 +1294,7 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | `dtn-decoy` | DTN Dead-Drop | Generates wire-indistinguishable `BP7AN1` CSPRNG decoy envelopes (`>= 16 KiB` or custom `--bucket-bytes`). |
 | `mix-keygen` | PQ Mixnet | Generates ML-KEM-1024 relay keypair (`0600` seed DK + `1568B` EK) for `STMIX1` onion routing. |
 | `mix-seal` | PQ Mixnet | Wraps payload (including `BP7AN1` bundles) in a fixed `32 KiB` `1..4`-hop PQ Sphinx/Outfox packet with Poisson delays. |
-| `mix-peel` | PQ Mixnet | Decapsulates one `STMIX1` onion layer with `SHA3-256` replay checks (`--replay-db`) and outputs next hop or plaintext. |
+| `mix-peel` | PQ Mixnet | Decapsulates one `STMIX1` onion layer with persistent **SHA-384** replay checks (`--replay-db`) and outputs next hop or plaintext. |
 | `mix-decoy` | PQ Mixnet | Generates fixed `32 KiB` `STMIX1` cover decoy packet indistinguishable from live multi-hop traffic. |
 | `mix-relay` | PQ Mixnet | Runs async Stop-and-Go TCP mix relay daemon peeling `STMIX1` hops (`--replay-db` required in `P2P_PRODUCTION=1`), sleeping sampled delays, and forwarding. |
 | `pir-query` | IT-XOR-PIR | Splits target record index into `2..=8` uniform CSPRNG XOR-PIR shares (`PIRQ1`). |
@@ -1372,10 +1373,10 @@ python secure_transmit_2027.py keygen --label station_command_alpha
 
 ### 11.5 Production Node Deployment (Mutual ML-DSA-87 & Hybrid KEX)
 
-Provision hardware key custody (`--auth-tpm-sealed` or PKCS#11 HSM; plaintext `--auth-sk-file` is refused in `P2P_PRODUCTION=1`), exchange 2592-byte ML-DSA-87 public keys over an authenticated out-of-band channel, and provision a 32-byte PSK on both endpoints:
+Provision hardware key custody (`--auth-tpm-sealed` — accompanied by `<path>.pub` or explicit `--auth-tpm-pub` — or `--auth-pkcs11` + `--auth-pkcs11-label`/`--auth-pkcs11-id`; plaintext `--auth-sk-file` is refused in `P2P_PRODUCTION=1`), exchange 2592-byte ML-DSA-87 public keys over an authenticated out-of-band channel, and provision a 32-byte PSK on both endpoints:
 
 ```bash
-# Native standalone Rust production node (Initiator, zero Python runtime):
+# Native standalone Rust production node (Initiator, zero Python runtime; expects bravo.tpm.sealed.pub sidecar or --auth-tpm-pub):
 ./rust_data_plane/target/release/secure-transmit node --role initiator \
   --bind <LOCAL_IP>:9061 --to <RESPONDER_IP>:9060 \
   --psk-file shared.psk --auth-tpm-sealed bravo.tpm.sealed \
@@ -1391,7 +1392,7 @@ The session key is cryptographically bound to the `SecP384r1MLKEM1024` hybrid KE
 
 ### 11.6 Standalone Zero-Python Lab Key-File & Production Key Custody Discipline
 
-> **Security Gate Note on Key Provisioning:** Raw symmetric secrets on command-line arguments (`--key HEX` and `--psk HEX`) are **unconditionally rejected** across all commands so secrets never appear in `ps` process listings (`reject_forbidden_cli` in `rust_data_plane/src/main.rs`). Furthermore, raw symmetric key files (`--key-file` / `--key-stdin`) on `node`, `channel`, and `terminal` are restricted to **non-production `--lab` testing** and fail closed under `P2P_PRODUCTION=1`. Production deployments derive ephemeral keys via authenticated `SecP384r1MLKEM1024` KEX (`--psk-file`) bound to non-exportable `--auth-pkcs11` HSM or `--auth-tpm-sealed` identities.
+> **Security Gate Note on Key Provisioning:** Raw symmetric secrets on command-line arguments (`--key HEX` and `--psk HEX`) are **unconditionally rejected** across all commands so secrets never appear in `ps` process listings (`reject_forbidden_cli` in `rust_data_plane/src/main.rs`). Furthermore, raw symmetric key files (`--key-file` / `--key-stdin`) on `node`, `channel`, and `terminal` are restricted to **non-production `--lab` testing** and fail closed under `P2P_PRODUCTION=1`. Production deployments derive ephemeral keys via authenticated `SecP384r1MLKEM1024` KEX (`--psk-file`) bound to non-exportable `--auth-pkcs11` (`--auth-pkcs11-label` / `--auth-pkcs11-id`) HSM or `--auth-tpm-sealed` identities.
 
 ```bash
 # Non-production / Lab File Transmission Example (--key-file):
@@ -1506,9 +1507,9 @@ The interactive browser console (`launch_tactical_web.bat`, HTTPS port 8443) run
 The native tactical terminal provides direct operator-to-operator text transit over constant-rate paced channels:
 
 ```bash
-# Option A: Post-Quantum Ephemeral Dynamic KEX Pairing (Recommended):
+# Option A: Post-Quantum Ephemeral Dynamic KEX Pairing (Lab quick-start; outside --lab add --auth-tpm-sealed/--auth-pkcs11 + --peer-auth-pk-file + --require-mutual-auth):
 # Receiving Station (Responder):
-./rust_data_plane/target/release/secure-transmit terminal \
+./rust_data_plane/target/release/secure-transmit terminal --lab \
   --psk-file keys/tactical_shared.psk \
   --state keys/term_resp.state \
   --bind 192.168.10.2:9999 \
@@ -1519,7 +1520,7 @@ The native tactical terminal provides direct operator-to-operator text transit o
   --callsign BRAVO-NMCC
 
 # Transmitting Station (Initiator):
-./rust_data_plane/target/release/secure-transmit terminal \
+./rust_data_plane/target/release/secure-transmit terminal --lab \
   --psk-file keys/tactical_shared.psk \
   --state keys/term_init.state \
   --bind 192.168.10.1:9999 \
@@ -1613,29 +1614,34 @@ For store-and-forward delivery over untrusted relays, shared buckets, or air-gap
 ### 11.12 Multi-Hop PQ Mixnet Routing (`STMIX1`), Conflux Tor Multipath & `k`-Server IT-XOR-PIR
 
 ```bash
-# Multi-circuit Tor v3 Conflux-style splitting (2 isolated Arti circuits) + fixed session window (128 cells):
+# Multi-circuit Tor v3 Conflux-style splitting (2 isolated Arti circuits) + fixed session window (128 cells; Restricted Discovery --onion-auth-sk-file required in prod):
 ./rust_data_plane/target/release/secure-transmit node --role initiator \
   --tor --zero-footprint --tor-circuits 2 --min-session-cells 128 \
   --tor-bridge-sha384 <BRIDGE_SHA384> --to <ONION_ADDR>.onion:443 \
   --psk-file keys/psk.key --auth-tpm-sealed keys/alpha.tpm.priv \
-  --peer-auth-pk-file keys/bravo_mldsa87.pk --quantum 496 --poisson --headless
+  --peer-auth-pk-file keys/bravo_mldsa87.pk --onion-auth-sk-file keys/client_auth.sk \
+  --quantum 496 --poisson --headless
 
 # 3-Hop Post-Quantum Outfox/Sphinx Stop-and-Go Mixnet carrying a sealed BP7AN1 bundle (32 KiB uniform wire):
 ./rust_data_plane/target/release/secure-transmit mix-seal \
   --route keys/r0.ek@relay1:9102,keys/r1.ek@relay2:9103,keys/r2.ek@drop.board \
   --in drop/msg_01.bp7 --out onion.stmix1 --delay-mean-ms 250
 
-# Start a Stop-and-Go mix relay (decapsulates with persistent replay cache, sleeps Exp delay, forwards 32 KiB next hop):
+# Start a Stop-and-Go mix relay (decapsulates with persistent SHA-384 replay cache, sleeps Exp delay, forwards 32 KiB next hop; specify --allowed-next-hops if forwarding to private/RFC1918 addresses):
 ./rust_data_plane/target/release/secure-transmit mix-relay \
-  --dk-file keys/r2.dk --bind 0.0.0.0:9103 --final-dir drop/delivered --replay-db state/r2.replay
+  --dk-file keys/r2.dk --bind 0.0.0.0:9103 --final-dir drop/delivered \
+  --replay-db state/r2.replay --allowed-next-hops 10.0.1.0/24
 
-# Multi-server live TCP Information-Theoretic XOR-PIR daemons + concurrent fetch from 2 mirrors:
+# Multi-server live TCP Information-Theoretic XOR-PIR daemons + concurrent fetch from 2 mirrors (add --psk-file and mutual ML-DSA-87 flags when running with P2P_PRODUCTION=1):
 ./rust_data_plane/target/release/secure-transmit pir-server \
-  --store mirror0_board.bin --record-bytes 16384 --bind 10.0.1.10:9201
+  --store mirror0_board.bin --record-bytes 16384 --bind 10.0.1.10:9201 \
+  --psk-file keys/pir.psk --auth-tpm-sealed keys/m0.tpm.priv --peer-auth-pk-file keys/client.auth.pk
 ./rust_data_plane/target/release/secure-transmit pir-server \
-  --store mirror1_board.bin --record-bytes 16384 --bind 10.0.1.11:9202
+  --store mirror1_board.bin --record-bytes 16384 --bind 10.0.1.11:9202 \
+  --psk-file keys/pir.psk --auth-tpm-sealed keys/m1.tpm.priv --peer-auth-pk-file keys/client.auth.pk
 ./rust_data_plane/target/release/secure-transmit pir-fetch \
-  --mirrors 10.0.1.10:9201,10.0.1.11:9202 --records 64 --index 5 --out recovered_slot5.bp7
+  --mirrors 10.0.1.10:9201,10.0.1.11:9202 --records 64 --index 5 --out recovered_slot5.bp7 \
+  --psk-file keys/pir.psk --auth-tpm-sealed keys/client.tpm.priv --mirror-auth-pk-files keys/m0.auth.pk,keys/m1.auth.pk
 
 # Run native release readiness gate (verifies !lab-surfaces, POST selftests, OS hardening, PKCS#11/TPM2, Tor bridge):
 ./rust_data_plane/target/release/secure-transmit production-check --strict-hardware
@@ -1662,7 +1668,7 @@ For store-and-forward delivery over untrusted relays, shared buckets, or air-gap
 | **Two-Person Rule (TPA)** | Cryptographic Dual-Person Authorization co-signing | [`spo_dpo.py`](spo_dpo.py), [`rust_data_plane/src/nc3.rs`](rust_data_plane/src/nc3.rs) | [`compliance_reports/oscal_ssp_cnsa2.json`](compliance_reports/oscal_ssp_cnsa2.json) |
 | **IETF RATS (RFC 9334)** | Platform Attestation & Evidence Architecture | [`ts_attest.py`](ts_attest.py) | [`compliance_reports/oscal_sar_cato.json`](compliance_reports/oscal_sar_cato.json) |
 | **Common Criteria EAL4+ (design target, NOT lab-certified)** | Network Device Protection Profile (NDcPP) | [`cnsa_purity.py`](cnsa_purity.py), [`ts_runtime.py`](ts_runtime.py) | [`docs/NIAP_COMMON_CRITERIA_SECURITY_TARGET.md`](docs/NIAP_COMMON_CRITERIA_SECURITY_TARGET.md) |
-| **CISA Zero Trust (design target, NOT maturity-certified)** | Zero Trust Architecture principles | System-wide fail-closed enforcement | Design target only: no level rating claimed, no ATO implied |
+| **DoD / CISA Zero Trust (design target, NOT maturity-certified)** | Zero Trust Architecture Version 2.0 principles | System-wide fail-closed enforcement | Design target only: no level rating claimed, no ATO implied |
 
 ### 12.1 Empirical Assurance & Evidence Boundary Matrix
 
@@ -1684,6 +1690,7 @@ In-repo audit reviews ([`docs/archive/AUDIT_REPORT_ST2027.md`](docs/archive/AUDI
 | **Key Custody & Mutual Auth** | Rust `node --key-file`/`--key-stdin` and `--auth-sk-file` bypassed mutual auth / hardware custody in production; PKCS#11 HSM `sign_with_hsm` permitted classical fallback | `rust_data_plane/src/main.rs` refuses `--auth-sk-file` and raw `--key-file`/`--key-stdin` in production unless PKCS#11/hardware custody and `--require-mutual-auth` + peer pin are satisfied; `rust_data_plane/src/auth.rs` refuses `EC`/`EC_EDWARDS`/`RSA` and classical fallback cascades in `sign_with_hsm` under `is_production_env()`; `PcsRatchet` re-encapsulation integrated across epoch rotation | `cargo test --no-default-features`, `tests/test_rust_standalone_binary.py` |
 | **Durable Nonce & AEAD Hygiene** | Python AES-GCM random-prefix IV risked cross-restart nonce reuse under persistent keys | Added durable SQLite/atomic monotonic counter ledger (`gcm_nonce_ledger.db`), process restart enforcement (`tests/test_gcm_nonce_durability.py`), and domain-separated XAES-256-GCM support | `tests/test_gcm_nonce_durability.py` |
 | **TPM Quote, TLS & PKI Binding** | Simulated TPM quotes, unpinned peer identities, and CLI secret exposure in flags | Required `hardware_mode` validation & AK trust-anchor verification (`ts_attest.py`), strict TLS hostname verification & fail-closed TOFU blocking in prod (`tls_channel_manager.py`), unified PKI trust validation, and `P2P_AUTH_TOKEN_FD` / `stdin` secret ingestion | `tests/test_2027_defense_hardening.py`, `tests/test_tpm_hardware_phase2.py` |
+| **Host Key Custody, ACLs & At-Rest Storage** | Bare PKCS#11 DLL paths / software fallback (`windows_cng_file_fallback`) risked false hardware custody reports; Windows DACL checks needed explicit owner-SID verification; sealed device/error queues used static salts | Hardened `ts_hw_layer.probe_hardware_custody()` to require an active hardware provider; added Win32 `GetFileSecurityW`/`GetSecurityDescriptorOwner`/`LookupAccountSidW` checks (`keystore.rs`); upgraded at-rest envelopes to per-file 32B salted `DEVENC_V2:` & `ENC_QUEUE_V2` (`0600`); hardened Tor bridge ACL/reachability/ACG controls and NC3 `FROST_P384_V2` / V3 roster pins (`nc3_mpc.rs`, `nc3_nuclear_command.py`) | `tests/test_ts_hw_layer.py`, `tests/test_production_tier4_device_memory_audit.py`, `tests/test_tor_and_stream_plane.py` |
 | **Supply Chain, CLI & SAST** | `scripts/audit_pins.py` unimportable / tolerant of `skipped_offline`; unpinned pip/cargo CI checks; `destroyer.py` import-time arming | Fixed module-scope imports & fail-closed mirror checks (`scripts/audit_pins.py`), enforced `pip-audit`/`cargo-audit`/`cargo-deny` in `defense_ci.yml`, deferred `destroyer.py` production arming past `argparse`, removed unsafe `B311`/`B101` patterns, and triaged Bandit LOW findings | `tests/test_2027_defense_hardening.py`, `compliance_reports/bandit_low_triage.md` |
 | **Truth-in-Claims & Doc Sync** | Overclaimed baseline badges, inaccurate legacy Falcon comments, unclarified provisioning | Removed unearned readiness/hardware claims, clarified legacy `FALCON` identifier vs. ML-DSA-87/SLH-DSA-256f execution, separated Rust vs. Python `--lab` algorithm paths, and added automated doc-truth tests | `tests/test_docs_truth_in_claims.py` |
 
@@ -1702,13 +1709,13 @@ The platform includes automated verification suites across Python, native Rust (
 python -m pytest tests/ -q -m "not live"
 python -m pytest tests/ -q -m live
 
-# 2. Native Rust Data-Plane & Tor Transport Bridge Suites (356 pure-Rust --no-default-features tests; 9 tor_transport tests):
+# 2. Native Rust Data-Plane & Tor Transport Bridge Suites (358 pure-Rust --no-default-features tests on Windows / 357 on Linux; 360/359 with --features python-ffi; 9 tor_transport tests):
 cargo clippy --all-targets --manifest-path rust_data_plane/Cargo.toml -- -D warnings
 cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features
 cargo clippy --all-targets --manifest-path tor_transport/Cargo.toml -- -D warnings
 cargo test --manifest-path tor_transport/Cargo.toml --locked
 
-# 3. Stream, Embedded Tor Bridge Gates & Encrypted /doc Delivery Suite (plus 6-file tactical suite = 81 tests):
+# 3. Stream, Embedded Tor Bridge Gates & Encrypted /doc Delivery Suite (plus 6-file tactical suite = 83 tests):
 pytest tests/test_tor_and_stream_plane.py -v
 
 # 4. Volatile-Memory Security Core & seL4 MILS Spec Verification (ts_rt: 3 tests; seL4: 21 tests + --strict checks):
@@ -1784,7 +1791,7 @@ In compliance with defense engineering ethics, the following boundaries are expl
 2. **Authorizing Official (AO) Accreditation & CMT Laboratory Evaluation:** Execution of automated tests and generation of OSCAL artifacts does not constitute a formal government Authority to Operate (ATO). Formal accreditation requires evaluation by an accredited testing laboratory and approval by the designated Authorizing Official. To operationalize this transition, the repository provides `scripts/package_cmt_laboratory_submittal.py` which compiles the 12-section Cryptographic Module Security Policy (`docs/FIPS_140_3_SECURITY_POLICY.md`), machine-readable OSCAL SSP/SAR, ACVP test evidence, and signed CBOM/SBOMs into a sealed, ML-DSA-87 signed submittal packet (`compliance_reports/cmt_lab_submission_packet.tar.gz`) for laboratory ingestion.
 3. **Draft Standards & Custom Handshake Governance:** Algorithm bindings strictly follow NIST FIPS 203, FIPS 204, and FIPS 205 final standards (August 2024). Emerging draft standards are intentionally excluded until finalization and inclusion in NSA CNSA guidance. **Custom protocol disclosure:** the Python `Noise_XXhfs_P384_MLKEM1024_MLDSA87_AES256GCM_SHA384` handshake substitutes FIPS 204 ML-DSA-87 signatures for classical Noise static-key DH (`es`/`se`); it has **no formal cryptographic reduction** to the Noise `hfs` draft or Signal PQNoise and has **not undergone independent third-party cryptanalytic review**. Operators requiring strict exclusion of unreviewed custom handshakes can enforce `P2P_STANDARDS_TRACK_ONLY=1` (`--standards-track-only`), which refuses `Noise_XXhfs` fail-closed and restricts transport to **PQ-hybrid TLS 1.3 (`RFC 10024`)** or native Rust **`kex_auth`**.
 4. **Proof Scope Boundary (ProVerif & Kani vs. Runtime Code):** Symbolic ProVerif 2.05 models in [`docs/formal/`](docs/formal/) verify Dolev-Yao properties of the **abstract protocol models** — not the concrete Python or Rust code paths. Similarly, `rust_data_plane` Kani harnesses verify targeted Rust functions within bounded CBMC unwinding limits; neither constitutes a whole-program equivalence proof.
-5. **Global Passive Adversary (GPA) & Long-Term Intersection Boundary:** While `PacedKexConfig` (`496B` cells from byte 0), `--poisson` cover pacing, `--tor-circuits 2..4` Conflux multipath isolation, `--min-session-cells`, `BP7AN1` Key-Private sealed-sender `>= 16 KiB` dead-drops, `STMIX1` 4-hop Stop-and-Go PQ onion relays, and `k`-server IT-XOR-PIR (`pir-query`/`pir-serve`/`pir-recover`) resolve handshake bursts, single-circuit guard correlation, relay routing leaks, and dead-drop access metadata against non-colluding mirrors, low-latency point-to-point streams remain bound by the Anonymity Trilemma ($2^{\ell}(\beta + p') \ge 1$) against an omniscient GPA watching both ends simultaneously, and mathematical GPA unlinkability in `STMIX1`/IT-PIR still requires active independent mix cover relays and `>= 2` non-colluding mirrors.
+5. **Global Passive Adversary (GPA) & Long-Term Intersection Boundary:** While `PacedKexConfig` (`496B` cells from byte 0), `--poisson` cover pacing, `--tor-circuits 2..4` Conflux multipath isolation, `--min-session-cells`, `BP7AN1` Key-Private sealed-sender `>= 16 KiB` dead-drops, `STMIX1` 4-hop Stop-and-Go PQ onion relays, and `k`-server IT-XOR-PIR (`pir-query`/`pir-serve`/`pir-recover`/`pir-server`/`pir-fetch`) resolve handshake bursts, single-circuit guard correlation, relay routing leaks, and dead-drop access metadata against non-colluding mirrors, low-latency point-to-point streams remain bound by the Anonymity Trilemma ($2^{\ell}(\beta + p') \ge 1$) against an omniscient GPA watching both ends simultaneously, and mathematical GPA unlinkability in `STMIX1`/IT-PIR still requires active independent mix cover relays and `>= 2` non-colluding mirrors.
 
 ---
 

@@ -141,25 +141,25 @@ All security-critical data-plane operations are implemented in Rust (`rust_data_
             │  │  memlock.rs   ├──┼──► OS Page Locking (VirtualLock / mlock)
             │  │ nostd_microcore  │──┼──► Stack-allocated, Zero-heap framing
             │  │   aead.rs     ├──┼──► AES-256-GCM hardware acceleration
-            │  │   replay.rs   ├──┼──► RFC 6479 64-bit Anti-Replay Window
+            │  │   replay.rs   ├──┼──► RFC 6479 1024-Packet (32-word) Window
             │  │   pacing.rs   ├──┼──► Fixed-rate Chaff & Cell Pacing
             │  └───────────────┘  │
             └─────────────────────┘
 ```
 
 ### 5.1 Memory Protection Invariants
-1. **Zero Heap Allocation in Fast Path (`nostd_microcore.rs`):** Data frames are processed entirely in bounded stack buffers (`StackFrameBuffer<1232>`) with constant-time parsing.
+1. **Zero Heap Allocation in Fast Path (`nostd_microcore.rs`):** Data frames are processed in bounded stack buffers (`StackFrameBuffer<1232>`) with constant-time parsing.
 2. **Physical Page Locking (`memlock.rs`):** Session keys are encapsulated in `LockedKey32`. Memory pages are locked in physical RAM using `VirtualLock` (Windows) or `mlock` (Linux) to prevent memory paging to swap or hibernation files.
-3. **Multi-Pass Volatile Zeroization:** All buffers implementing `Drop` write `0x00` via volatile memory pointers, preventing compiler optimization dead-code elimination.
+3. **Multi-Pass Volatile Zeroization:** `StackSecretBuffer` (`nostd_microcore.rs`) overwrites with 3 passes (`0x00`/`0xFF`/`0x00`) using volatile writes + `compiler_fence(Ordering::SeqCst)`; `StackFrameBuffer` and `ZeroizeOnDrop` structs wipe deterministically on drop.
 
 ---
 
 ## 6. Traffic Concealment: Fixed-Cell Quantization & Pacing
 
-To resist traffic analysis by global passive adversaries:
-1. **Fixed MTU Cell Quantization:** Every wire frame is padded to exactly 1,420 bytes (`frame.rs` / `pacing.rs`). An observer cannot distinguish a 1-byte command from a 1,000-byte file chunk.
-2. **Cover Traffic (Chaff Ingestion):** When no user payload is pending, `pacing.rs` injects cryptographically indistinguishable chaff cells (`FTYPE_CHAFF`) at configured time intervals.
-3. **Entropy Uniformity:** Chaff cells are sealed with AES-256-GCM under the current frame key. Ciphertext entropy matches pure random noise ($> 7.999$ bits per byte Shannon entropy), defeating statistical deep packet inspection (DPI).
+To reduce statistical traffic analysis leakage:
+1. **Fixed Cell Quantization:** UDP wire frames quantize to `[256, 512, 1232]` bytes (`frame.rs`, max payload `1205B` fitting the `1280B` IPv6 minimum MTU without fragmentation), and embedded Tor stream frames align to `496B` / `994B` relay cells (`stream_transport.rs`, `shaper.rs`).
+2. **Cover Traffic (Chaff Ingestion):** When no user payload is pending, `pacing.rs` / `shaper.rs` emits cryptographically indistinguishable chaff cells (`FTYPE_CHAFF`) at configured intervals or Poisson delays.
+3. **Entropy Uniformity:** Header bytes are masked with `SHA384("ST2027-HEADER-MASK-v2" || hp_key || tag)[..11]` and payloads sealed with AES-256-GCM under the current frame key. (Statistical masking defeats local passive packet-size/rate observers; GPA limits remain bounded by the Anonymity Trilemma.)
 
 ---
 
@@ -171,5 +171,5 @@ To resist traffic analysis by global passive adversaries:
 | **FIPS 204 (ML-DSA-87)** | `pqc_algorithms.py`, `liboqs_wrapper.py` | Gate 3.1 KATs, `tests/test_crypto_root_fixes.py` |
 | **FIPS 197 (AES-256-GCM)** | `rust_data_plane/src/aead.rs` | Gate 1.1 Kani harness, NIST KAT empty vector |
 | **Memory Sanitization** | `rust_data_plane/src/memlock.rs`, `nostd_microcore.rs` | Gate 1.1 / Gate 2.1 zeroize-on-drop verified |
-| **Anti-Replay Resistance** | `rust_data_plane/src/replay.rs` | Gate 5.1 RFC 6479 decoupled window tests |
-| **Symbolic Proofs** | `docs/formal/proverif_handshake.pv` | Gate 4.1 ProVerif 2.05 secrecy & inj-event TRUE |
+| **Anti-Replay Resistance** | `rust_data_plane/src/replay.rs` | Gate 5.1 RFC 6479 decoupled 1024-packet window tests |
+| **Symbolic Proofs** | `docs/formal/st2027_handshake.pv` (+ `check.sh --strict`) | ProVerif 2.05 model-scoped secrecy & inj-event verification |

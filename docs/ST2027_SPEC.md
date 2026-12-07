@@ -66,9 +66,7 @@ endpoint custody, and release authority, not on "no PQ."
 
 ### The 3 Laws of Military Crypto Systems (adjudication rules used throughout)
 
-1. **Radical minimalism.** The accredited core must be tiny (the Rust record core is 2,509 lines — inside the
-   WireGuard-precedent band of <4,000). Experimental NC3 prototypes and research spikes stay in `archive/` and
-   `quarantine/`, never in the accredited path.
+1. **Layered Core Architecture.** Security-critical framing, KEX, ratcheting, PKI, and Tor cell shaping live in the native Rust data plane (`rust_data_plane/`, **55** `.rs` files / **43,262** lines, `tor_transport/` sibling bridge). Experimental prototypes and legacy artifacts remain quarantined in `archive/` and `--lab`, never in the authoritative production path.
 2. **Zero secrets in user-space runtimes.** Confidential keys live in OS-locked non-pageable RAM or TPM/HSM
    silicon, zeroized immediately after use. Python `bytes` copies are short-lived, audited, and explicitly
    documented as non-wipeable (see limitation disclosures, §5).
@@ -81,7 +79,7 @@ endpoint custody, and release authority, not on "no PQ."
 ## 2. Theoretical Grounding & Academic Citations (2024–2026 Research)
 
 1. **NIST FIPS 203 (August 2024):** *Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM).*
-   ML-KEM-1024 mandated for NIST Category 5 (256-bit classical and quantum margin). Sizes pinned in code and
+   ML-KEM-1024 mandated for NIST Category 5 (~256-bit classical equivalent / AES-256 Grover post-quantum margin). Sizes pinned in code and
    tests: ek 1568, dk 3168, ct 1568, ss 32.
 2. **NIST FIPS 204 (August 2024):** *Module-Lattice-Based Digital Signature Standard (ML-DSA).* ML-DSA-87
    mandated for Category 5 signatures. Sizes pinned: pk 2592, sk 4896, sig 4627. Pre-hash variant
@@ -107,9 +105,7 @@ endpoint custody, and release authority, not on "no PQ."
    Tamaraw (NDSS 2026) retains bounds at reduced cost. Loopix (USENIX Security 2017, Piotrowska et al.) —
    Poisson mixing plus cover loops; third-party sender/receiver unobservability against a GPA. Our shaping
    is Tamaraw-family; Loopix bounds the honest statement of what cover traffic does and does not buy.
-8. **Tor v3 onion services** (rend-spec-v3, proposal 224; ed25519 56-char addresses; offline keys; client
-   authorization) carried over **RFC 1928 SOCKS5** (port 1080, CONNECT, domain-name addressing — hostname
-   resolved by the proxy, no local DNS leak). Tor resists local observers, not entry/exit correlation by a GPA.
+8. **Tor v3 onion services** (`rend-spec-v3`, proposal 224; ed25519 56-char addresses; `ArtiEphemeralKeystore`; `ClientAuthV3` Restricted Discovery auto-enforced under `P2P_PRODUCTION=1`) executed via the privilege-separated embedded Arti bridge (`tor_transport/src/main.rs`) over anonymous `stdin`/`stdout` IPC pipes with zero localhost SOCKS5 exposure (`transport_anonymity.py` retains legacy SOCKS5 support strictly for Python reference paths). Tor resists local observers, not entry/exit correlation by a GPA.
 9. **Two-person control:** DoD nuclear surety doctrine — the two-person rule as "the most important aspect of
    procedural security" (NMHB 2020), DoDI 3150.02 (Dec 2024 reissue), DoDM 5210.42 PRP. Cryptographic
    embodiment: SPO single hardware-bound approval; DPO two distinct hardware-bound approvals over one fresh
@@ -136,41 +132,25 @@ names (ML-KEM/ML-DSA are not wire-compatible with them).
 
 ---
 
-## 3. Architecture: Iron Core, Session Layer, and the Three Tactical Modes
+## 3. Architecture: Native Rust Core, Python Control Orchestrator, and the Three Tactical Modes
 
-### 3.1 The Iron Core (`rust_data_plane/`, 2,509 lines)
+### 3.1 The Native Rust Data Plane (`rust_data_plane/` & `tor_transport/`)
 
-Modules: `aead` (AES-256-GCM framing), `replay` (branchless 64-bit anti-replay window, RFC 6479 discipline),
-`frame` (1232B quanta, split/reassemble), `kem` (X25519+ML-KEM interop surface — library only, never the
-binary path), `net` (UDP datagrams, 1280B cap), `nostd_microcore` (no_std stack-allocated framing),
-`ct` (constant-time compare/select; best-effort hardening, not machine-checked — stated in-file),
-`chaff`/`pad` (chaff typing, padding budgets), `main` (`secure-transmit` binary: pre-shared-key AEAD
-transport with `STSTATE1` 48-byte monotonic state under OS file locking, `--key-file`/`--key-stdin` only —
-CLI key/nonce reuse refused by construction).
+Core production modules: `aead` (AES-256-GCM + `SHA384("ST2027-HEADER-MASK-v2")` framing), `replay` (branchless 1024-packet / 32-word sliding bitmask, RFC 6479), `frame` (256/512/1232B quanta, split/reassemble), `kem` / `kex_auth` (`SecP384r1MLKEM1024`), `handshake` (`Noise_XXhfs` in Rust), `ratchet` (fresh-KEM-per-step Continuous Epoch Ratchet), `pki` (3-of-5 ML-DSA-87 threshold PKI), `keystore` (Windows Win32 owner SID + DACL verification, `0600`), `acd` (`ACD-INCIDENT-v2` + bounded maps), `nc3`/`nc3_mpc` (`FROST_P384_V2` & `NC3-CEREMONY-COMMIT-CERT-V3`), `shaper` (`TamarawShaper`), `mixnet` (`STMIX1` SHA-384 replay), `pir` (`PIRQ1`/`PIRR1`), `dtn_bundle` (`BP7PQC`/`BP7AN1`), `stream_transport`, `memlock`, `os_hardening`, `nostd_microcore`, `ct`, `main` (`secure-transmit` with 50 subcommands and `STSTATE3` 328-byte HMAC-SHA384 monotonic state under OS file locking), plus privilege-separated `tor_transport/src/main.rs` (`secure-transmit-tor`).
 
-Binary reality (PE-verified 2026-09-29): release build produced (`target/release/secure-transmit.exe`,
-406 KB, LTO + `panic=abort`, 54 s build). It imports the VC++ runtime (`VCRUNTIME140.dll` + CRT API
-sets) alongside system libraries: single-file executable, **not** a zero-dependency static binary.
-OS page-locking IMPLEMENTED 2026-09-29 (`src/memlock.rs`: `LockedKey32` heap-stable guard, VirtualLock /
-mlock port of the `ts_rt` pattern, zero new dependencies; `main.rs` key path rewired 1:1 with identical
-key lifetime; release selftest reports `memlock-probe locked`; UDP loopback verified through the locked
-path). Remaining: static-CRT bin-crate split (dynamic CRT confirmed in release PE).
+Binary & page-locking baseline: Release build (`rust_data_plane/target/release/secure-transmit.exe`, LTO + `panic=abort`) imports the OS C/Win32 runtime alongside system libraries (single-file executable, not static-CRT). OS page-locking (`rust_data_plane/src/memlock.rs`: `LockedKey32`, `VirtualLock` / `mlock`) keeps session keys locked in RAM; `selftest` reports `memlock-probe locked`.
 
-### 3.2 Session Layer (Python-orchestrated; boundary stated)
+### 3.2 Control Plane & Python Boundary
 
-The full session — XXhfs handshake (`noise_pq.py`), PKI/quorum (`trust_anchor.py`), Tor overlay
-(`transport_anonymity.py`), dual-person release (`spo_dpo.py`) — is Python-orchestrated. "Python-free"
-applies strictly to the pre-shared-key record-layer tool. Porting the handshake into the Iron Core is
-roadmap item 3. Python secret hygiene: short-lived `bytes`, `SecureBytes` destruction on all exit paths,
-no secret logging, documented GC-copy limitation.
+Interactive handshake (`handshake.rs`), threshold PKI (`pki.rs`), dual-custody (`nc3.rs`/`nc3_mpc.rs`), and embedded Tor (`tor_transport/src/main.rs`) now execute in native Rust on the authoritative production path. The Python layer (`secure_transmit_2027.py`, `noise_pq.py`, `trust_anchor.py`, `spo_dpo.py`) serves as pre-flight orchestration and non-production lab tooling (`--lab`), where `SecureBytes` handling carries the documented CPython GC-copy limitation (§5).
 
 ### 3.3 The Three Tactical Modes
 
 | Mode | Mechanism | Module mapping | Honesty note |
 |---|---|---|---|
-| A Diode (highest tier) | Simplex UDP, manifest framing, RS-FEC any-K-of-(K+M), HW-custody-signed packages, ceremony-established keys (interactive handshake forbidden across the diode) | `tactical_data_diode.py`, `ts_hw_layer.py` TS-5 gate | Software path complete; diode *devices* require procurement + registry attestation, else refuse |
-| B Direct P2P / dark fiber | 1232B cells on a strict 50 ms (20 Hz) clock, cover cells when idle, AES-256-CTR whitening | `transport_anonymity.py` pacer + `rust_data_plane` framing | The strict clock is the Python pacer; Rust `net.rs` uses 50 ms as a receive timeout and Rust chaff is random-interval — credited jointly |
-| C Tor onion (hostile internet) | Tor v3 via local SOCKS5, overlay-required gate, constant-rate uniform cells inside the tunnel | `transport_anonymity.py` | Live daemon mandatory; GPA entry/exit correlation limits disclosed |
+| A Diode (highest tier) | Simplex UDP, manifest framing, RS-FEC any-K-of-(K+M), HW-custody-signed packages, ceremony-established keys (interactive handshake forbidden across the diode) | `rust_data_plane/src/diode.rs`, `optical_diode_controller.py`, `tactical_data_diode.py`, `ts_hw_layer.py` | Software path complete; diode *devices* require procurement + registry attestation, else refuse |
+| B Direct P2P / dark fiber | Quantized cells (`[256, 512, 1232]` UDP) on a 50 ms (20 Hz) clock, cover cells when idle, tag-derived header masking (`SHA384("ST2027-HEADER-MASK-v2")`) | `rust_data_plane/src/pacing.rs`, `shaper.rs`, `aead.rs` | Statistical masking vs local observers; GPA bounds disclosed in §5 |
+| C Tor onion (hostile internet) | Embedded privilege-separated Arti `0.48.0` (`tor_transport`) over anonymous stdio IPC, `ClientAuthV3` Restricted Discovery enforced in prod, constant-rate `496B` Tamaraw cells | `tor_transport/src/main.rs`, `stream_transport.rs`, `shaper.rs` | `transport_anonymity.py` retains legacy SOCKS5 reference; GPA entry/exit correlation limits disclosed |
 
 ### 3.4 Dual-Person Authorization
 
@@ -189,12 +169,8 @@ production; refusal is fail-closed and logged without oracle detail.
   Documented abstractions: HKDF dual-PRF assumption, one-way symbolic KDF, symbolic AEAD (nonce discipline
   enforced in code + tests, not in proof), sizes/padding abstracted, outer TLS unmodeled (inner proven
   standalone), TOFU scoping conditioned on honest peer keys.
-- `rust_data_plane/tests/kani_harness.rs`: 5 `#[kani::proof]` harnesses (defined; execution requires the
-  Kani+CBMC toolchain on Linux/Mac) plus 7 deterministic property doubles executed green under `cargo test`.
-- Master audit `scripts/run_defense_audit.py`: 9 gates (Rust clippy+tests, ts_rt, KATs/purity, ProVerif,
-  exploit battery, platform gates, supply chain, truth-in-claims, selftest) — all green on 2026-09-29 in
-  about 60 seconds with an ML-DSA-87-signed receipt
-  (`compliance_reports/defense_master_audit_receipt.json` + `.sig`).
+- `rust_data_plane/tests/kani_harness.rs`: **8** `#[kani::proof]` harnesses (+ **2** inside crate `src/shaper.rs` & `src/stream_transport.rs` = **10** total; execution requires Kani+CBMC toolchain on Linux CI `.github/workflows/kani-proofs.yml`) plus **10** deterministic `property_doubles` tests executed green under `cargo test`.
+- Master audit `scripts/run_defense_audit.py`: **10** gates (`gate_id` `1.1..10.1`: Rust clippy+tests, `ts_rt`, KATs/purity, ProVerif, exploit battery, platform gates, supply chain, truth-in-claims, selftest, and ML-DSA-87 receipt at `compliance_reports/defense_master_audit_receipt.json` + `.sig`).
 
 ---
 
@@ -215,21 +191,13 @@ hardware target, CMVP validation of the Rust core, AO authorization.
 Execution order lives in `docs/ST2027_IMPLEMENTATION_PLAN.md` (multi-layer doctrine, cost ledger,
 pillar mapping, phase acceptance criteria). Status deltas below.
 
-1. Release build of `secure-transmit` — DONE 2026-09-29 (406 KB, LTO, `panic=abort`).
-   Static-CRT scoping remains: dynamic CRT confirmed in the release PE, so the bin-crate split
-   (bin static, `cdylib` dynamic — dual-CRT hazard otherwise) is still pending. Mechanism verified
-   (RFC 1721: `target-feature=+crt-static`).
-2. OS page-locking for Iron Core secret buffers — DONE 2026-09-29 (`src/memlock.rs`, 4 unit tests;
-   gate counts updated 35→39 lib; live `locked` probe + loopback green).
-3. XXhfs handshake port boundary documented as architecture; port as follow-on.
-4. Kani proof execution on Linux CI (harnesses already defined).
+1. Release build of `secure-transmit` — DONE (`rust_data_plane/target/release/secure-transmit.exe`, LTO, `panic=abort`, dynamic OS CRT).
+2. OS page-locking for Iron Core secret buffers — DONE (`rust_data_plane/src/memlock.rs`, `LockedKey32` + live `memlock-probe locked`).
+3. Native Rust `Noise_XXhfs`, PKI, NC3/MPC, and privilege-separated `tor_transport` (`ClientAuthV3`) — DONE (`rust_data_plane` now runs **358** Windows / **357** Linux `--no-default-features` tests + **9** `tor_transport` tests).
+4. Kani CBMC harnesses in Linux CI (`.github/workflows/kani-proofs.yml`) — ACTIVE.
 5. CMVP/FIPS module path, Common Criteria engagement, ATO sponsorship.
 6. Standards tracking (monitor-only, never drafts in the session path):
-   - FIPS 207 (HQC): no final standard (Sept 2026); draft expected 2026, final 2027. Active development:
-     NIST leans toward **seed-only** private keys (Robinson, Aug 2026; Bernstein opposes a caching ban,
-     Westerbaan/Connolly want caching freedom) — wire formats *will* change at IPD. Our HQC quarantine
-     (disabled by default, CVE-gated on oqs 0.10.1) stays until final. Consistency note: our baked
-     HQC-256 sizes (pk 7245 / sk 2289 seed-form / ct 14421 / ss 64) match published Round-4 figures.
+   - FIPS 207 (HQC): Permanently prohibited on authoritative paths (`CVE-2024-54137` / `CVE-2025-52473`, floor pinned on `liboqs 0.16.0`); HQC remains quarantined/refused until final IPD/standard resolution.
    - FIPS 206 (FN-DSA): Initial Public Draft published; final anticipated early 2027. Sizes identical to
      Falcon (1024: 1280/1793/2305) but behavior differs (randomized-only signing, no seed export,
      exact-KAT float discipline) — migration opens only at final.

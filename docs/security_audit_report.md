@@ -1,7 +1,9 @@
-# P2P Messaging App — Defensive Security Audit Report
-**Offline codebase review & Remediation Status. No exploitation attempted. No network access to live users.**
+# P2P Messaging App — Defensive Security Audit Report (Historical Baseline Snapshot)
+**Offline codebase review & Remediation Status snapshot prior to the native Rust (`rust_data_plane`), embedded Arti Tor (`tor_transport`), and baseline `929ad68` architecture. No exploitation attempted. No network access to live users.**
 
-## 0. Inferred Context (Resolved & Verified from Code)
+> **Currency Notice:** This document preserves an earlier Python-era security review snapshot (`secure_p2p.py`, pre-Rust migration). For the authoritative current architecture, security remediations, and live test verification counts at baseline `929ad68` (**358** Windows / **357** Linux `--no-default-features` Rust tests, **9** Tor bridge tests, **1008 passed** 63-file pytest sweep, and `verify_deployment.py` **101 PASS / 0 FAIL / 2 WARN**), see [README.md](../README.md), [SYSTEM_SECURITY_DOCUMENTATION.md](SYSTEM_SECURITY_DOCUMENTATION.md), and [EVALUATION_DOSSIER.md](EVALUATION_DOSSIER.md).
+
+## 0. Inferred Context (Historical Review Baseline)
 
 | Field | Finding / Current Posture |
 |---|---|

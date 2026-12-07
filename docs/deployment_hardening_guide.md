@@ -61,7 +61,7 @@ python scripts/deploy_production.py --check-only
 python verify_deployment.py
 ```
 
-Checks: `oqs.dll` / `libsodium.dll` present, Ed25519 sig (`.sig` + `.pub`) over raw DLL bytes, hash file (`.hashes`) match, OpenSSL 3.5.9 `fips` provider + CMVP #4985 Level 1 `P2P_FIPS_RECORD` check (`check-hw --strict`), hardware PKCS#11 middleware (`libykcs11.dll`, `opensc-pkcs11.dll`, `cryptoki.dll`; `SoftHSM2` `softhsm2-x64.dll` refused fail-closed under `P2P_PRODUCTION=1`), `P2P_REQUIRE_SIGNED_DHT` / `P2P_FAIL_ON_SOFTWARE_FALLBACK` not weakened, no `P2P_ALLOW_*`/`P2P_DISABLE_*` overrides. Any FAIL = do not deploy. Baseline written to `notupload/backup/baseline_verification.json`.
+Checks: `oqs.dll` / `libsodium.dll` present, Ed25519 sig (`.sig` + `.pub`) over raw DLL bytes (optional `P2P_DLL_SIGNER_SHA384` / `P2P_CONFIG_SIGNER_SHA384` signer key SHA-384 pinning), hash file (`.hashes`) match, `config/production.toml` strict settings (`auth_failure_penalty = 30`), OpenSSL 3.5.9 `fips` provider + CMVP #4985 Level 1 `P2P_FIPS_RECORD` check (`check-hw --strict`), hardware PKCS#11 middleware (`libykcs11.dll`, `opensc-pkcs11.dll`, `cryptoki.dll`; `SoftHSM2` `softhsm2-x64.dll` refused fail-closed under `P2P_PRODUCTION=1` and software fallbacks rejected by `ts_hw_layer.probe_hardware_custody()`), `P2P_REQUIRE_SIGNED_DHT` / `P2P_FAIL_ON_SOFTWARE_FALLBACK` not weakened, no `P2P_ALLOW_*`/`P2P_DISABLE_*` overrides. On dev workstations lacking physical CCID readers or `tpm2_nvread`, `verify_deployment.py` reports `101 PASS, 0 FAIL, 2 WARN` honestly; any FAIL = do not deploy. Baseline written to `notupload/backup/baseline_verification.json`.
 
 ## 5. Air-gap bundle flow
 

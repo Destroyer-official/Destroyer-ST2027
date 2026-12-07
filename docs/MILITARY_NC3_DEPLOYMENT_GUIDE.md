@@ -1,7 +1,7 @@
 # Dual-Authorization (Two-Person Control) Deployment & Operations Manual
 
 ================================================================================
-**Handling**: UNCLASSIFIED work product (self-authored operations manual; no classification authority has reviewed or marked this document. Design basis cites DoD Directive S-5210.41M / CJCSI 3265.01 / USSTRATCOM EAP-STRAT as requirements sources, not as granted approvals.)
+**Handling**: UNCLASSIFIED work product (self-authored operations manual; no classification authority has reviewed or marked this document. Design basis cites DoD Directive S-5210.41M / CJCSI 3260.01E / USSTRATCOM EAP-STRAT as requirements sources, not as granted approvals.)
 **Cryptographic Baseline**: NIST FIPS 203 (ML-KEM-1024), FIPS 204 (ML-DSA-87), FIPS 205 (SLH-DSA-256f), Classic McEliece-8192128f, NSA CNSA 2.0  
 
 ---
@@ -43,7 +43,7 @@ The system is designed to provide non-repudiation, tamper-evident auditability, 
 ### 3.2. Phase 2: Two-Person Integrity (TPI) Dual-Custody Protocol & Hardware Smartcards
 
 - **Engines**: `rust_data_plane/src/nc3.rs`, `rust_data_plane/src/auth.rs`, `tactical_operator_console.py`, `secure_p2p.py`, `spo_dpo.py`, `secure_memory_wiper.py`
-- **Doctrinal Alignment**: DoD Directive 5210.41M (*Nuclear Weapon Personnel Reliability and Two-Person Rule*), DoDI 5210.42, CJCSI 3265.01, NIST SP 800-73-5 / PIV 2.0.
+- **Doctrinal Alignment**: DoD Directive 5210.41M (*Nuclear Weapon Personnel Reliability and Two-Person Rule*), DoDI 5210.42, CJCSI 3260.01E, NIST SP 800-73-5 / PIV 2.0.
 - **Core Security Controls**:
   1. **Dual Persona Operation (DPO)**: Enforced via `spo_dpo.py` and hardware smartcard readers. Under DPO mode (`--dpo`), sensitive actions (cryptographic transmission, key re-seeding, emergency zeroization bypass) require two independent authenticated human operators: Primary Officer (SPO) and Verifying Officer (DPO).
   2. **Zero-Disk Hardware Key Custody (PKCS#11)**: Completely eliminates disk-based signing seeds (`--auth-sk-file`) and synthetic JSON signature files in production. Keys are contained permanently inside tamper-resistant cryptographic silicon (YubiKey 5 FIPS via `libykcs11.dll`/`libykcs11.so`, Thales Luna PCIe/Network HSM via `cryptoki.dll`, Nitrokey HSM via `opensc-pkcs11.dll`).
@@ -51,12 +51,11 @@ The system is designed to provide non-repudiation, tamper-evident auditability, 
   4. **Split-Knowledge Hardware Signatures**:
      - Officer 1 inserts Smartcard 1 into Reader 1 and inputs PIN 1.
      - Officer 2 inserts Smartcard 2 into Reader 2 and inputs PIN 2.
-     - Both smartcard tokens independently compute an ML-DSA-87 signature over the canonical FIPS 202 SHA3-512 directive hash:
-       $$\text{DirectiveHash} = \text{SHA3-512}(\text{BE64}(\text{Timestamp}) \parallel \text{Target} \parallel \text{ActionPayload})$$
-  5. **Constant-Time Physical Separation Enforcement**: The engine validates:
+     - Both smartcard tokens independently sign the length-framed canonical directive hash (`NC3-DIRECTIVE-HASH-V2:` in `rust_data_plane/src/nc3.rs` bound to timestamp, target, and action payload) using FIPS 204 **ML-DSA-87** over FIPS 202 SHA3-512; decentralized MPC deployments (`nc3_mpc.rs`, `nc3_threshold_mpc.py`) additionally enforce 2-round blinded `FROST_P384_V2` threshold Schnorr + Feldman VSS (`NC3-CEREMONY-COMMIT-CERT-V3` pinned silo keys), and `nc3_nuclear_command.py` separates creation vs verification anti-replay challenge sets.
+   5. **Constant-Time Physical Separation Enforcement**: The engine validates:
      - Distinct Reader Slots: $\text{slot}_1 \ne \text{slot}_2$.
      - Distinct Hardware Token Serials: $\text{serial}_1 \ne \text{serial}_2$ (prevents cloned token exploitation).
-     - Distinct Verifying Public Keys: ct_eq(vk_1, vk_2) == 0 (prevents single-officer reuse).
+     - Distinct Verifying Public Keys: `ct_eq(vk_1, vk_2) == 0` (prevents single-officer reuse) pinned against site `--officer-roster`.
   6. **Physical Temporal Synchronization Window**: Replicating dual physical launch consoles, both hardware signatures must be generated within a strict hardware window:
      $$\Delta t = |t_1 - t_2| \le 2.000\text{ seconds}$$
      Any serial authorization by a single operator after the window expires or with timestamp skew raises a fail-closed error. Total message age must not exceed 120.0 seconds.
@@ -75,9 +74,9 @@ The system is designed to provide non-repudiation, tamper-evident auditability, 
 
 ### 3.4. Phase 4: ProVerif Formal Protocol Models & Machine-Checked Proofs
 
-- **Models**: `docs/formal/st2027_handshake.pv`, `docs/formal/st2027_pcs.pv`
+- **Models**: `docs/formal/check.sh --strict` (`st2027_handshake.pv`, `st2027_kex_auth.pv`, `st2027_pcs.pv`, `st2027_ratchet_pcs.pv`, `st2027_tor_rendezvous.pv`) + `docs/formal/nc3_dual_custody.pv`
 - **Verifier Engine**: ProVerif 2.05 (Dolev-Yao symbolic attacker model)
-- **Status**: **VERIFIED IN MODEL** (`tests/test_proverif_st2027.py`):
+- **Status**: **MODEL-SCOPED VERIFICATION** (`tests/test_proverif_st2027.py`, requires `proverif` binary):
   1. **Secrecy of Transmitted Payload**:
      $$\text{Query: } \mathbf{not} \ \text{attacker}(\mathrm{secret\_payload\_A}[]) \implies \mathbf{true}$$
      Proved: An attacker controlling the entire network fabric cannot derive or invert the plaintext payload protected by the `SecP384r1MLKEM1024` hybrid combiner and `AES-256-GCM`.
@@ -178,7 +177,7 @@ In the event of physical breach, hostile boarding, or detected bus-interposition
 To confirm gate passage of a deployed station, run the complete verification sweep:
 
 ```bash
-# 1. High-Assurance Rust Data Plane (355 tests), Tor Transport Bridge (9 tests) & Runtime (3 tests)
+# 1. High-Assurance Rust Data Plane (358 Windows / 357 Linux tests), Tor Transport Bridge (9 tests) & Runtime (3 tests)
 cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features
 cargo test --manifest-path tor_transport/Cargo.toml --locked
 cargo test --manifest-path ts_rt/Cargo.toml --locked

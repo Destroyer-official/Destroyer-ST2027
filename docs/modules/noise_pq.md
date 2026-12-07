@@ -15,6 +15,9 @@ This module implements **Pillar 3: Cryptography & Protocol Architecture** for th
 | [`crypto_selftest.py`](../../crypto_selftest.py) | ~320 | FIPS 140-3 synchronous power-up KATs, conditional PCTs, and AST entropy enforcement. |
 | [`docs/formal/st2027_handshake.pv`](../formal/st2027_handshake.pv) | ~140 | Formal ProVerif 2.05 model for payload secrecy and injective mutual authentication. |
 | [`docs/formal/st2027_pcs.pv`](../formal/st2027_pcs.pv) | ~150 | Formal ProVerif 2.05 model for post-compromise security (PCS) healing. |
+| [`docs/formal/st2027_kex_auth.pv`](../formal/st2027_kex_auth.pv) | ~110 | Domain-separated ML-DSA-87 KEX authentication model. |
+| [`docs/formal/st2027_ratchet_pcs.pv`](../formal/st2027_ratchet_pcs.pv) | ~120 | Fresh-KEM ratchet epoch isolation model. |
+| [`docs/formal/st2027_tor_rendezvous.pv`](../formal/st2027_tor_rendezvous.pv) | ~140 | `ClientAuthV3` Tor rendezvous + in-stream `Noise_XXhfs` binding model. |
 
 ---
 
@@ -22,8 +25,8 @@ This module implements **Pillar 3: Cryptography & Protocol Architecture** for th
 
 ### 2.1. Hybrid Handshake: `Noise_XXhfs` (`noise_pq.py`)
 - **Protocol Pattern:** Noise Protocol Framework `XXhfs` pattern (mutual authentication, both parties transmit ephemeral and static keys, hybrid forward secrecy).
-- **Key Encapsulation:** Dual hybrid combining `SecP384r1` (classical NIST P-384 ECDH) with `ML-KEM-1024` (NIST FIPS 203) conforming to RFC 10024 Level 5 Profile:
-  $$SS = \text{HKDF-SHA384}(SS_{\text{classical}} \mathbin{\Vert} SS_{\text{ML-KEM-1024}} \mathbin{\Vert} pk_{\text{classical}} \mathbin{\Vert} ct_{\text{ML-KEM-1024}})$$
+- **Key Encapsulation:** Dual hybrid combining `SecP384r1` (classical NIST P-384 ECDH) with `ML-KEM-1024` (NIST FIPS 203) conforming to RFC 10024 Level 5 Profile (`rust_data_plane/src/kem.rs`, `handshake.rs`):
+  $$\text{session\_key} = \text{HKDF-SHA384}(\text{salt}=\text{PSK?},\ \text{IKM}=SS_{\text{ML-KEM-1024}} \mathbin{\Vert} SS_{\text{P-384}},\ \text{info}=\text{"ST2027-KEX-v2::session"} \mathbin{\Vert} \text{auth\_binding})$$
 - **Transcript Binding:** Handshake hash $h$ binds every exchanged public key, ciphertext, and identity certificate.
 - **Identity Authentication:** Static public keys are signed and verified using `ML-DSA-87` (NIST FIPS 204).
 
@@ -75,8 +78,8 @@ Formal models in `docs/formal/` are executed directly by ProVerif under the Dole
 ## 3. Test Coverage
 
 - **Suites:**
-  - `test_noise_pq_purity.py`] (4 tests)
-  - `test_proverif_st2027.py`] (2 tests)
-  - `test_secure_transmit_2027.py`] (24 tests)
+  - `test_noise_pq_purity.py`
+  - `test_proverif_st2027.py`
+  - `test_secure_transmit_2027.py`
 - **Pass Rate:** **30 of 30 tests passing (100%)**
 - **Tested Behaviors:** Handshake key exchange, CNSA 2.0 token purity enforcement, KAT execution and failure tripping, ProVerif Dolev-Yao model execution, and full transmission lifecycle.

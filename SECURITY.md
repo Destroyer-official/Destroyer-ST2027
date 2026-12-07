@@ -14,7 +14,7 @@ Operational Baseline  : Baseline 2027.2 (0.2.x Pre-Evaluation Engineering Baseli
 ### Evaluation Boundaries & Non-Claims
 - **No Third-Party Government Accreditation:** Automated tests, OSCAL documents, and SSDF attestations are self-attestations and reference testbeds. They do **not** constitute an official government Authority to Operate (ATO), Common Criteria EAL4+ certificate, or NIST CMVP FIPS 140-3 laboratory validation.
 - **Physical vs. Software Gatekeeper:** User-space software acts as an algorithmic enforcement engine and fail-closed gatekeeper. Physical FIPS 140-3 Level 3/4 enclosures, TEMPEST SDIP-27/28 attenuation, and physical optical data diodes require certified hardware.
-- **OpenSSL FIPS & Hardware HSM Boundary:** A local OpenSSL 3.5.9 `fips` provider binary without a platform-root-signed CMVP #4985 Level 1 validation record (`P2P_FIPS_RECORD`) fails strict TS authorization (`ts_hw_layer.require_fips_module()`). Similarly, `SoftHSM2` (`softhsm2-x64.dll`) is strictly limited to non-production laboratory tests and is refused fail-closed when `P2P_PRODUCTION=1`; production PKCS#11 signing requires hardware token middleware (`libykcs11.dll`, `opensc-pkcs11.dll`, or `cryptoki.dll`).
+- **OpenSSL FIPS & Hardware HSM Boundary:** A local OpenSSL 3.5.9 `fips` provider binary without a platform-root-signed CMVP #4985 Level 1 validation record (`P2P_FIPS_RECORD`) fails strict TS authorization (`ts_hw_layer.require_fips_module()`). Similarly, `ts_hw_layer.probe_hardware_custody()` enforces an explicit hardware provider allowlist so software file fallbacks (`windows_cng_file_fallback`) or idle PKCS#11 DLL files cannot report false hardware custody, and `SoftHSM2` (`softhsm2-x64.dll` / `libsofthsm2.so`) is strictly limited to non-production laboratory tests and is refused fail-closed when `P2P_PRODUCTION=1`; production PKCS#11 signing requires hardware token middleware (`libykcs11.dll`, `opensc-pkcs11.dll`, or `cryptoki.dll`).
 - **Synthetic Test Fixtures:** All cryptographic keys, certificates, nodes, and operational message schemas (e.g., Cursor-on-Target XML, dual authorization, emergency action directives) in this repository are **entirely synthetic, unclassified, and executed in local test harnesses**.
 
 ---
@@ -24,7 +24,7 @@ Operational Baseline  : Baseline 2027.2 (0.2.x Pre-Evaluation Engineering Baseli
 | Version | Supported | Security Maintenance |
 | :--- | :--- | :--- |
 | `Baseline 2027.2` / `0.2.x` | Yes | Active cryptographic hardening & CNSA 2.0 alignment |
-| `< 0.2.0` (Legacy prototypes) | No | Quarantined in `archive/` (`archive/experimental/`, `archive/legacy_prototype/`); deprecated |
+| `< 0.2.0` (Legacy prototypes) | No | Historical notes/db artifacts quarantined in `archive/` (`archive/experimental/README.md`, `archive/legacy_prototype/`); deprecated |
 
 ---
 
@@ -54,6 +54,6 @@ We welcome coordinated vulnerability disclosures, cryptographic cryptanalysis, a
   - FIPS 203 ML-KEM-1024
   - FIPS 204 ML-DSA-87
   - AES-256-GCM (NIST SP 800-38D)
-  - SHA-384 / SHA-512 (FIPS 180-4)
+  - SHA-384 / SHA-512 (FIPS 180-4) and SHA-3 / SHA3-512 (FIPS 202 for integrity Merkle pins & compartment KDFs)
 - **Classical Hybrid Leg:** NIST P-384 ECDH strictly as an auxiliary defense-in-depth hedge per IETF RFC 10024.
-- **Memory Safety:** Key custody and framing logic are transitioning to native Rust (`rust_data_plane`) with `zeroize`, `mlock`, and constant-time execution.
+- **Memory & Process Safety:** Key custody, handshake, and framing logic run in native Rust (`rust_data_plane` and the privilege-separated embedded Arti bridge `tor_transport`) using `zeroize`/`ZeroizeOnDrop`, `mlock`/`VirtualLock`, `subtle` constant-time verification, owner-SID + DACL custody verification (`keystore.rs`), OS dump/ACG/`PR_SET_NO_NEW_PRIVS` hardening, and per-file 32-byte salted sealed envelopes (`DEVENC_V2`, `ENC_QUEUE_V2`) on Python orchestration layers.

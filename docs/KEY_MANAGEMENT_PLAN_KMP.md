@@ -38,16 +38,16 @@ Per NSA CNSA 2.0 requirements for National Security Systems (NSS) operating past
 - **Storage**: Hardware TPM 2.0 non-volatile storage or PKCS#11 hardware security module.
 - **Revocation**: Triggered by Cryptographic Officer through ML-DSA-87 signed CRL and distributed to peer mesh.
 
-### 3.2 Medium-Term Signed Prekeys
-- **Algorithm**: Hybrid ML-KEM-1024 + Classic-McEliece-8192128f
-- **Cryptoperiod**: 30 Days
-- **Storage**: AES-256-GCM encrypted vault sealed to TPM 2.0 PCR registers (0, 1, 2, 7).
+### 3.2 Medium-Term Signed Prekeys & Ratchet Root
+- **Algorithm**: `SecP384r1MLKEM1024` (`P-384 + ML-KEM-1024`, RFC 10024) for pairwise exchanges (`rust_data_plane/src/handshake.rs`, `hybrid_kex.py`); `ML-KEM-1024 + Classic-McEliece-8192128f` is restricted to offline/3-way combiner research (`kex_combiner.rs`, `pqc_multi_assumption.py`).
+- **Cryptoperiod**: 30 Days (signed prekey); in-band CER rotates every `10,000` packets or `10 MiB` in Rust (`policy.rs`) / `128` records or `1 MiB` / `15 min` in Python.
+- **Storage**: AES-256-GCM encrypted vaults sealed to TPM 2.0 PCR registers (0, 1, 2, 7); persistent Python registries use per-file 32-byte salted `DEVENC_V2:` / `ENC_QUEUE_V2` envelopes with `0o600` permissions.
 - **Rollover**: Automatically re-generated every 30 days and signed by the node's Root Identity Key.
 
 ### 3.3 Ephemeral Session KEM Keys
-- **Algorithm**: ML-KEM-1024 (FIPS 203)
-- **Cryptoperiod**: Maximum 1 Hour or 50,000 transmitted datagrams.
-- **Storage**: Volatile RAM only. Memory buffers protected by anti-debugging hooks and zeroized immediately upon ratchet initialization.
+- **Algorithm**: `SecP384r1MLKEM1024` (P-384 + ML-KEM-1024, FIPS 203 / RFC 10024)
+- **Cryptoperiod**: Maximum `10,000` packets or `10 MiB` (`ROLLOVER_PACKET_THRESHOLD` / `ROLLOVER_BYTE_THRESHOLD` in `rust_data_plane/src/policy.rs`; `128` ticks on `secure-transmit node` or `200` on `terminal`).
+- **Storage**: Volatile locked RAM only (`LockedKey32` via `VirtualLock` / `mlock`, zeroized on scope exit via `ZeroizeOnDrop` with compiler fences).
 
 ### 3.4 Double Ratchet Message Keys
 - **Algorithm**: 256-bit symmetric keys for AES-256-GCM AEAD (`rust_data_plane` enforces AES-256-GCM exclusively; `ChaCha20-Poly1305` exists only in quarantined legacy Python modules).
@@ -63,7 +63,8 @@ Per NSA CNSA 2.0 requirements for National Security Systems (NSS) operating past
 2. **Memory Hygiene & Zeroization**:
    - Zeroization is implemented in accordance with FIPS 140-3 Section 7.9.
    - Production PKCS#11 signing (`rust_data_plane/src/auth.rs`) supports FIPS 204 `ML-DSA-87` (`CKM_ML_DSA` / PKCS#11 v3.2 where token firmware supports it, plus `libykcs11.dll` / `opensc-pkcs11.dll` / `cryptoki.dll`; `SoftHSM2` `softhsm2-x64.dll` is restricted to non-production testing and refused fail-closed under `P2P_PRODUCTION=1`).
-   - Rust data plane uses `zeroize::ZeroizeOnDrop` with volatile writes and compiler fences to scrub stack and heap buffers upon deallocation.
+   - Production signer & config trust anchors can be pinned via `P2P_DLL_SIGNER_SHA384` and `P2P_CONFIG_SIGNER_SHA384` (`verify_deployment.py`, `scripts/deploy_production.py`).
+   - Production `ts_hw_layer.probe_hardware_custody()` enforces an active hardware provider allowlist so software file fallbacks (`windows_cng_file_fallback`) or bare PKCS#11 DLL files never claim hardware custody.
    - Python wrappers overwrite mutable bytearrays with zeroes (`0x00`) before dereference (subject to immutable `bytes` GC copy limitations).
 
 ---

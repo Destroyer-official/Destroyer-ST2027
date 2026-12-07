@@ -18,9 +18,9 @@ $env:P2P_DATA_PLANE='rust'       # authoritative native Rust production data pla
 
 ## 3. Pre-session checklist
 
-- [ ] `cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features` (355 passed) and `cargo test --manifest-path tor_transport/Cargo.toml --locked` (9 passed)
-- [ ] `verify_all_dependencies()` passes (oqs.dll sidecar sig + pip floors)
-- [ ] For Tor v3 links (`--tor`), verify SHA-384 pin of `secure-transmit-tor` (`--tor-bridge-sha384` / `P2P_TOR_BRIDGE_SHA384`) and `ClientAuthV3` credentials
+- [ ] `cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features` (**358** passed on Windows / **357** on Linux) and `cargo test --manifest-path tor_transport/Cargo.toml --locked` (**9** passed)
+- [ ] `verify_all_dependencies()` and `verify_deployment.py` (`FAIL: 0`; on dev workstations lacking physical CCID smartcards or `tpm2_nvread`, expect the 2 honest hardware `WARN`s rather than masked checks)
+- [ ] For Tor v3 links (`--tor`), verify SHA-384 pin of `secure-transmit-tor` (`--tor-bridge-sha384` / `P2P_TOR_BRIDGE_SHA384`) and `ClientAuthV3` Restricted Discovery credentials (enforced fail-closed in `P2P_PRODUCTION=1`)
 - [ ] Firewall: allow ONLY peer /64 on direct P2P port, DROP rest (or use zero-open-port Tor onion mode)
 - [ ] OOB channel (verified voice / in person) available for ceremony & SAS check
 
@@ -63,8 +63,8 @@ $env:P2P_DATA_PLANE='rust'       # authoritative native Rust production data pla
 
 ## 6. Shutdown
 
-- `exit` both ends → sessions terminate, profiles shred (DoD wipe).
-- Verify `pins.json` persists (continuity) and no session artifacts remain.
+- `exit` both ends → sessions terminate, profiles shred (DoD wipe); persistent device registries (`devices.json`, unsent queues) seal with per-file 32-byte CSPRNG salts (`DEVENC_V2:`, `ENC_QUEUE_V2`, `0o600` permissions) when `P2P_STORAGE_PASSPHRASE` / wrapping is active.
+- Verify `pins.json` persists (continuity) and no ephemeral session artifacts remain.
 
 ## 7. Incident response (suspected compromise)
 

@@ -41,8 +41,8 @@ Let $\mathcal{E}$ be $\text{AES-256-GCM}$ per NIST SP 800-38D.
 
 #### Protocol Constants & Domain Separators
 $$\text{PROTOCOL\_NAME} = \text{"Noise\_XXhfs\_P384\_MLKEM1024\_MLDSA87\_AES256GCM\_SHA384"}$$
-$$\text{DOMAIN\_SIG\_RESPONDER} = \text{"ST2027-SIG-RESPONDER-v1"}$$
-$$\text{DOMAIN\_SIG\_INITIATOR} = \text{"ST2027-SIG-INITIATOR-v1"}$$
+$$\text{DOMAIN\_SIG\_RESPONDER} = \text{"ST2027-Noise-XXhfs-MLDSA87-v1-Responder\textbackslash{}0"}$$
+$$\text{DOMAIN\_SIG\_INITIATOR} = \text{"ST2027-Noise-XXhfs-MLDSA87-v1-Initiator\textbackslash{}0"}$$
 
 #### Transcript Initialization
 $$h_0 = \mathcal{H}(\text{PROTOCOL\_NAME})$$

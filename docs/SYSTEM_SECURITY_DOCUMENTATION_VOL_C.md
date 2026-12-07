@@ -9085,10 +9085,13 @@ plain file.
   confinement; fail-closed aborts. These are machine-checked facts about the
   running code, rerunnable with one command (Volume A §9.2).
 - NEITHER: no novel theorem about this codebase is claimed; formal
-  verification covers the Rust data-plane models only (Kani checks, Volume A
-  §9); side-channel resistance beyond constant-time discipline and hardware
-  notes is ops-assessed, not proven; hardware, facility, and human-procedure
-  claims are out of scope for code (Volume A §10).
+  verification comprises **both** model-scoped Dolev-Yao ProVerif proofs
+  (`docs/formal/check.sh --strict`: 5 models covering handshake, KEX auth,
+  PCS, ratchet PCS, and Tor rendezvous, plus `nc3_dual_custody.pv`) and Rust
+  bounded Kani/CBMC harnesses (`8` CI harnesses + `10` defined; `10`
+  property doubles, Volume A §9); side-channel resistance beyond constant-time
+  discipline and DudeCT tests is ops-assessed; hardware, facility, and
+  human-procedure claims remain out of scope for software alone (Volume A §10).
 
 # VOLUME C, Part 4 — Wire Format Catalog
 
@@ -9150,6 +9153,16 @@ announcements, and future sub-protocols never share key bytes (MLS exporter
 analogue, RFC 9420 §8.5 shape). Commit signatures (`commit_sig`) authenticate
 each epoch transition; Welcome messages carry new members' joining material
 with tree-hash confirmation.
+
+## 4.6 Native Rust Data Plane & Hardened Containers (`929ad68`)
+
+- **Authenticated Wire Cell (`rust_data_plane/src/aead.rs`, `frame.rs`):** Quanta `[256, 512, 1232]` B (UDP) / `496`/`994` B (Tor); `11B` AAD header (`seq: u64 BE || len: u16 BE || ftype: u8`) masked via `SHA384("ST2027-HEADER-MASK-v2" || hp_key || tag)[..11]` + `16B` GHASH tag.
+- **Persistent Anti-Replay State (`main.rs`):** `STSTATE3` (`328` bytes: header, `last_seq`, `32 x u64` circular bitmap, `32B` truncated HMAC-SHA384).
+- **Tor Restricted Discovery & Anonymous Relays:** `ClientAuthV3` descriptor authorization (auto-enforced in `tor_transport` under `P2P_PRODUCTION=1`), `STMIX1` (`32 KiB` fixed PQ onion with **SHA-384** 96-hex `MixReplayCache`), `BP7PQC` / `BP7AN1` (0-RTT DTN + `>= 16 KiB` Key-Private buckets), and `PIRQ1` / `PIRR1` (`2..=8` server IT-XOR-PIR).
+- **NC3, Cross-Domain, ZKP & Incident Formats:** `FROST_P384_V2` & `NC3-CEREMONY-COMMIT-CERT-V3:`, `NC3-DIRECTIVE-HASH-V2:`, `ACD-INCIDENT-v2`, `CDS_EGRESS_ATTESTATION_V2`, and `PQZKP2` (Ristretto255 bLSAG; classical-only refused under `verify_strict_pq`).
+- **Salted At-Rest Envelopes:** `DEVENC_V2:` (`multi_device_manager.py`, 32B salt + scrypt `N=65536` + `0600`) and `ENC_QUEUE_V2` (`utils/error_handler.py`, 32B salt + PBKDF2-SHA512 >= 220k iters + `0600`).
+
+*(Note on generated AST/env sections in Parts 1, 5, 6, 8: Parts 1/5/6/8 preserve historical snapshots captured prior to repository file reorganization and `tor_transport` / Phase G–L expansion; consult `README.md` §11, `docs/README.md`, and `tests/` for current live module and test counts — 174 `tests/test_*.py` files / 1,908 test functions.)*
 
 # VOLUME C, Part 5 — Environment Variable Catalog (generated)
 

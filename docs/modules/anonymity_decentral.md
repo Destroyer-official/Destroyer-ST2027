@@ -6,13 +6,16 @@ default direct-TCP hot path (verified: hot path is `p2p_core.py` TCP +
 
 ## `metadata_resistance.py`
 
-Padding engine, jitter engine, cover-traffic generator, Tor SOCKS5 proxy
-plumbing, manager. Tor path exists; default route is direct (documented
-trade-off: latency vs anonymity).
+Padding engine, jitter engine, cover-traffic generator, SOCKS5 proxy
+plumbing (exact recv framing with IPv4, Domain <=255B, and IPv6 `ATYP=0x04`
+addressing), manager. Tor path exists; authoritative production Tor
+carriage uses the privilege-separated embedded Arti bridge (`tor_transport`,
+zero localhost SOCKS5 ports).
 
 ## `covert_channel_defense.py`
 
-Packet normalizer, fixed-rate transmitter, cover injector, detector.
+Packet normalizer, fixed-rate transmitter, cover injector, detector (strict
+`payload_end <= checksum_start` bounds and replay guard).
 Fixed-rate mode is the strongest timing defense and the most expensive.
 
 ## `network_adversary_resistance.py`

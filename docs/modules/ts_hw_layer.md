@@ -10,7 +10,7 @@ This module implements **Pillar 1: Hardware & Physical Security** for the 2027 T
 
 | Source File | Lines | Primary Security Responsibilities |
 |---|---|---|
-| [`ts_hw_layer.py`](../../ts_hw_layer.py) | ~1,100 | OpenSSL FIPS provider probe, RED/BLACK interface separation, TEMPEST registry, optical data diode framing, zeroization mesh. |
+| [`ts_hw_layer.py`](../../ts_hw_layer.py) | ~1,411 | OpenSSL FIPS provider probe, hardware-custody software-fallback rejection (`probe_hardware_custody`), RED/BLACK interface separation (`verify_red_black` / `enforce_bind`), TEMPEST registry, optical data diode framing, zeroization mesh. |
 | [`cng_platform.py`](../../cng_platform.py) | ~250 | Microsoft Windows Cryptography API: Next Generation (CNG) TPM 2.0 non-exportable hardware key custody. |
 
 ---
@@ -30,7 +30,7 @@ This module implements **Pillar 1: Hardware & Physical Security** for the 2027 T
   - Prohibits exportable key policy: Private keys cannot be extracted from the silicon enclosure by design.
 - **Fail-Closed Fallback:** In the absence of an active TPM chip or administrator privileges, the provider logs explicit degradation diagnostics and raises `HardwareSecurityError`.
 
-### 2.3. RED/BLACK Interface Separation (`verify_red_black_separation`)
+### 2.3. RED/BLACK Interface Separation (`verify_red_black`, `enforce_bind`)
 - **Doctrinal Alignment:** NSA/CSS Policy Manual 3-16 and DoD cryptographic enclave zoning.
 - **Mechanism:** Inspects host network adapters via `psutil.net_if_addrs()` and route tables.
 - **Enforcement:**
@@ -62,6 +62,6 @@ This module implements **Pillar 1: Hardware & Physical Security** for the 2027 T
 
 ## 3. Test Coverage
 
-- **Suite:** `test_ts_hw_layer.py`]
+- **Suite:** `test_ts_hw_layer.py`
 - **Pass Rate:** **33 of 33 tests passing (100%)**
 - **Tested Behaviors:** FIPS provider load/fail logic, CNG TPM 2.0 key operations, RED/BLACK interface validation, TEMPEST registry parser, optical diode simplex frame flow, and zeroization mesh triggers.

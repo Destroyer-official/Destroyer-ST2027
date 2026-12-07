@@ -98,9 +98,11 @@ restricted, encrypted-at-rest where supported):
 %USERPROFILE%\.destroyer-st2027\offline-keys\
   military_root_ca.pem            # Ed25519 CA: signs oqs.dll / libsodium.dll sidecars
   military_root_ca.pem.passphrase # 0400 custodian secret (or set P2P_CA_PASSPHRASE)
-  config_signer.key               # boot-config Ed25519 signer (pub stays in certs/)
+  config_signer.sk                # boot-config ML-DSA-87 signer (pub stays in certs/; optional legacy Ed25519 if migrating)
   sbom_mldsa87_signer.sk          # SBOM/CBOM ML-DSA-87 signer (anchor pub stays in certs/)
 ```
+
+In production verification (`scripts/deploy_production.py`, `verify_deployment.py`), operators can additionally pin `P2P_DLL_SIGNER_SHA384` and `P2P_CONFIG_SIGNER_SHA384` to bind trusted signer public keys.
 
 Public anchors (`certs/*.pub`) stay in the tree — only SECRET keys move.
 

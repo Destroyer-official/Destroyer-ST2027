@@ -12,15 +12,16 @@ prefix: no RST, no ICMP unreachable, no error replies. Scanners must see
 PORT=51820
 PEER64=<peer-public-/64-prefix>   # e.g. 2401:4900:1c60::/48 narrowed to /64
 
-# 1. Accept ONLY the peer prefix on the P2P port (TCP now; add UDP at cutover)
+# 1. Accept ONLY the peer prefix on the P2P port (UDP for native data plane / direct P2P; TCP if TLS/TCP mode is used)
+ip6tables -A INPUT -p udp --dport $PORT -s $PEER64 -j ACCEPT
 ip6tables -A INPUT -p tcp --dport $PORT -s $PEER64 -j ACCEPT
-# ip6tables -A INPUT -p udp --dport $PORT -s $PEER64 -j ACCEPT  # Phase 3 only
 
 # 2. Drop everything else to that port silently (no --reject, no logging to wire)
+ip6tables -A INPUT -p udp --dport $PORT -j DROP
 ip6tables -A INPUT -p tcp --dport $PORT -j DROP
-# ip6tables -A INPUT -p udp --dport $PORT -j DROP  # Phase 3 only
 
-# 3. Bind the app to [::]:$PORT only — no other listening ports on the host
+# 3. Bind to a specific pinned unicast address (RED/BLACK checks refuse wildcard `::` in separated operation),
+#    or use embedded Arti Tor mode (`--tor --zero-footprint`) which requires zero inbound open ports.
 ```
 
 ## Rules (Windows Defender Firewall; PowerShell Administrator)

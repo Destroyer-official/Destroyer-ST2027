@@ -27,8 +27,7 @@ custody uses vendor hardware tokens such as `libykcs11.dll`,
   (`trust_anchor.py`: `_QUORUM = 3`, `_TOTAL = 5`, 48h max lifetime).
 - `scripts/witnessed_key_ceremony.py` defaults to 2-of-3: approved for
   sub-CA and test roots only, never for the TOP SECRET root.
-- Revocation broadcasts also require 3-of-5, so no single rogue
-  custodian can revoke the fleet (denial-of-service resistance).
+- Revocation broadcasts require **3-of-5** quorum signatures in Python (`trust_anchor.py`) and the **full 5-custodian set** in the stricter native Rust PKI verifier (`rust_data_plane/src/pki.rs`), so no single rogue custodian can revoke the fleet (denial-of-service resistance). `trust_anchor.py` also validates custodian count before mutating `_REGISTRY`.
 
 ## Ceremony script
 

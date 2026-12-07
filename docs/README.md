@@ -107,11 +107,11 @@ The modern 2027 production target is orchestrated by [`secure_transmit_2027.py`]
 
 | Pillar | Focus Area | Primary Source Files | Primary Specifications & Module Docs |
 | --- | --- | --- | --- |
-| **Pillar 1** | **Hardware & Physical Security** | [`ts_hw_layer.py`](../ts_hw_layer.py)<br>[`cng_platform.py`](../cng_platform.py) | [modules/ts_hw_layer.md](modules/ts_hw_layer.md)<br>[FIPS_140_3_SECURITY_POLICY.md](FIPS_140_3_SECURITY_POLICY.md)<br>[hw_tpm_hsm_setup.md](hw_tpm_hsm_setup.md) |
-| **Pillar 2** | **OS & Execution Runtime** | [`ts_runtime.py`](../ts_runtime.py)<br>[`ts_rt/src/lib.rs`](../ts_rt/src/lib.rs)<br>[`ts_attest.py`](../ts_attest.py) | [modules/ts_runtime.md](modules/ts_runtime.md)<br>[deployment_hardening_guide.md](deployment_hardening_guide.md)<br>[ARCHITECTURE.md §3-§6](ARCHITECTURE.md) |
-| **Pillar 3** | **Cryptography & Protocol** | [`noise_pq.py`](../noise_pq.py)<br>[`cnsa_purity.py`](../cnsa_purity.py)<br>[`crypto_selftest.py`](../crypto_selftest.py) | [modules/noise_pq.md](modules/noise_pq.md)<br>[formal/st2027_handshake.pv](formal/st2027_handshake.pv)<br>[formal/st2027_pcs.pv](formal/st2027_pcs.pv) |
-| **Pillar 4** | **Network Anonymity & Shaping** | [`transport_anonymity.py`](../transport_anonymity.py)<br>[`spo_dpo.py`](../spo_dpo.py) | [modules/transport_anonymity.md](modules/transport_anonymity.md)<br>[MILITARY_NC3_DEPLOYMENT_GUIDE.md](MILITARY_NC3_DEPLOYMENT_GUIDE.md)<br>[CONOPS_TACTICAL_DEPLOYMENT.md](CONOPS_TACTICAL_DEPLOYMENT.md) |
-| **Pillar 5** | **Trust Infrastructure & PKI** | [`trust_anchor.py`](../trust_anchor.py) | [modules/trust_anchor.md](modules/trust_anchor.md)<br>[KEY_CEREMONY.md](KEY_CEREMONY.md)<br>[KEY_MANAGEMENT_PLAN_KMP.md](KEY_MANAGEMENT_PLAN_KMP.md) |
+| **Pillar 1** | **Hardware & Physical Security** | [`ts_hw_layer.py`](../ts_hw_layer.py)<br>[`hw_readiness.py`](../hw_readiness.py)<br>[`cng_platform.py`](../cng_platform.py)<br>[`rust_data_plane/src/keystore.rs`](../rust_data_plane/src/keystore.rs)<br>[`rust_data_plane/src/tpm_nv.rs`](../rust_data_plane/src/tpm_nv.rs) | [modules/ts_hw_layer.md](modules/ts_hw_layer.md)<br>[FIPS_140_3_SECURITY_POLICY.md](FIPS_140_3_SECURITY_POLICY.md)<br>[hw_tpm_hsm_setup.md](hw_tpm_hsm_setup.md) |
+| **Pillar 2** | **OS & Execution Runtime** | [`ts_runtime.py`](../ts_runtime.py)<br>[`ts_rt/src/lib.rs`](../ts_rt/src/lib.rs)<br>[`ts_attest.py`](../ts_attest.py)<br>[`rust_data_plane/src/os_hardening.rs`](../rust_data_plane/src/os_hardening.rs)<br>[`rust_data_plane/src/memory_guard.rs`](../rust_data_plane/src/memory_guard.rs) | [modules/ts_runtime.md](modules/ts_runtime.md)<br>[deployment_hardening_guide.md](deployment_hardening_guide.md)<br>[ARCHITECTURE.md §3-§6](ARCHITECTURE.md) |
+| **Pillar 3** | **Cryptography & Protocol** | [`noise_pq.py`](../noise_pq.py)<br>[`cnsa_purity.py`](../cnsa_purity.py)<br>[`crypto_selftest.py`](../crypto_selftest.py)<br>[`rust_data_plane/src/handshake.rs`](../rust_data_plane/src/handshake.rs)<br>[`rust_data_plane/src/kex_auth.rs`](../rust_data_plane/src/kex_auth.rs)<br>[`rust_data_plane/src/ratchet.rs`](../rust_data_plane/src/ratchet.rs) | [modules/noise_pq.md](modules/noise_pq.md)<br>[formal/st2027_handshake.pv](formal/st2027_handshake.pv)<br>[formal/st2027_pcs.pv](formal/st2027_pcs.pv) |
+| **Pillar 4** | **Network Anonymity & Shaping** | [`transport_anonymity.py`](../transport_anonymity.py)<br>[`spo_dpo.py`](../spo_dpo.py)<br>[`tor_transport/src/main.rs`](../tor_transport/src/main.rs)<br>[`rust_data_plane/src/shaper.rs`](../rust_data_plane/src/shaper.rs)<br>[`rust_data_plane/src/mixnet.rs`](../rust_data_plane/src/mixnet.rs)<br>[`rust_data_plane/src/pir.rs`](../rust_data_plane/src/pir.rs)<br>[`rust_data_plane/src/nc3.rs`](../rust_data_plane/src/nc3.rs)<br>[`rust_data_plane/src/nc3_mpc.rs`](../rust_data_plane/src/nc3_mpc.rs) | [modules/transport_anonymity.md](modules/transport_anonymity.md)<br>[MILITARY_NC3_DEPLOYMENT_GUIDE.md](MILITARY_NC3_DEPLOYMENT_GUIDE.md)<br>[CONOPS_TACTICAL_DEPLOYMENT.md](CONOPS_TACTICAL_DEPLOYMENT.md) |
+| **Pillar 5** | **Trust Infrastructure & PKI** | [`trust_anchor.py`](../trust_anchor.py)<br>[`rust_data_plane/src/pki.rs`](../rust_data_plane/src/pki.rs) | [modules/trust_anchor.md](modules/trust_anchor.md)<br>[KEY_CEREMONY.md](KEY_CEREMONY.md)<br>[KEY_MANAGEMENT_PLAN_KMP.md](KEY_MANAGEMENT_PLAN_KMP.md) |
 
 ---
 
@@ -119,7 +119,7 @@ The modern 2027 production target is orchestrated by [`secure_transmit_2027.py`]
 
 ### A. Automated Verification Gates
 
-The codebase is validated by the automated verification battery: Python suites plus **355** pure-Rust `--no-default-features` tests (**357** total including 2 PyO3 FFI `SecureEngine` tests under `--features python-ffi`), **9** tests in `tor_transport`, **3** tests in `ts_rt`, and **21** tests in `sel4_mils_appliance`; 8 `#[kani::proof]` harnesses execute under CBMC in Linux CI via `kani-proofs.yml`:
+The codebase is validated by the automated verification battery: Python suites plus **358** pure-Rust `--no-default-features` tests on Windows / **357** on Linux (**360** / **359** including 2 PyO3 FFI `SecureEngine` tests under `--features python-ffi`), **9** tests in `tor_transport`, **3** tests in `ts_rt`, and **21** tests in `sel4_mils_appliance`; 8 `#[kani::proof]` harnesses execute under CBMC in Linux CI via `kani-proofs.yml` (out of 10 `#[kani::proof]` functions defined across crate + tests):
 
 ```bash
 # Execute the unified 2027 Top-Secret + Tor/stream test battery
@@ -137,7 +137,7 @@ cargo test --manifest-path tor_transport/Cargo.toml --locked
 
 ### B. Machine-Checked Formal Proofs
 
-Seven protocol files in `docs/formal/` (`st2027_handshake.pv`, `st2027_kex_auth.pv`, `st2027_pcs.pv`, `st2027_ratchet_pcs.pv`, `st2027_tor_rendezvous.pv`, `nc3_dual_custody.pv`, and structural `handshake_model.pv`) cover Dolev-Yao secrecy, injective mutual authentication, Tor rendezvous identity binding, dual-custody authorization invariants, and Post-Compromise Security (PCS) healing across epoch ratchets (`tests/test_proverif_st2027.py` / `docs/formal/check.sh --strict`).
+Five protocol models executed by `docs/formal/check.sh --strict` / `check.py` (`st2027_handshake.pv`, `st2027_kex_auth.pv`, `st2027_pcs.pv`, `st2027_ratchet_pcs.pv`, `st2027_tor_rendezvous.pv`) plus `nc3_dual_custody.pv` cover Dolev-Yao secrecy, injective mutual authentication, Tor rendezvous identity binding, dual-custody authorization invariants, and Post-Compromise Security (PCS) healing across epoch ratchets (`tests/test_proverif_st2027.py`). Structural skeleton `handshake_model.pv` (3 queries) is kept for structural modeling only and is not CI-enforced via ProVerif.
 
 ---
 

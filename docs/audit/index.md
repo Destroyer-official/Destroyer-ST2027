@@ -1,6 +1,6 @@
 # Codebase Audit Index & Master Documentation
 
-**Audit Run ID:** `RUN-20261104-01`  
+**Audit Run ID:** `RUN-20261104-01` (Historical Audit Snapshot; for `929ad68` post-hardening verification results, see [`../../test-results/TEST_AND_BUILD_REPORT.md`](../../test-results/TEST_AND_BUILD_REPORT.md))  
 **Date:** 2026-11-04  
 **Audit Protocol:** Production Engineering and Forensic Verification v5.0  
 **Branch:** `audit/2026-11-04`  
@@ -74,7 +74,7 @@ Detailed technical breakdowns and verification registers for each of the 18 prod
 1. **Post-Quantum Cryptographic Baseline:**
    - **KEM:** ML-KEM-1024 (FIPS 203) paired with Classic McEliece-8192128f or X25519/SecP384r1 in hybrid key exchange.
    - **Signatures:** ML-DSA-87 (FIPS 204) and SLH-DSA-256f (FIPS 205).
-   - **Wire AEAD:** AES-256-GCM with HKDF-SHA512 domain-separated frame keys.
+   - **Wire AEAD:** AES-256-GCM with HKDF-SHA384 domain-separated frame keys (`rust_data_plane`, `SecP384r1MLKEM1024`).
 2. **Double Ratchet & Post-Compromise Security:**
    - Forward secrecy through continuous Symmetric-Key Ratchet.
    - Post-Compromise Security healing through Continuous Epoch Ratchet (CER) advancing every 128 frames.

@@ -1,6 +1,8 @@
-# Module: `hybrid_kex.py` (~2912 lines) — hybrid X3DH+PQ handshake
+# Module: `hybrid_kex.py` & `hybrid_kex_legacy.py` — Hybrid Post-Quantum Handshake
 
-## Key classes (signatures verified)
+> **Authoritative vs. Legacy Quarantine:** `hybrid_kex.py` (`HybridKeyExchange2027`) implements the CNSA 2.0 production hybrid (`SecP384r1 / P-384 + ML-KEM-1024 + ML-DSA-87 + HKDF-SHA384`). The legacy X25519 / dual-signature X3DH wrapper (`MLKEM`, `MLDSA_SLHDSA_HybridSignature`, `QuantumResistanceModule`, `HybridKeyExchange`, detailed below) is quarantined in `hybrid_kex_legacy.py` for non-production `--lab` compatibility only and refused when `P2P_PRODUCTION=1`.
+
+## Key classes (in `hybrid_kex_legacy.py`, signatures verified)
 
 - `class MLKEM` — liboqs ML-KEM-1024 facade
   (`keygen`, `encaps`, `decaps`, `:161-230`).

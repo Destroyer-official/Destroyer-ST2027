@@ -40,7 +40,7 @@ This module implements **Pillar 5: Trust Infrastructure & Post-Quantum PKI** for
   - Self-signed certificates and unauthenticated public keys are dropped fail-closed.
 
 ### 2.4. Threshold CRL Revocation in Uniform Cells
-- **Revocation Authority:** Replicating certificate issuance, revocation of any compromised serial requires 3 of 5 custodian signatures.
+- **Threshold CRL & Custodian Validation:** Replicating certificate issuance, revocation requires 3 of 5 custodian signatures in `trust_anchor.py` (5-of-5 in the stricter native Rust `pki.rs` verifier), and custodian quorum count is validated before mutating `_REGISTRY`.
 - **Monotonic Anti-Replay Sequencing:** Each revocation broadcast includes a strictly increasing sequence counter per certificate serial. Stale or replayed revocation broadcasts are ignored.
 - **Uniform Cell Transport:** Revocation payloads are packaged into standard 1232-byte shaped cells, preventing eavesdroppers from identifying revocation events via traffic volume changes.
 - **Persistence:** Revocations persist permanently in memory and are replicated across all nodes.
@@ -54,6 +54,6 @@ This module implements **Pillar 5: Trust Infrastructure & Post-Quantum PKI** for
 
 ## 3. Test Coverage
 
-- **Suite:** `test_trust_anchor.py`]
+- **Suite:** `test_trust_anchor.py`
 - **Pass Rate:** **19 of 19 tests passing (100%)**
 - **Tested Behaviors:** 3-of-5 threshold signature quorum validation, rejection of insufficient signatures (1-of-5, 2-of-5), 48h expiration rejection, clock skew enforcement, strict mode unauthenticated peer rejection, threshold CRL revocation broadcasting, replay prevention, and amnesia memory handling.

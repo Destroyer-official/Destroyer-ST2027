@@ -3,7 +3,7 @@
 ## 0. Front Matter
 
 **System:** Secure P2P Messaging Platform (`p2p_6_1-26`)
-**Document date:** 2026-09-24
+**Document date:** 2026-12-07 (Reconciled to Baseline `929ad68`; Volume B snapshot note preserved below)
 **Classification:** UNCLASSIFIED — no classified information is contained
 in or implied by this document. No classification markings, clearances,
 or handling caveats (beyond code-internal test fixture strings, which
@@ -55,9 +55,11 @@ that enforces it; §9 gives the commands to re-prove everything.
 - §11: research spine — every paper/standard read, and what code each
   grounded (or deliberately did not ground).
 - Appendix G: glossary and data dictionary.
-- **Volume B** (separate part of this document set): complete API
-  reference for all 272 modules / 6,065 functions, generated from
-  source by AST walk.
+- **Volume B** (appended below in this document): historical AST reference
+  snapshot (`272` module headings, `997` classes, `5,210` function/method
+  entries, `701` test bullets) generated prior to the later Rust/Tor & test
+  reorganization. Authoritative current paths live in `README.md` §11 &
+  `docs/README.md`.
 
 ### 0.4 Conventions
 
@@ -100,7 +102,7 @@ document does not bless.
 |------|-------|----------------------|----------|
 | Tier 1 — Tactical/DDIL | BPsec bundles, store-and-forward mesh, chaff, caps | Complete | `test_production_tier123_hardening.py`, phase-5 DDIL suites, `test_resilient_ddil.py` |
 | Tier 2 — Classified trade | CNSA enforcement, 2027 gate, quarantine, TUF/SBOM/CBOM, ceremony, HSM, TLS | Complete | `test_cnsa27_gate_2026.py`, `test_tuf_pq_dual_sign.py`, `test_ceremony_quorum.py`, `test_hsm_platform.py`, critical/high audit suites |
-| Tier 3 — Group PQ | Framing v2, suite pinning, KP registry, Update, exporter, commit auth, Welcome, list validation, tree + schedule | Complete | `test_group_tier3.py` (47), `test_mls_framing.py`, `test_treekem.py`, parser fuzz gates |
+| Tier 3 — Group PQ | Framing v2, suite pinning, KP registry, Update, exporter, commit auth, Welcome, list validation, tree + schedule | Complete | `test_group_tier3.py` (32), `test_mls_framing.py`, `test_treekem.py`, parser fuzz gates |
 | Tier 4 — Strategic | BFT bounds/forensics/QC/ballots, gateway hold/audit, CRL gates, ACD dispatch, PQ-TreeKEM review | v1 complete | tier-4 suites (`...cjadc2_and_consensus`, `...device_memory_audit`, `...tactical_commands`, `...pq_treekem_and_tfc`, `...spqr_and_rum_bft`) |
 
 Non-codeable remainder (labs, accreditations, hardware, facilities,
@@ -117,15 +119,16 @@ military document that hides its residuals is marketing.
 | 2 | ML-DSA-87 | Primary signatures (session, proposals, commits, QCs, tokens, receipts, SBOM) | FIPS 204 (final 2024-08-13) | pk 2592, sk 4896, sig 4627 | deployment native roundtrip, `test_ratchet_dss_mldsa87.py` |
 | 3 | Classic McEliece-8192128f | Hybrid-KEM secondary (defense in depth) | NIST round-4 selection | pk 1357824, sk 14120, ct 208, ss 32 | hybrid combiner KATs |
 | 4 | SLH-DSA-256f (pure SHAKE) | Hybrid-signature secondary only | FIPS 205 (final 2024-08-13) | pk 64, sk 128, sig 49856 | hybrid signature suites |
-| 5 | X25519 | Hybrid KEX component | RFC 7748 | 32-byte keys | combiner KATs |
-| 6 | AES-256-GCM | AEAD envelopes (group, DDIL BCB, storage) | FIPS 197 | nonce 12, tag 16 | AEAD roundtrip + tamper gates |
-| 7 | ChaCha20-Poly1305 | AEAD alternative | RFC 8439 | nonce 12, tag 16 | AEAD roundtrip + tamper gates |
-| 8 | HKDF-SHA384 / SHA512 / SHA3-512 | All key derivation | RFC 5869 / FIPS 202 | variable | HKDF-SHA384 known-vector gate + cross-checked reference |
-| 9 | SHA3-256/512, SHAKE256, SHA-384 | Hashing, transcripts, fingerprints | FIPS 202 / FIPS 180-4 | — | transcript/fork gates, KATs |
+| 5 | X25519 / P-384 | `SecP384r1` (`hybrid_kex.py`, Rust `kem.rs`); `X25519` quarantined to `--lab` legacy (`hybrid_kex_legacy.py`) | FIPS 186-5 / RFC 10024 / RFC 7748 | P-384 97B SEC1 / X25519 32B | combiner KATs |
+| 6 | AES-256-GCM | Authoritative AEAD (Rust data plane, group, DDIL, `DEVENC_V2:`/`ENC_QUEUE_V2`) | FIPS 197 / SP 800-38D | nonce 12, tag 16 | AEAD roundtrip + tamper gates |
+| 7 | ChaCha20-Poly1305 | Quarantined Python legacy prototype only (**prohibited** in Rust data plane & CNSA-2027-strict mode) | RFC 8439 | nonce 12, tag 16 | `test_docs_truth_in_claims.py` cipher purity |
+| 8 | HKDF-SHA384 / SHA512 / SHA3-512 | Key derivation (`HKDF-SHA384` in prod KEX/ratchet; `SHA3-512` MLS guard only) | RFC 5869 / FIPS 202 | variable | HKDF-SHA384 known-vector gate + cross-checked reference |
+| 9 | SHA3-256/512, SHAKE256, SHA-384 | Hashing, transcripts, fingerprints (`SHA-384` in Rust mixnet/state; `SHA3` Python/integrity) | FIPS 202 / FIPS 180-4 | — | transcript/fork gates, KATs |
 
 Excluded with reason: Falcon-1024 (FN-DSA draft track — quarantined,
-verify-legacy only), HQC-256 (draft-pending; absent from shipped
-`oqs.dll` — all construction paths degrade explicitly), HashML-DSA
+verify-legacy only), **HQC-256 (permanently prohibited across
+`liboqs_wrapper.py` & `triple_hybrid_kem.py` due to
+`CVE-2024-54137`/`CVE-2025-52473`; `liboqs 0.16.0` pinned)**, HashML-DSA
 (NSA-prohibited; in NEVER_AUTHORIZED set), HAWK (withdrawn Jul 2026
 after cryptanalysis; in NEVER_AUTHORIZED set), RSA/ECDSA (deprecated
 per IR 8547 timeline; never used for signatures here).
@@ -429,13 +432,19 @@ SessionManager tamper ──ingest_event─────────────�
       (replay/auth-fail windows, tamper zero-tolerance, anomaly cloak,
        fault purge) ──playbooks──► quarantine/block/sever/cloak/purge
 SIEM forwarder ──ingest_event──► same dispatch (unknown names warn+count)
+Native Rust (`acd.rs`): bounded tables (`MAX_TRACKED_SOURCES=4096`, `MAX_INCIDENTS=4096`),
+                        length-prefixed `ACD-INCIDENT-v2` ML-DSA-87 signed audit records
 ```
 
-### 5.4 Nuclear command (dual control)
+### 5.4 Nuclear command & Threshold MPC (dual control)
 
 Two-person rule end to end: independently generated officer credentials
-(sealed storage, never plaintext) → dual token approvals over the live
-PQ link → EAM send → dual-officer unseal → post-action zeroization.
+(sealed storage `DEVENC_V2:`, never plaintext; isolated creation vs verification
+anti-replay challenge sets in `nc3_nuclear_command.py`) → dual token approvals
+over the live PQ link (`nc3.rs` length-framed `NC3-DIRECTIVE-HASH-V2:`) →
+2-round blinded `FROST_P384_V2` P-384 threshold Schnorr + Feldman VSS with
+`NC3-CEREMONY-COMMIT-CERT-V3` pinned silo ML-DSA-87 keys (`nc3_mpc.rs`,
+`nc3_threshold_mpc.py`) → dual-officer unseal → post-action zeroization.
 Token backend is hardware in production (software fallback raises);
 every refusal mode is gated (token swap, scheme flip, unknown binding,
 single-officer attempt).
@@ -445,11 +454,17 @@ single-officer attempt).
 ### 6.1 Hardware roots (per-OS real paths)
 
 - **Windows**: CNG/NCrypt provider, TPM via TBS, KEK SHA3-unified,
-  exact-byte retrieval, Secure Boot/TPM/VBS posture reads. CNG argtypes
-  pinned; DPAPI `UI_FORBIDDEN` with pinned buffers.
+  exact-byte retrieval, Secure Boot/TPM/VBS posture reads, Win32 file
+  owner SID + DACL verification (`keystore.rs`: `GetFileSecurityW` /
+  `GetSecurityDescriptorOwner` / `LookupAccountSidW` before trusting
+  `OWNER RIGHTS`). CNG argtypes pinned; DPAPI `UI_FORBIDDEN` with pinned buffers.
+- **Hardened Hardware Custody Probe (`ts_hw_layer.probe_hardware_custody`):**
+  Enforces `_HARDWARE_PROVIDER_TYPES = ("pkcs11", "windows_cng", "tpm", "cng", "hsm")`
+  so software file fallbacks (`windows_cng_file_fallback`) or bare PKCS#11
+  DLLs cannot report false hardware custody.
 - **Linux**: `tpm2-pytss` ESAPI (tpmrm0 preferred), PCR SHA-256 bank,
-  `createprimary -C o`, PKCS#11 distro paths, keyctl allowlisted ops
-  with numeric-ID validation, kernel keyring helpers.
+  `createprimary -C o`, PKCS#11 distro paths, `keyctl pupdate` stdin key
+  loading with allowlisted numeric-ID validation, kernel keyring helpers.
 - **Fail-closed flips everywhere**: unknown TPM state is NOT ready;
   unpinned SoftHSM/PKCS#11 init refused in production (lab explicit
   opt-in only); default PINs (`1234`/`5678`) can never silently unlock
@@ -485,10 +500,13 @@ exponential Poisson pacing (`--poisson`), session-edge cover smear
 equalization (`--min-session-cells`), finite burst-tail shaping
 (`--burst-only`), Conflux-style `--tor-circuits 1..=4` multipath circuit
 striping (`TorClient::isolated_client()` + in-bridge `conflux_seq`
-reordering), zero-disk-temp RAM KEX (`LockedKey32`), multi-hop
-Post-Quantum `STMIX1` layered onion mixing with Stop-and-Go Poisson
-delays (`mix-keygen`, `mix-seal`, `mix-peel`, `mix-decoy`, `mix-relay`),
-multi-server Information-Theoretic XOR-PIR (`PIRQ1`/`PIRR1` via
+reordering, mandatory `ClientAuthV3` Restricted Discovery and 60s
+circuit reachability check in `tor_transport/src/main.rs` +
+`--tor-bridge-sha384` in `cmd_stream_node` when `P2P_PRODUCTION=1`),
+zero-disk-temp RAM KEX (`LockedKey32`), multi-hop Post-Quantum
+`STMIX1` layered onion mixing with Stop-and-Go Poisson delays
+(`mix-keygen`, `mix-seal`, `mix-peel`, `mix-decoy`, `mix-relay` using
+persistent **SHA-384** 96-hex `MixReplayCache`), multi-server Information-Theoretic XOR-PIR (`PIRQ1`/`PIRR1` via
 `pir-query`, `pir-serve`, `pir-recover`), and offline 0-RTT ML-KEM-1024 +
 pinned ML-DSA-87 RFC 9171 DTN bundles (`dtn-keygen`, `dtn-seal
 [--anonymous]`, `dtn-open [--anonymous]`, `dtn-decoy`) for
@@ -508,8 +526,12 @@ one honest non-colluding mix hop or PIR mirror respectively.
   builds with signed receipts (`scripts/verify_reproducible_build.py`).
 - Boot config signed (ML-DSA-87 + DSSE helper); corrupt counters block
   fail-closed; dependency verification with Ed25519-signed
-  `oqs.dll`/`libsodium.dll` sidecars verified at load.
-- Ceremony: offline 2-of-3 Ed25519 quorum mints; sub-quorum, forged,
+  `oqs.dll`/`libsodium.dll` sidecars (`P2P_DLL_SIGNER_SHA384` pinned in
+  production verification).
+- Ceremony: operational 3-of-5 ML-DSA-87 multi-signature Root CA
+  (`trust_anchor.py`, `rust_data_plane/src/pki.rs`) + isolated 2-of-3
+  Ed25519 witnessed key ceremony lab harness
+  (`scripts/witnessed_key_ceremony.py`); sub-quorum, forged,
   unknown-signer, and tampered-chain cases all refused by gate.
 
 ---
@@ -553,35 +575,39 @@ operator-set with expiry enforcement.
 Wire magic tokens: `MLSF1`/`MLSP1`/`MLSC1` (framing v2),
 `P2P-PQXDH-V2`, `PQX2` ratchet extension, `GKM-V2` envelope AAD,
 `GROUP-LABEL-V1`, `GKM-EXPORT-V1`, `GKM-SCHEDULE-V1`, `HYBRIDPK/SK`
-combiners, `CEREMONY-APPROVAL-v1`, suite id
+combiners, `CEREMONY-APPROVAL-v1`, `STSTATE3` (328B atomic counter),
+`ACD-INCIDENT-v2`, `DEVENC_V2:`, `ENC_QUEUE_V2`, `FROST_P384_V2`,
+`NC3-CEREMONY-COMMIT-CERT-V3:`, `STMIX1` (SHA-384 replay), `PIRQ1`/`PIRR1`,
+`BP7PQC`/`BP7AN1`, `PQZKP2`, `CDS_EGRESS_ATTESTATION_V2`, suite id
 `ML-KEM-1024+ML-DSA-87/pure-PQ`.
 
 ## 9. Verification Evidence
 
-### 9.1 Gate inventory (all executable, all green at baseline)
+### 9.1 Gate inventory (verified at baseline `929ad68`)
 
 | Area | Gate file(s) | What is proven |
 |------|--------------|----------------|
-| Full suite | `pytest` (698 collected) | 0 failures, 0 errors (3 env/platform skips) |
-| Static analysis | Bandit full-tree scan | TOTAL 0 (audited markers with justifications) |
-| Deployment | `verify_deployment.py` | READY, FAIL: 0 (96 checks) |
-| Live NC3 transfer | `test_nc3_two_terminal_live_transfer.py` | Two-terminal EAM over PQ link, dual unseal, zeroize |
+| Security pytest sweep | `63` security test files | `1008 passed, 6 skipped` (full repo: `174` test files / `1,908` `test_*` functions) |
+| Native Rust & Tor | `rust_data_plane` + `tor_transport` | `358` Win / `357` Linux (`--no-default-features`) + `9` Tor Cargo tests pass |
+| Static analysis | Bandit full-tree scan (`defense_ci.yml`) | 0 HIGH / 0 MEDIUM (`bandit_low_triage.md`) |
+| Deployment | `verify_deployment.py` | `101 PASS, 0 FAIL, 2 WARN` (absent local CCID smartcards / `tpm2_nvread`) |
+| Live NC3 & Tor | `test_nc3_two_terminal_live_transfer.py` + `tor_live_two_terminal_test.py` | Two-terminal EAM & live `.onion` `ClientAuthV3` + `/doc` + `/rekey` (0 drops) |
 | PQ combiner | `test_pqxdh_combiner_v2_kat.py` | Known-answer vectors + roundtrip |
 | Ratchet DSS | `test_ratchet_dss_mldsa87.py` | ML-DSA-87 session signatures |
-| Framing/tree/PQ | `test_mls_framing.py`, `test_treekem.py`, `test_group_tier3.py` (47), `test_parser_fuzz_gates.py` | Roundtrips, transcript/fork, fuzz rejection, schedule FS/PCS |
+| Framing/tree/PQ | `test_mls_framing.py`, `test_treekem.py`, `test_group_tier3.py` (32), `test_parser_fuzz_gates.py` | Roundtrips, transcript/fork, fuzz rejection, schedule FS/PCS |
 | BFT/gateway/ACD/CRL | tier-4 suites + phase-5/6 | Bounds, forensics, QCs, ballots, quarantine, dispatch |
 | CNSA/quarantine | `test_cnsa27_gate_2026.py` | Exact sets, strict Falcon refusal, readiness proof |
 | Supply chain | `test_tuf_pq_dual_sign.py`, SBOM/CBOM gates | Dual signatures, rollback/tamper refusal |
 | Ceremony/NC3 | quorum, token, KMI, two-person suites | Dual control end to end |
 | Adversarial drills | `test_military_adversarial_suite.py` (7 gated) + manual drill 8 | MITM/tamper/replay/file/ratchet/wipe/fuzz defense |
-| Formal | ProVerif models (`docs/formal/`), Kani harness, property doubles | Handshake agreement, FS phasing, CT primitives |
+| Formal | ProVerif models (`docs/formal/`), Kani harness (8 CI / 10 defined + 10 doubles) | Handshake agreement, FS phasing, CT primitives |
 
 ### 9.2 Reproduction (exact)
 
 ```bash
-python -m pytest -q --timeout=300 -p no:cacheprovider   # full suite
-python -m bandit -r . --exclude "./.venv,./secure_p2p_core,./notupload,./archive,./redesign,./scratch,./downloads"
-python verify_deployment.py                              # expect READY, FAIL: 0
+python -m pytest -q --timeout=300 -p no:cacheprovider   # full suite (excluding live SecureBoot negative test if UEFI SecureBoot is enabled on host)
+python -m bandit -r . --exclude "./.venv,./__pycache__,./archive,./redesign,./notupload,./downloads,./logs,./compliance_reports,./.hypothesis,./.pytest_cache,./.git" -f txt --severity-level medium
+python verify_deployment.py                              # expect FAIL: 0 (physical CCID/tpm2 hardware WARN if absent)
 P2P_ALLOW_LOOPBACK=1 python -m pytest tests/test_nc3_two_terminal_live_transfer.py
 ```
 
@@ -617,13 +643,13 @@ covers comparisons and jitter only.
 R4. **Wire interop.** Framing/TreeKEM encodings are local-canonical,
 not RFC byte-exact; no MLS/HPKE interop is claimed. The PQ-bundle TLS
 extension is dormant pending its wire protocol.
-R5. **Threshold MPC.** Threshold-ML-DSA (2026/013, Quorus, Mithril) is
-tracked research; quorums aggregate independent signatures instead.
+R5. **Threshold MPC.** `FROST_P384_V2` P-384 threshold Schnorr + Feldman VSS (`NC3-CEREMONY-COMMIT-CERT-V3:` pinned silo keys) is implemented in `nc3_threshold_mpc.py` and `rust_data_plane/src/nc3_mpc.rs`; native ML-DSA-87 lattice threshold aggregation (2026/013, Quorus, Mithril) remains tracked research, so quorum signatures over ML-DSA-87 are verified per-silo independently.
 R6. **Heuristic defenses.** Malware patterns, chaff shaping, entropy
 estimates, and timing jitter are declared heuristics with no measured
 efficacy claims.
-R7. **HybridKEX combiner** requires host HQC presence; absent members
-fail fast with named alternatives (HQC standard still pending).
+R7. **HybridKEX & HQC quarantine.** `HQC-256` is permanently prohibited
+(`CVE-2024-54137`/`CVE-2025-52473`) across `liboqs_wrapper.py` and
+`triple_hybrid_kem.py`; production key exchange uses `SecP384r1MLKEM1024`.
 R8. **Legacy snapshot** (`secure_p2p_core/`, `archive/`, `notupload/`)
 is excluded from gates/scans by repo policy and must not deploy.
 R9. **Operator determinism.** Production requires the §5 environment
