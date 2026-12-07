@@ -1,5 +1,5 @@
 {
-  "timestamp_utc": "2026-12-07T16:59:00.748872+00:00",
+  "timestamp_utc": "2026-12-07T17:12:53.960072+00:00",
   "verification_standard": "Reproducible Build / NIST SP 800-161 / FIPS 140-3 (SLSA L3 CI target per R28)",
   "binaries": {
     "oqs.dll": {
@@ -66,7 +66,7 @@
   },
   "overall_status": "PASS",
   "source_tree_merkle_root": "1b14f994ef6704ef60195070f20c0dbdec91f144584df09903ecf4dcf662e1e333f11b65afb4ee99735244ae748507bd47b3f6b029ce5cc41f8d9e83c28ca020",
-  "full_source_merkle_root": "071c31af45e3073507b834560863dcd70314ba21831c6f38b2fc3dd7f5d00074db50724e0d951d41ef1751df652046b026cdd37e33048d211b71a128ff1f13aa",
+  "full_source_merkle_root": "a938d0e3af5230633581e6ffa229d2c1bc85e890a1dc96ad6a724097b602b399d4180a38b75a7a86a9cbe5ea1513d634b05bb6a5b8d2efdf189fa7d669d5f141",
   "full_source_file_count": 63,
   "full_source_scope_description": "Authoritative Sovereign Data Plane (55 pure Rust modules) + Python Core Security Engine + Production Configuration",
   "critical_modules_manifest": {
@@ -76,8 +76,8 @@
       "matched": true
     },
     "rust_data_plane/src/main.rs": {
-      "expected_sha3_512": "f871b8f61d2c49309bf8b210b5545c67981ee7dc33aaf5b24207732a3785873bf271f1b3651366c2749c1e8a1d0ffcc99449bb41d30c0cf128aafe52e0cf3735",
-      "actual_sha3_512": "f871b8f61d2c49309bf8b210b5545c67981ee7dc33aaf5b24207732a3785873bf271f1b3651366c2749c1e8a1d0ffcc99449bb41d30c0cf128aafe52e0cf3735",
+      "expected_sha3_512": "49b8ea08771ff9bbf6aa6a1f063398ea4ef1ed9383cb56530891e30fca70d83f7a0322f412386fa9f4d241726f7d0b573941b7045f2a375aa7a20f468b5145d7",
+      "actual_sha3_512": "49b8ea08771ff9bbf6aa6a1f063398ea4ef1ed9383cb56530891e30fca70d83f7a0322f412386fa9f4d241726f7d0b573941b7045f2a375aa7a20f468b5145d7",
       "matched": true
     },
     "ts_runtime.py": {

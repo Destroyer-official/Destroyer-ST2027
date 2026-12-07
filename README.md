@@ -43,6 +43,7 @@ Evaluation Status     : CONTROLLED PRE-EVALUATION ENGINEERING BASELINE (Software
 - [10. Master Documentation Compendium & The 7 Research Tracks](#10-master-documentation-compendium--the-7-research-tracks)
   - [10.1 Complete Crate, Module & Directory Inventory](#101-complete-crate-module--directory-inventory)
 - [11. Implementation Engines, Toolchain Prerequisites & Operational Quick Start](#11-implementation-engines-toolchain-prerequisites--operational-quick-start)
+  - [11.13 Complete Flag Reference, Worked Examples & Explorer/Two-PC Walkthroughs](#1113-complete-flag-reference-worked-examples--explorertwo-pc-walkthroughs)
 - [12. Standards & Authorizing Official (AO) Compliance Matrix](#12-standards--authorizing-official-ao-compliance-matrix)
 - [13. Automated Verification Test Suite & Quality Gates](#13-automated-verification-test-suite--quality-gates)
 - [14. Residual Risk Register & Evaluator Non-Claims](#14-residual-risk-register--evaluator-non-claims)
@@ -1359,8 +1360,8 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | `recv-file` | Bulk Data | Reassembles file from consecutive sequence cells; verifies SHA-384 digest. |
 | `diode-send` | Cross-Domain | Simplex optical diode transfer with systematic Cauchy-RS FEC over `GF(2^8)`. |
 | `diode-recv` | Cross-Domain | Reconstructs diode stream from any $K$ received packets without return ACKs. |
-| `doc-seal` | Storage Envelope | Encrypts static document artifact with authenticated AEAD envelope & metadata. |
-| `doc-open` | Storage Envelope | Authenticates and decrypts sealed document envelope (fail-closed on tamper). |
+| `doc-seal` | Document Envelope | Packages file metadata + SHA-384 integrity envelope (`--in PATH [--out PATH]`). |
+| `doc-open` | Document Envelope | Verifies SHA-384 integrity envelope and unpacks payload (`--in PATH [--out PATH]`). |
 | `dtn-keygen` | DTN Dead-Drop | Generates 0-RTT ML-KEM-1024 recipient identity keypair (`0600` seed DK + EK). |
 | `dtn-seal` | DTN Dead-Drop | Seals RFC 9171 0-RTT bundle (`ML-KEM-1024` + pinned `ML-DSA-87`); `--anonymous` emits `BP7AN1` Key-Private sealed-sender buckets (`>= 16 KiB`). |
 | `dtn-open` | DTN Dead-Drop | Verifies pinned sender `ML-DSA-87` and lifetime, then opens `BP7AN1`/`BP7PQC` (`--anonymous` rejects unsealed `BP7PQC` downgrades). |
@@ -1719,6 +1720,210 @@ For store-and-forward delivery over untrusted relays, shared buckets, or air-gap
 # Run native release readiness gate (verifies !lab-surfaces, POST selftests, OS hardening, PKCS#11/TPM2, Tor bridge):
 ./rust_data_plane/target/release/secure-transmit production-check --strict-hardware
 ```
+
+### 11.13 Complete Flag Reference, Worked Examples & Explorer/Two-PC Walkthroughs
+
+This section documents **every executable mode, subcommand, interactive option, Python CLI entrypoint, and copy-paste example** verified against source handlers (`rust_data_plane/src/main.rs`, `tor_transport/src/main.rs`, `secure_transmit_2027.py`, `secure_p2p.py`, `destroyer.py`).
+
+#### A. Windows Explorer Double-Click Launcher (`secure-transmit.exe`) & Batch Launchers
+
+When `secure-transmit.exe` is launched directly from Windows File Explorer with **no arguments** (`launched_from_standalone_explorer() == true`), it enters an interactive menu instead of exiting immediately:
+
+| Option | Behavior | Security / Production Rule |
+| :---: | :--- | :--- |
+| **`[1]` (Default / Enter)** | Runs `selftest` + `production-check` cleanly and prints hardware/build readiness JSON. | Safe read-only default in both workstation and `P2P_PRODUCTION=1` modes; opens zero sockets. |
+| **`[2]`** | Auto-provisions dev keys in `keys\` (`tor_chat_psk.key`, `tor_alpha.sk/.pk`, `tor_bravo.pk`), starts embedded Tor v3 responder, and prints `<56-char>.onion:443`. | Non-production workstation/lab only; refuses fail-closed when `P2P_PRODUCTION=1`. |
+| **`[3]`** | Prompts for target `<56-char>.onion[:443]` and connects over embedded Tor with `496B` cells and mutual `ML-DSA-87` auth. | Non-production workstation/lab only; refuses fail-closed when `P2P_PRODUCTION=1`. |
+| **`[4]`** | Prompts for any raw CLI subcommand + flags (e.g., production `node`, `eam-auth-hw`, `dtn-seal`). | Enforces full `P2P_PRODUCTION=1` rules when armed. |
+| **`[5]` / `[0]`** | `[5]` prints full CLI usage; `[0]` exits. | From PowerShell/CMD/CI with 0 args, `secure-transmit.exe` prints usage and exits `2` non-interactively. |
+
+Pre-built Windows `.bat` scripts in repository root:
+- `launch_native_terminals.bat` (spawns `start_native_terminal_alpha.bat` <-> `start_native_terminal_bravo.bat` native Rust `node` windows on `127.0.0.1:9060` / `9061`).
+- `launch_tactical_web.bat` (starts lab-only local web telemetry console on `https://127.0.0.1:8443`; blocked in `P2P_PRODUCTION=1`).
+
+#### B. All `secure-transmit` Subcommands — Exact Flags & Copy-Paste Examples
+
+##### 1. Key Generation, Signing & Hardware Custody
+```powershell
+# keygen: Generate 32-byte OS-CSPRNG key (prints hex or writes 0600 file via --out)
+.\rust_data_plane\target\release\secure-transmit.exe keygen --out keys\session.key
+
+# auth-keygen: Generate FIPS 204 ML-DSA-87 keypair (32B hex seed SK + 2592B hex PK)
+.\rust_data_plane\target\release\secure-transmit.exe auth-keygen --out-sk keys\alpha.sk --out-pk keys\alpha.pk
+
+# auth-sign / auth-verify: Sign & verify any file with optional domain-separation string
+.\rust_data_plane\target\release\secure-transmit.exe auth-sign --sk-file keys\alpha.sk --domain "ORDER-V1" --in payload.bin --out payload.sig
+.\rust_data_plane\target\release\secure-transmit.exe auth-verify --pk-file keys\alpha.pk --domain "ORDER-V1" --in payload.bin --sig-file payload.sig
+
+# auth-tpm-seal / auth-tpm-unseal: Bind 32B seed to TPM 2.0 PCR policy (requires tpm2-tools + physical TPM)
+.\rust_data_plane\target\release\secure-transmit.exe auth-tpm-seal --in-seed-file keys\alpha.sk --out-priv keys\alpha.tpm.priv --out-pub keys\alpha.tpm.pub --pcrs 0,1,2,7 --owner o
+.\rust_data_plane\target\release\secure-transmit.exe auth-tpm-unseal --in-priv keys\alpha.tpm.priv --in-pub keys\alpha.tpm.pub --pcrs 0,1,2,7 --owner o
+
+# hsm-probe: Check configured PKCS#11 HSM driver (P2P_HSM_LIBRARY / P2P_PKCS11_MODULE) & slots
+.\rust_data_plane\target\release\secure-transmit.exe hsm-probe
+```
+
+##### 2. Hybrid Post-Quantum Key Exchange (`kex-listen` / `kex-connect`)
+Negotiates a shared `32B` session key via `SecP384r1MLKEM1024` + mandatory `--psk-file` + mutual `ML-DSA-87` verification:
+```powershell
+# Responder listens on UDP 127.0.0.1:9001:
+.\rust_data_plane\target\release\secure-transmit.exe kex-listen `
+  --bind 127.0.0.1:9001 --psk-file keys\psk.key `
+  --auth-sk-file keys\alpha.sk --peer-auth-pk-file keys\bravo.pk `
+  --out-key keys\neg_a.key --state keys\kex_a.state --timeout-ms 30000
+
+# Initiator connects to 127.0.0.1:9001 (prints matching 128-bit SAS):
+.\rust_data_plane\target\release\secure-transmit.exe kex-connect `
+  --to 127.0.0.1:9001 --psk-file keys\psk.key `
+  --auth-sk-file keys\bravo.sk --peer-auth-pk-file keys\alpha.pk `
+  --out-key keys\neg_b.key --state keys\kex_b.state --timeout-ms 30000
+```
+*(In `P2P_PRODUCTION=1`, replace `--auth-sk-file` with `--auth-tpm-sealed PATH [--auth-tpm-pub PATH]` or `--auth-pkcs11-label LABEL`.)*
+
+##### 3. Direct UDP Messaging, File Transfer & Document Integrity Envelopes
+```powershell
+# send / recv: Single quantized AES-256-GCM datagram with monotonic STSTATE3 state
+.\rust_data_plane\target\release\secure-transmit.exe recv --key-file keys\session.key --state keys\r.state --bind 127.0.0.1:9002 --count 1 --timeout-ms 15000
+.\rust_data_plane\target\release\secure-transmit.exe send --key-file keys\session.key --state keys\s.state --to 127.0.0.1:9002 --msg "TEST-DATAGRAM"
+
+# send-file / recv-file: Chunked transfer (1205B payload/cell, SHA-384 manifest check, atomic final write)
+.\rust_data_plane\target\release\secure-transmit.exe recv-file --key-file keys\session.key --state keys\rf.state --bind 127.0.0.1:9003 --out received.bin --count 10 --timeout-ms 15000
+.\rust_data_plane\target\release\secure-transmit.exe send-file --key-file keys\session.key --state keys\sf.state --to 127.0.0.1:9003 --file input.bin
+
+# doc-seal / doc-open: Wrap file with SHA-384 integrity envelope & unpack/verify fail-closed
+.\rust_data_plane\target\release\secure-transmit.exe doc-seal --in brief.txt --out brief.doc
+.\rust_data_plane\target\release\secure-transmit.exe doc-open --in brief.doc --out brief_verified.txt
+```
+
+##### 4. Chaff, Paced Channel, Tactical Terminal & Operational Node (`stream-chaff`, `channel`, `terminal`, `node`)
+```powershell
+# stream-chaff: Emit standalone CBR or Poisson CSPRNG cover cells (Type 0xFF)
+.\rust_data_plane\target\release\secure-transmit.exe stream-chaff --key-file keys\session.key --state keys\chaff.state --to 127.0.0.1:9004 --count 20 --tactical-profile covert --poisson
+
+# channel: Full-duplex paced enclave link (supports --msg, --count, --recv-count, --rekey-interval, --tactical-profile)
+.\rust_data_plane\target\release\secure-transmit.exe channel --role responder --key-file keys\session.key --state keys\c_r.state --bind 127.0.0.1:9010 --to 127.0.0.1:9011 --interval-ms 50 --quantum 1232 --recv-count 1 --msg "ACK" --count 1
+.\rust_data_plane\target\release\secure-transmit.exe channel --role initiator --key-file keys\session.key --state keys\c_i.state --bind 127.0.0.1:9011 --to 127.0.0.1:9010 --interval-ms 50 --quantum 1232 --msg "HELLO" --count 1 --recv-count 1
+
+# terminal: Interactive tactical console over static --key-file (non-prod) or --psk-file KEX
+#   In-session commands: /rekey (manual CER ML-KEM ratchet), /doc <path> (FTYPE_DOC SHA-384 file send),
+#   /status (counters/epoch telemetry), /clear (ANSI viewport+scrollback wipe), /help, /zeroize, /quit
+.\rust_data_plane\target\release\secure-transmit.exe terminal --lab --psk-file keys\psk.key --state keys\t_r.state --bind 127.0.0.1:9020 --to 127.0.0.1:9021 --role responder --callsign ALPHA --quantum 1232 --interval-ms 50
+
+# node: Authoritative integrated KEX + paced/Tor/stream operational daemon (supports --doc, --recv-dir, --tor-circuits, --tamaraw-l, --pre/post-cover-ticks, --min-session-cells)
+.\rust_data_plane\target\release\secure-transmit.exe node --role responder --bind 127.0.0.1:9060 --to 127.0.0.1:9061 --psk-file keys\psk.key --auth-sk-file keys\alpha.sk --peer-auth-pk-file keys\bravo.pk --require-mutual-auth --recv-dir recv_alpha --quantum 1232 --interval-ms 50
+```
+
+##### 5. Simplex Optical Diode (`diode-send`, `diode-recv`) & Stateless Cookies (`cookie-*`)
+```powershell
+# diode-send / diode-recv: Zero-ACK Cauchy-RS FEC over GF(2^8)
+.\rust_data_plane\target\release\secure-transmit.exe diode-recv --key-file keys\session.key --state keys\dr.state --bind 127.0.0.1:9030 --out recovered.bin --timeout-ms 15000
+.\rust_data_plane\target\release\secure-transmit.exe diode-send --key-file keys\session.key --state keys\ds.state --to 127.0.0.1:9030 --file payload.bin --parity-ratio 0.5
+
+# cookie-challenge / cookie-solve / cookie-verify: Anti-amplification micro-PoW puzzle
+.\rust_data_plane\target\release\secure-transmit.exe cookie-challenge --ip 10.0.0.5 --port 9060 --payload "hello" --difficulty 12
+.\rust_data_plane\target\release\secure-transmit.exe cookie-solve --challenge <HEX> --max-iters 5000000
+.\rust_data_plane\target\release\secure-transmit.exe cookie-verify --solution <HEX> --ip 10.0.0.5 --port 9060 --payload "hello" --difficulty 12
+```
+
+##### 6. Anonymous DTN (`dtn-*`), PQ Mixnet (`mix-*`) & IT-XOR-PIR (`pir-*`)
+```powershell
+# dtn-*: 0-RTT sealed-sender encrypted bundle (>= 16 KiB BP7AN1) + indistinguishable cover blobs
+.\rust_data_plane\target\release\secure-transmit.exe dtn-keygen --out-dk keys\r.dk --out-ek keys\r.ek
+.\rust_data_plane\target\release\secure-transmit.exe dtn-seal --src-eid dtn://a --dst-eid dtn://b --recipient-ek-file keys\r.ek --out drop\msg.bp7 --msg "OFFLINE" --auth-sk-file keys\alpha.sk --anonymous --bucket-bytes 16384
+.\rust_data_plane\target\release\secure-transmit.exe dtn-decoy --out drop\decoy.bp7 --bucket-bytes 16384
+.\rust_data_plane\target\release\secure-transmit.exe dtn-open --dk-file keys\r.dk --sender-auth-pk-file keys\alpha.pk --in drop\msg.bp7 --out out.txt --replay-db keys\dtn.replay --anonymous
+
+# mix-*: Fixed 32 KiB 1..4-hop Sphinx/Outfox Poisson onion packets & relay daemon
+.\rust_data_plane\target\release\secure-transmit.exe mix-keygen --out-dk keys\m1.dk --out-ek keys\m1.ek
+.\rust_data_plane\target\release\secure-transmit.exe mix-seal --route keys\m1.ek@final --msg "ONION" --out hop.stmix1 --delay-mean-ms 100
+.\rust_data_plane\target\release\secure-transmit.exe mix-peel --dk-file keys\m1.dk --in hop.stmix1 --out plain.bin --replay-db keys\m1.replay
+.\rust_data_plane\target\release\secure-transmit.exe mix-decoy --out decoy.stmix1
+.\rust_data_plane\target\release\secure-transmit.exe mix-relay --dk-file keys\m1.dk --bind 127.0.0.1:9101 --replay-db keys\m1.replay --final-dir drop\delivered --min-delay-ms 50
+
+# pir-*: k-server Information-Theoretic XOR-PIR offline share commands + live TCP mirrors
+.\rust_data_plane\target\release\secure-transmit.exe pir-pack --dir drop --out board.bin --record-bytes 16384 --pad
+.\rust_data_plane\target\release\secure-transmit.exe pir-query --records 4 --index 2 --servers 2 --out-prefix qshare
+.\rust_data_plane\target\release\secure-transmit.exe pir-serve --store board.bin --record-bytes 16384 --query qshare_0.bin --out resp_0.bin
+.\rust_data_plane\target\release\secure-transmit.exe pir-recover --in resp_0.bin,resp_1.bin --out rec2.bin
+# Live TCP mirrors: `pir-server` (serve) + `pir-fetch` (concurrent fetch across >=2 mirrors; see Section 11.12)
+```
+
+##### 7. NC3 Two-Person Integrity (`eam-*`), Safety Gate (`nc3-safety-gate`), Readiness, Purge & Diagnostics
+```powershell
+# eam-auth-hw / eam-verify-hw: Concurrent hardware smartcard EAM co-signing (requires CCID hardware or --mock-dual-smartcard in debug lab build)
+.\rust_data_plane\target\release\secure-transmit.exe eam-auth-hw --directive "EXEC-VECTOR" --target "NMCC" --slot1 0 --pin1-file off1.pin --slot2 1 --pin2-file off2.pin --max-skew-ms 2000
+.\rust_data_plane\target\release\secure-transmit.exe eam-verify-hw --wire-hex <HEX> --officer-roster roster.json --max-skew-ms 2000
+
+# nc3-safety-gate: Inspect outbound text before dispatch against single-officer NC3 safety blocklist
+.\rust_data_plane\target\release\secure-transmit.exe nc3-safety-gate --msg "Routine weather status report"
+
+# selftest / production-check / zeroize (alias: purge)
+.\rust_data_plane\target\release\secure-transmit.exe selftest
+.\rust_data_plane\target\release\secure-transmit.exe production-check
+.\rust_data_plane\target\release\secure-transmit.exe zeroize --target keys\session.key --state keys\s.state
+
+# Diagnostic-only (refused at runtime under P2P_PRODUCTION=1):
+.\rust_data_plane\target\release\secure-transmit.exe threat-eval --peer PEER1 --trigger replay --count 5 --threshold 3
+.\rust_data_plane\target\release\secure-transmit.exe zero-trust-eval --peer PEER1 --role operator --min-score 50
+
+# [lab-surfaces only] (compiled out of release --no-default-features builds; run via debug lab build):
+.\rust_data_plane\target\debug\secure-transmit.exe cot-beacon --callsign ALPHA-1 --lat 38.89 --lon -77.05 --type a-f-G-U-C
+.\rust_data_plane\target\debug\secure-transmit.exe tactical-msg --precedence Z --clearance SECRET --msg "STATUS CHECK"
+.\rust_data_plane\target\debug\secure-transmit.exe eam-auth --directive "DRILL" --officer1-pk o1.pk --officer1-sig o1.sig --officer2-pk o2.pk --officer2-sig o2.sig
+```
+
+##### 8. Companion Native & Python CLI Entrypoints
+```powershell
+# verify-binaries: Standalone out-of-process SHA-384/SHA3-512 check on oqs.dll & libsodium.dll
+.\rust_data_plane\target\release\verify-binaries.exe
+
+# secure-transmit-tor: Generate ClientAuthV3 Curve25519 Restricted Discovery keypair
+.\tor_transport\target\release\secure-transmit-tor.exe --mode client-auth-keygen --out-pk keys\ca3.pk --out-sk keys\ca3.sk
+
+# Python pre-flight & orchestrators:
+python verify_deployment.py                                       # Advisory 103-check posture audit
+python secure_transmit_2027.py check-hw --strict                  # Hardware + CMVP record check
+python secure_p2p.py node --role responder --psk-file keys\psk.key --peer-auth-pk-file keys\b.pk --auth-tpm-sealed keys\a.tpm.priv --require-mutual-auth
+python destroyer.py audit                                         # Full audit runner (modes: interactive, web, tactical, alpha, bravo, chat, audit, benchmark, drill, cjadc2, terminals, tpm, zeroize, sel4, cmt, pqc, kex, acvp, formal, ct, oscal, slsa, certify)
+python tactical_operator_console.py --drill                       # Automated non-interactive C4ISR drill (add --lab outside prod)
+```
+
+#### C. Complete End-to-End Walkthrough: Two-PC Live Encrypted Chat Over Tor `.onion`
+
+##### Option 1 — Quick Workstation Test (No Hardware HSM Required)
+1. Compute the SHA-384 digest of your Tor bridge binary (Windows PowerShell):
+   ```powershell
+   (Get-FileHash .\tor_transport\target\release\secure-transmit-tor.exe -Algorithm SHA384).Hash.ToLower()
+   ```
+2. Generate shared PSK and both nodes' `ML-DSA-87` keypairs:
+   ```powershell
+   .\rust_data_plane\target\release\secure-transmit.exe keygen --out keys\tor.psk
+   .\rust_data_plane\target\release\secure-transmit.exe auth-keygen --out-sk keys\node1.sk --out-pk keys\node1.pk
+   .\rust_data_plane\target\release\secure-transmit.exe auth-keygen --out-sk keys\node2.sk --out-pk keys\node2.pk
+   ```
+3. **Node 1 (Responder):** Starts embedded Arti onion service and prints `<56-char>.onion:443`:
+   ```powershell
+   .\rust_data_plane\target\release\secure-transmit.exe node `
+     --role responder --tor --zero-footprint --tor-bridge-sha384 <SHA384_HEX> `
+     --psk-file keys\tor.psk --auth-sk-file keys\node1.sk --peer-auth-pk-file keys\node2.pk `
+     --require-mutual-auth --quantum 496 --interval-ms 50 --poisson --callsign NODE-1
+   ```
+4. **Node 2 (Initiator):** Connects to Node 1's printed `.onion:443` address; compare the printed 128-bit SAS (`XXXX-XXXX-...`) out-of-band and type messages directly on both sides:
+   ```powershell
+   .\rust_data_plane\target\release\secure-transmit.exe node `
+     --role initiator --tor --zero-footprint --tor-bridge-sha384 <SHA384_HEX> `
+     --to <56-CHAR>.onion:443 --psk-file keys\tor.psk `
+     --auth-sk-file keys\node2.sk --peer-auth-pk-file keys\node1.pk `
+     --require-mutual-auth --quantum 496 --interval-ms 50 --poisson --callsign NODE-2
+   ```
+
+##### Option 2 — Strict Production Tor `.onion` Deployment (`P2P_PRODUCTION=1` + Hardware Custody + `ClientAuthV3`)
+1. Generate `ClientAuthV3` descriptor keys so unauthorized Tor clients cannot even decrypt Node 1's hidden-service descriptor:
+   ```powershell
+   .\tor_transport\target\release\secure-transmit-tor.exe --mode client-auth-keygen --out-pk keys\ca3.pk --out-sk keys\ca3.sk
+   ```
+2. Seal identity seeds to physical TPM 2.0 (`auth-tpm-seal`) or configure PKCS#11 HSM (`--auth-pkcs11-label`), verify `(Get-FileHash ... -Algorithm SHA384)` on `secure-transmit-tor.exe`, and set `$env:P2P_PRODUCTION = "1"`.
+3. Launch Node 1 with `--onion-client-auth-pk keys\ca3.pk` + `--auth-tpm-sealed` and Node 2 with `--onion-auth-sk-file keys\ca3.sk` + `--tor-circuits 2` + `--zero-footprint` + `--poisson` (full flag layout shown in [Section 11.12](#1112-multi-hop-pq-mixnet-routing-stmix1-conflux-tor-multipath--k-server-it-xor-pir)).
 
 ---
 

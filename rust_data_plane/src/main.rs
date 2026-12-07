@@ -147,8 +147,8 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          recv-file --key-file PATH|--key-stdin --state PATH --bind ADDR --out PATH --count K [--timeout-ms MS]\n\
          diode-send --key-file PATH|--key-stdin --state PATH --to ADDR --file PATH [--parity-ratio FLOAT]\n\
          diode-recv --key-file PATH|--key-stdin --state PATH --bind ADDR --out PATH [--timeout-ms MS]\n\
-         doc-seal   --key-file PATH --in PATH --out PATH [--meta TEXT]   encrypt static document envelope\n\
-         doc-open   --key-file PATH --in PATH [--out PATH]               verify & decrypt document envelope\n\
+         doc-seal   --in PATH [--out PATH]                              package document with SHA-384 integrity envelope\n\
+         doc-open   --in PATH [--out PATH]                              verify SHA-384 envelope & unpack document\n\
          stream-chaff --key-file PATH|--key-stdin --state PATH --to ADDR [--interval-ms MS] [--count N] [--quantum 256|512|1232] [--tactical-profile high-throughput|satellite|covert] [--poisson]\n\
          channel --key-file PATH|--key-stdin --state PATH --bind ADDR --to ADDR [--role initiator|responder] [--interval-ms MS] [--quantum 256|512|1232] [--tactical-profile high-throughput|satellite|covert] [--poisson] [--msg TEXT] [--count N] [--recv-count N] [--timeout-ms MS]\n\
          terminal --key-file PATH|--key-stdin --state PATH --bind ADDR --to ADDR [--role initiator|responder] [--interval-ms MS] [--quantum 256|512|1232] [--tactical-profile high-throughput|satellite|covert] [--poisson] [--sas TEXT] [--callsign TEXT] [--count N] [--recv-count N] [--timeout-ms MS]\n\
@@ -159,7 +159,7 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          {lab_lines}\
          eam-auth-hw --directive TEXT --target TEXT (--slot1 N --pin1-file P --slot2 N --pin2-file P | --mock-dual-smartcard)  dual-smartcard NC3 EAM co-signing\n\
          eam-verify-hw --wire-hex HEX [--officer-roster PATH] [--max-skew-ms MS]     verify ST-EAM-HW2 hardware package\n\
-         nc3-safety-gate --text TEXT                                     check outbound NC3 single-officer safety gate\n\
+         nc3-safety-gate --msg TEXT                                      check outbound NC3 single-officer safety gate\n\
          dtn-keygen --out-dk PATH --out-ek PATH                                         generate 0-RTT DTN ML-KEM-1024 identity keypair (0600 DK custody)\n\
          dtn-seal   --src-eid EID --dst-eid EID --recipient-ek-file PATH --out PATH (--msg TEXT | --in PATH) [--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL] [--lifetime-ms MS] [--hop-limit N] [--anonymous [--bucket-bytes BYTES|mix]]\n\
          dtn-open   --dk-file PATH --sender-auth-pk-file PATH --in PATH [--out PATH] [--replay-db PATH] [--anonymous]  verify pinned sender ML-DSA-87, check lifetime/replay, and decapsulate 0-RTT DTN bundle\n\
