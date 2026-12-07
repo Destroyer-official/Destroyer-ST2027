@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Witnessed Key Ceremony Harness - NIST SP 800-57 / FIPS 140-3 Level 4 Compliant
+Witnessed Key Ceremony Harness - NIST SP 800-57 / CNSA 2.0 Engineering Baseline
 ================================================================================
 This script automates the formal cryptographic key generation ceremony for the
 Secure P2P Platform, establishing CNSA 2.0 sovereign root authority.
@@ -43,7 +43,7 @@ logger = logging.getLogger("witnessed_key_ceremony")
 
 
 class WitnessedKeyCeremony:
-    """Orchestrates formal FIPS 140-3 Level 4 key ceremony with multi-custodian quorum."""
+    """Orchestrates multi-custodian key ceremony (software/HSM harness; not CMVP-certified)."""
 
     def __init__(self, ceremony_id: str = None, quorum_m: int = 2, total_n: int = 3, output_dir: Path = None):
         self.ceremony_id = ceremony_id or f"CEREMONY-CNSA2-{int(time.time())}-{secrets.token_hex(4).upper()}"

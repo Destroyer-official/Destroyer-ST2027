@@ -225,7 +225,7 @@ Create a dedicated test file: `test_exploit_regressions.py` that directly incorp
 
 #### 2. Engineering Solution
 - Under the unified `Noise_XXhfs` handshake (Task 2.1), the initiator's static public key $s$ is transmitted in **Message 3**, encrypted under the cipher key established by the ephemeral DH and KEM combinations ($e, ee$).
-- **Result:** Passive network observers see only high-entropy ephemeral public keys; identities are 100% hidden.
+- **Result:** Passive network observers see only ephemeral public keys in M1/M2; the initiator's long-term identity key is encrypted under the ephemeral session secret in Message 3 (`kex_auth.rs` responder-identity privacy still depends on transport overlay).
 
 ---
 

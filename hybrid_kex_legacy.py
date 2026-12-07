@@ -848,7 +848,7 @@ class HybridKeyExchange:
         self.dss = FALCON()
         hybrid_kex_logger.info("Using EnhancedFALCON_1024 with improved parameters for stronger security guarantees")
 
-        # Initialize quantum resistance future-proofing module
+        # Initialize secondary PQC multi-algorithm support module
         self.qr_future_proofing = self.enhance_quantum_resistance()
         self.is_key_material_generated = False
 

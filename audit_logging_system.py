@@ -477,7 +477,7 @@ def log_security_violation(violation_type: str, description: str, source_ip: Opt
     return event
 
 class AuditLogger:
-    """State-of-the-art audit logger with database persistence and real-time monitoring."""
+    """Tamper-evident hash-chained audit logger with SQLite persistence and event monitoring."""
 
     def __init__(self, db_path: Optional[str] = None):
         """Initialize audit logger with optional database backend."""

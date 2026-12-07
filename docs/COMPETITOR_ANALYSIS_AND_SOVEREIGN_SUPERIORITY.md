@@ -29,7 +29,7 @@ However, high-consequence command-and-control (C2), isolated tactical enclaves, 
 | **Post-Quantum Cryptography** | NIST Level 3 Hybrid (PQXDH + SPQR Triple Ratchet) | NIST Level 3 Hybrid (PQXDH rollout) | None (Classical RSA-2048 + DH; MTProto) | Legacy Classical (RSA-2048 / ECDSA-P256) | **NSA CNSA Suite 2.0 Strict** (ML-KEM-1024, ML-DSA-87, SHA-384, AES-256-GCM) |
 | **Cryptographic Fallback Policy** | Negotiation-dependent | Server-controlled negotiation | N/A (Non-PQ) | Static configuration | **Zero Fallback Fail-Closed** (CNSA 2.0 Purity Gate enforces immediate abort) |
 | **Memory Isolation & Zeroization** | Heap in Java/Kotlin/Swift (Subject to GC) | Heap in Java/Kotlin/Swift (Subject to GC) | C++/Java heap; variable wiping | Embedded C/C++; proprietary | **VirtualLock/mlock Non-Pageable Memory** + `ZeroizeOnDrop` + OS dump/ACG suppression |
-| **Anti-Replay Persistence** | Memory-backed window | Memory-backed window | Server-managed sequence numbers | Stream counter in memory | **Atomic 48-byte Monotonic File Lock** (`STSTATE1`) or RAM-only ephemeral KEX under `--zero-footprint` |
+| **Anti-Replay Persistence** | Memory-backed window | Memory-backed window | Server-managed sequence numbers | Stream counter in memory | **HMAC-SHA384 State File (`STSTATE3`, 328B)** (`last_seq` + 1024-bit sliding bitmap) + optional TPM NV |
 | **Central Infrastructure Dependency** | Requires Signal discovery servers & APNs/FCM | Requires Meta central servers & APNs/FCM | Centralized cloud infrastructure | Dedicated point-to-point hardware link | **Serverless Peer-to-Peer** (Direct IPv6, simplex optical, or embedded Arti Tor v3 with `ClientAuthV3`) |
 | **Key Agreement & Identity Assurance** | PQXDH + SPQR; Safety Numbers | Signal Protocol; Key Transparency (KT) | Classical DH with visual emojis | Static pre-shared configuration | **In-Stream `Noise_XXhfs` (`SecP384r1MLKEM1024` + `ML-DSA-87`)**; transcript-bound HKDF-SHA384; mutual HMAC tags; SAS verify; `--psk-file` |
 | **Emergency Zeroization / Media Purge** | Volatile OS app-delete only | App-delete only | Server-side wipe; leaves client remnants | Specialized tamper switches | **NIST SP 800-88 Rev 2 3-Pass Overwrite** (CSPRNG, inverted complement, zeros, sync_all, truncation, unlink) |
@@ -79,7 +79,7 @@ However, high-consequence command-and-control (C2), isolated tactical enclaves, 
 ### Pillar 5: Atomic Monotonic Persistent State & Zero Nonce Reuse
 * **The Operational Requirement:** Monotonic sequence counters must never be reused across process crashes, power failures, or container restarts:
 * **The ST2027 Implementation:**
-  - Nonces and sequence numbers are bound to an atomic 48-byte disk record (`STSTATE1`).
+  - Nonces and sequence numbers are bound to an HMAC-SHA384-authenticated 328-byte disk record (`STSTATE3`), `.seqlog` append journal, and optional TPM 2.0 NV counter.
   - Sequence reservation occurs under exclusive operating system file locking (`fs2`) **BEFORE** cryptographic encryption.
   - A crash or unexpected reboot can skip sequence numbers, but can **NEVER** reuse a nonce (conforming strictly to NIST SP 800-38D).
 

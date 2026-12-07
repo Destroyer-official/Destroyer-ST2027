@@ -1701,7 +1701,7 @@ class SecureKeyManager:
     - Key generation using hardware-backed RNG when available
     - Secure storage with proper authentication and integrity verification
     - Safe retrieval with minimal exposure in memory
-    - Secure deletion with guaranteed memory wiping
+    - Best-effort volatile wiping in Python (deterministic zeroization requires native Rust)
     - Automatic resource cleanup via context managers
 
     Post-Quantum Features:
@@ -1983,9 +1983,9 @@ class SecureKeyManager:
         combined_entropy = b"".join(entropy_sources)
         log.info(f"Total collected entropy: {len(combined_entropy)} bytes from {len(entropy_sources)} sources.")
 
-        # Use the future-proof hybrid KDF to produce a strong intermediate key
+        # Use hybrid KDF to produce intermediate key material
         try:
-            log.info("Deriving intermediate key using future-proof hybrid KDF.")
+            log.info("Deriving intermediate key using hybrid KDF.")
             # Initialize quantum resistance if needed
             from pqc_algorithms import EnhancedMLKEM_1024, EnhancedFALCON_1024
             # Use the global quantum_resistance instance if available
@@ -4197,48 +4197,37 @@ if "SECURE_CRYPTO_CHILD" not in os.environ:
 
 class QuantumResistanceFutureProfing:
     """
-    Implements quantum-resistant future-proofing security measures to ensure continued
-    security against quantum adversaries.
-
-    This class provides a comprehensive framework for post-quantum cryptography (PQC) that
-    implements NIST-standardized algorithms with enhanced security properties:
+    Implements hybrid post-quantum key management and multi-algorithm signing helpers
+    targeting CNSA Suite 2.0 and NIST PQC standards.
 
     Implemented Algorithms:
     - ML-KEM-1024 (Module Lattice Key Encapsulation Mechanism) - NIST FIPS 203
-      * 256-bit post-quantum security level (NIST Level 5)
-      * Based on the Module Learning With Errors problem
-      * Includes side-channel protection and fault detection
+      * NIST Category 5 parameter set (Module-LWE)
 
-    - FALCON-1024 (Fast-Fourier Lattice-based Compact Signatures) - NIST FIPS 205
-      * 256-bit post-quantum security level (NIST Level 5)
-      * Based on NTRU lattices with Fast Fourier sampling
-      * Provides compact signatures with fast verification
+    - FALCON-1024 (Legacy compatibility wrapper; draft FN-DSA / FIPS 206, not CNSA 2.0)
 
-    - SPHINCS+ (Stateless Hash-based Signature Scheme) - NIST FIPS 205
-      * Backup signature scheme based purely on hash functions
-      * Provides algorithm diversity for defense-in-depth
-      * No mathematical assumptions beyond hash security
+    - SPHINCS+ / SLH-DSA (Stateless Hash-Based Signature Scheme) - NIST FIPS 205
+      * Backup stateless hash-based signature scheme
 
     Hybrid Cryptography Features:
     - Multi-algorithm key derivation combining classical and PQC algorithms
     - Hybrid signatures using both classical and post-quantum schemes
     - Combined KEM/DH key exchanges for transitional security
 
-    Security Enhancements:
-    - Constant-time implementation of all operations involving secrets
-    - Memory protection for all sensitive cryptographic material
-    - Side-channel countermeasures (timing, cache, power analysis)
-    - Fault injection detection with redundant computation
+    Security Controls:
+    - Constant-time comparison helpers (`hmac.compare_digest` / native `ct_eq`)
+    - Memory protection helpers (subject to CPython immutable bytes boundary)
+    - Redundant verify-after-sign software checks
 
-    Standards Compliance:
-    - NIST FIPS 203: Module-Lattice Based Key Encapsulation
-    - NIST FIPS 204: Module-Lattice Based Digital Signatures
-    - NIST FIPS 205: Stateless Hash-Based Digital Signatures
+    Standards Alignment:
+    - NIST FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism
+    - NIST FIPS 204: Module-Lattice-Based Digital Signature Algorithm (ML-DSA-87)
+    - NIST FIPS 205: Stateless Hash-Based Digital Signature Algorithm (SLH-DSA)
     """
 
     def __init__(self):
         self.logger = logging.getLogger(__name__)
-        self.logger.info("Initializing Quantum Resistance Future-Proofing module")
+        self.logger.info("Initializing PQC Multi-Algorithm Support module")
 
         # Check for SPHINCS+ availability
         self._has_sphincs = self._check_sphincs_availability()
@@ -4613,7 +4602,7 @@ if __name__ == "__main__":
             test_secure_memory_wiping()
             sys.exit(0)
         elif sys.argv[1] == "--test-quantum-resistance":
-            print("Testing Quantum Resistance Future-Proofing features...")
+            print("Testing PQC Multi-Algorithm features...")
             qr = get_quantum_resistance()
             print(f"Supported algorithms: {qr.get_supported_algorithms()}")
 

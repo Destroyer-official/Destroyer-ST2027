@@ -1568,13 +1568,13 @@ def launch_tactical_web_server(
 
     url = f"{scheme}://{host}:{port}/"
     print("\n" + "=" * 80, flush=True)
-    print("  [DEFCON-1 TACTICAL P2P WEB COMMAND CENTER ONLINE]", flush=True)
+    print("  [TACTICAL P2P WEB CONSOLE ONLINE (LAB DIAGNOSTIC MODE)]", flush=True)
     print(f"  SERVER URL : {url}", flush=True)
     print(f"  ASSETS DIR : {WEB_DIR}", flush=True)
     print(f"  mTLS 1.3   : {'MANDATORY (CAC/PIV DoD FIPS 201-3 Smartcard)' if mtls else 'DISABLED (LAB HTTP ONLY)'}", flush=True)
     print(f"  WEBAUTHN   : {'FIDO2 LEVEL 3 HARDWARE REQUIRED (UP=1, UV=1)' if server.require_webauthn else 'ARMED (ACTIVE ON MUTATING ACTIONS)'}", flush=True)
     print(f"  CSP L3     : ENFORCED (default-src 'self'; object-src 'none'; 0 external CDNs)", flush=True)
-    print("  ZERO-TRUST : 100% Air-Gapped, No Cloud Relays, Pure Sovereign P2P", flush=True)
+    print("  BOUNDARY   : Loopback P2P Control Plane (Lab only; refused in P2P_PRODUCTION=1)", flush=True)
     print("=" * 80 + "\n", flush=True)
 
     if auto_open:

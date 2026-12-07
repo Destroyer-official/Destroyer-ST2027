@@ -1168,12 +1168,11 @@ class CAExchange:
         - Trust chain verification
         - Time-based certificate verification
 
-        Security Standards:
-        - NIST PQC Round 3 (Post-Quantum)
-        - FIPS 140-3 Level 4 (Cryptographic Security)
-        - Common Criteria EAL6+ (Security Assurance)
-        - NSA Suite B Cryptography
-        - CNSA Suite (Commercial National Security)
+        Target Standards:
+        - NIST FIPS 203 / 204 / 205 (Post-Quantum Cryptography, design alignment)
+        - FIPS 140-3 Level 3/4 hardware target architecture (not CMVP-certified)
+        - Common Criteria NDcPP / EAL4+ target specification (not lab-certified)
+        - CNSA Suite 2.0 (Commercial National Security Algorithm Suite 2.0)
 
         Security Properties:
         - Post-quantum secure key agreement
@@ -1601,8 +1600,9 @@ class CAExchange:
         - No session tickets (prevents resumption attacks)
         - Memory protection for sensitive material
 
-        The resulting context provides FIPS 140-3 Level 3 security suitable for
-        protecting highly sensitive communications per NIST SP 800-52 Rev. 2.
+        The resulting context enforces TLS 1.3 mutual authentication and strict
+        certificate verification aligned with NIST SP 800-52 Rev. 2 (software TLS policy only;
+        not CMVP FIPS 140-3 certified).
 
         Returns:
             ssl.SSLContext: Configured server-side TLS context

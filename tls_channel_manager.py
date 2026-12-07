@@ -2,9 +2,9 @@
 """
 TLS Channel Manager - Quantum-Resistant Secure Communication
 
-This module provides a NIST FIPS 140-2 Level 3 compliant TLS 1.3 implementation with post-quantum cryptographic
-protections designed to secure communications against both classical and quantum
-adversaries. The implementation integrates multiple layers of defense:
+This module implements a TLS 1.3 communication channel aligned with NIST SP 800-52 Rev. 2
+and RFC 10024 post-quantum hybrid key exchange targets (software channel implementation; not
+CMVP FIPS 140-2/3 certified). It integrates multiple layers of defense:
 
 Core Security Features:
 1. Post-Quantum Cryptography:
@@ -1957,21 +1957,20 @@ from tls_pq_policy import (  # noqa: E402  (import after stdlib block is fine)
 
 
 class TLSSecureChannel:
-    """NIST FIPS 140-2 Level 3 compliant TLS 1.3 channel with quantum-resistant cryptography.
+    """TLS 1.3 channel aligned with NIST SP 800-52 Rev. 2 and post-quantum hybrid key exchange (not CMVP-certified).
 
-    This class implements a NIST SP 800-56C Rev. 2 compliant secure communication channel
-    that combines TLS 1.3 with post-quantum cryptographic protections
-    against both classical and quantum adversaries.
+    This class implements a TLS 1.3 communication channel integrating classical
+    and post-quantum cryptographic controls.
 
     Security features:
     1. Post-Quantum Cryptography:
        - ML-KEM-1024 for key encapsulation
-       - FALCON-1024 for digital signatures
-       - Hybrid key exchange combining classical and quantum-resistant algorithms
+       - FALCON-1024 legacy compatibility wrapper (FN-DSA / FIPS 206 draft; ML-DSA-87 in prod)
+       - Hybrid key exchange combining classical and post-quantum algorithms
 
     2. NIST SP 800-52 Rev. 2 TLS Security:
-       - TLS 1.3 only with perfect forward secrecy
-       - NIST FIPS 140-2 Level 3 cipher suite selection (ChaCha20-Poly1305, AES-256-GCM)
+       - TLS 1.3 only with forward secrecy
+       - CNSA/SP 800-52 cipher suite enforcement (AES-256-GCM; ChaCha20-Poly1305 lab compat only)
        - Certificate pinning and DANE validation
        - OCSP stapling for certificate validation
 

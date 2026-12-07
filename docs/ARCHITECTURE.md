@@ -94,13 +94,13 @@ Payload -> AES-256-GCM Framing -> Outer mTLS 1.3 / SOCKS5 Tor Transport
 | **Unidirectional Boundary** | Hardware Optical Diode Gate | Common Criteria ISO/IEC 15408 EAL4+/EAL7+ |
 | **Anonymity Overlay** | Embedded Arti Tor v3 (`ClientAuthV3` Restricted Discovery auto-enforced in prod, Conflux `--tor-circuits 1..4`), `STMIX1` SHA-384 Mixnet, `BP7AN1` DTN, IT-XOR-PIR (`pir.rs`) | Arti 0.48.0 / Tor Prop 329, Outfox/Sphinx, Bellare IK-CCA, Chor IT-PIR |
 
-## 6. Security Properties (Formally Verified)
+## 6. Security Properties (Model-Scoped Symbolic Analysis)
 
-- **Cryptographic Confidentiality:** Formally proved in ProVerif 2.05 (`docs/formal/st2027_handshake.pv`). Queries prove that no passive or active polynomial-time adversary can obtain the payload ciphertext.
-- **Mutual Authentication:** Injective agreement proved for both initiator (`inj-event(S_Accepts)`) and responder (`inj-event(R_Receives)`).
-- **Post-Compromise Security (PCS) & Forward Secrecy:** Formally proved in `docs/formal/st2027_pcs.pv`. Ephemeral key leakage in Epoch $N$ does not compromise Epoch $N-1$ (PFS) and is actively healed in Epoch $N+1$ upon fresh hybrid re-keying (PCS).
+- **Cryptographic Confidentiality:** Modeled in ProVerif 2.05 (`docs/formal/st2027_handshake.pv`). Queries show that within the symbolic Dolev-Yao abstraction, an active or passive network attacker cannot derive the secret plaintext payload under ideal cryptographic primitives.
+- **Mutual Authentication:** Injective agreement holds inside the symbolic model for both initiator (`inj-event(S_Accepts)`) and responder (`inj-event(R_Receives)`).
+- **Post-Compromise Security (PCS) & Forward Secrecy:** Modeled in `docs/formal/st2027_pcs.pv` and `docs/formal/st2027_ratchet_pcs.pv`. Within the model, ephemeral key leakage in Epoch $N$ does not compromise Epoch $N-1$ (PFS) and recovers in Epoch $N+1$ upon fresh hybrid re-keying (PCS).
 - **Continuous Epoch Ratchet (CER) with hybrid ML-KEM-1024 / P-384 interleaving:** In the authoritative native Rust data plane (`rust_data_plane/src/policy.rs`, `ratchet.rs`), epochs force-rotate at **`ROLLOVER_PACKET_THRESHOLD = 10,000` packets or `ROLLOVER_BYTE_THRESHOLD = 10 MiB`** (`10,485,760` bytes), while `secure-transmit node`/`terminal` also schedule periodic in-band rekeys (defaults: `128` ticks on `node`, `200` on `terminal`, or `/rekey`). In the secondary Python channel (`secure_transmit_2027.py: Channel`), epochs rotate every **128 sealed records / 1 MiB / 15 min idle, whichever first**. Per-record AES-GCM with monotonic nonces gives per-record forward secrecy; the symmetric chain alone has no PCS, so the epoch ratchet heals transient compromise within one epoch (old epoch keys zeroized via `ZeroizeOnDrop`). At-rest Python registries (`multi_device_manager.py` `DEVENC_V2:`, `utils/error_handler.py` `ENC_QUEUE_V2`) seal sensitive state with per-file 32-byte random CSPRNG salts and `0o600` permissions.
-- **Traffic Analysis Resistance:** 50ms tick constant-rate emission with 1232-byte uniform noise cells conceals packet lengths, message boundaries, and idle/burst patterns from backbone SIGINT taps.
+- **Traffic Analysis Mitigation:** 50ms tick constant-rate emission with 1232-byte uniform noise cells masks packet lengths, message boundaries, and idle/burst patterns from localized sniffers (subject to the Anonymity Trilemma boundary against an omniscient Global Passive Adversary).
 - **Fail-Closed Execution:** Any deviation in hardware posture, missing FIPS provider, unaccredited facility record, memory corruption, or signature failure immediately triggers emergency zeroization and aborts.
 
 ---

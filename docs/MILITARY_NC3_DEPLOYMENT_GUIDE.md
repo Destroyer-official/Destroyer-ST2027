@@ -82,7 +82,7 @@ The system is designed to provide non-repudiation, tamper-evident auditability, 
      Proved: An attacker controlling the entire network fabric cannot derive or invert the plaintext payload protected by the `SecP384r1MLKEM1024` hybrid combiner and `AES-256-GCM`.
   2. **Injective Mutual Authentication**:
      $$\text{Query: } \mathrm{inj}\text{-}\mathrm{event}(\text{endB}(kA, kB, sess)) \implies \mathrm{inj}\text{-}\mathrm{event}(\text{beginA}(kA, kB, sess)) \implies \mathbf{true}$$
-     Proved: Replay, message-reordering, and man-in-the-middle impersonation attacks are mathematically impossible within the modeled protocol boundary.
+     Proved (within Dolev-Yao model): Replay, message-reordering, and man-in-the-middle impersonation attacks are ruled out inside the abstract symbolic protocol model (real-world assurance still depends on implementation memory safety, PRNG entropy, and hardware key custody).
   3. **Post-Compromise Security (PCS) Healing**:
      $$\text{Query: } \mathbf{not} \ \text{attacker}(\mathrm{post\_ratchet\_secret}[]) \implies \mathbf{true}$$
      Proved: Even when an attacker completely captures an ephemeral ratchet key in Epoch $N$, their compromise capability is terminated upon the next hybrid ratchet step in Epoch $N+1$.
@@ -95,7 +95,7 @@ The system is designed to provide non-repudiation, tamper-evident auditability, 
 - **Reliability Parameters**:
   - For $K$ original data symbols, $M$ parity symbols are generated.
   - The receiving enclave reconstructs the complete telemetry stream from **any** $K$ packets out of $K+M$.
-  - Tolerates over 20% sustained burst packet loss without a reverse acknowledgement channel (guaranteed zero exfiltration back-channel).
+  - Tolerates over 20% sustained burst packet loss without a reverse acknowledgement channel (`0.000` bps reverse channel when paired with a physical single-strand fiber diode).
 - **Tactical Format**: Native Cursor-on-Target (CoT) XML event encoding for blue-force situational awareness, target designation, and DEFCON readiness.
 
 ---

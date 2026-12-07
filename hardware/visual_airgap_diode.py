@@ -2,8 +2,9 @@
 Free-Space Optical (FSO) / Visual Air-Gap Fountain Transceiver (Phase L - Agent 12)
 Physical isolation across blast doors and SCIF glass apertures without copper or RF.
 
-Implements real-time visual Luby Transform (LT) / Raptor fountain codes with 60 FPS
-visual framing and TEMPEST Level A optical emission security.
+Implements Luby Transform (LT) fountain erasure coding with visual preamble
+framing and an LFSR (0x80000057) DC-balancing scrambler (software framing
+codec only; physical emission security requires accredited hardware/SCIF glazing).
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# RESTRUCTURE PLAN — Professional Military-Grade Project Layout
+# RESTRUCTURE PLAN — High-Assurance Defense Engineering Project Layout
 # Status: PROPOSAL for owner review. No files moved yet.
 
 ## 1. Why the current layout fails (evidence)

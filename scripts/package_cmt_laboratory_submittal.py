@@ -118,7 +118,7 @@ SUBMITTAL_ARTIFACT_DEFS: List[Dict[str, Any]] = [
         "relative_path": "compliance_reports/dod_zero_trust_assessment.json",
         "category": "DoD Zero Trust Architecture Strategy 2027 Assessment",
         "standard": "DoD Zero Trust Reference Architecture v2.0 (7 Pillars)",
-        "description": "Rigorous automated assessment report verifying 100% satisfaction across User, Device, Network, Environment, Workload, Data, and Visibility pillars.",
+        "description": "Internal self-assessment report checking User, Device, Network, Environment, Workload, Data, and Visibility controls (not external ATO).",
         "has_sig": True,
     },
     {
@@ -446,8 +446,8 @@ class CMTLaboratorySubmittalPackager:
 
         self._log("-" * 80)
         if all_ok:
-            self._log("[SUCCESS] All 14 submittal artifacts, hashes, and ML-DSA-87 signatures 100% VERIFIED.")
-            self._log("The formal dossier is fully ready for CMT Laboratory evaluation and AO eMASS ingestion.")
+            self._log("[SUCCESS] All 14 submittal artifacts, digests, and ML-DSA-87 signatures verified.")
+            self._log("The submittal packet is packaged for external CMT Laboratory evaluation and AO review.")
         else:
             self._log("[FAIL] Submittal packet verification FAILED due to errors listed above.")
         self._log("=" * 80)

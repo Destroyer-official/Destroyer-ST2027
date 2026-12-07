@@ -5,15 +5,15 @@
 **Security Baseline:** NSA CNSA Suite 2.0, NIST FIPS 203 / FIPS 204, DoD Directive S-5210.41M, RFC 9171  
 **Classification:** UNCLASSIFIED // DEFENSE TECHNICAL RECORD  
 **Author:** Sovereign Defense Engineering Working Group  
-**Status:** Pre-Evaluation Production Ready (100% Machine-Checked Verification)
+**Status:** Controlled Pre-Evaluation Engineering Baseline (Software Modules & Unit Suites Verified; Not Lab-Accredited)
 
 ---
 
 ## Table of Contents
 1. [Phase G: Asynchronous Delay-Tolerant Networking (DTN) & 0-RTT Post-Quantum Mesh](#1-phase-g-asynchronous-delay-tolerant-networking-dtn--0-rtt-post-quantum-mesh)
-2. [Phase H: Post-Quantum Zero-Knowledge Identity Attestation (PQ-ZKP)](#2-phase-h-post-quantum-zero-knowledge-identity-attestation-pq-zkp)
-3. [Phase I: Tactical SDR DSSS LPI/LPD Physical Waveform Engine](#3-phase-i-tactical-sdr-dsss-lpilpd-physical-waveform-engine)
-4. [Phase J: Blinded Homomorphic Cross-Domain Guard (CJADC2 MLS)](#4-phase-j-blinded-homomorphic-cross-domain-guard-cjadc2-mls)
+2. [Phase H: Ring-Signature Identity Attestation (`bLSAG`)](#2-phase-h-post-quantum-zero-knowledge-identity-attestation-pq-zkp)
+3. [Phase I: Tactical SDR DSSS Baseband Waveform Engine](#3-phase-i-tactical-sdr-dsss-lpilpd-physical-waveform-engine)
+4. [Phase J: Keyed HMAC-Blinded Cross-Domain Guard (CJADC2 MLS)](#4-phase-j-blinded-homomorphic-cross-domain-guard-cjadc2-mls)
 5. [Phase K: Deductive Formal Code Contracts & Mathematical Proofs](#5-phase-k-deductive-formal-code-contracts--mathematical-proofs)
 6. [Phase L: Free-Space Optical (FSO) / Visual Air-Gap Fountain Transceiver](#6-phase-l-free-space-optical-fso--visual-air-gap-fountain-transceiver)
 7. [Unified Test & Verification Battery](#7-unified-test--verification-battery)

@@ -1,8 +1,8 @@
 //! Free-Space Optical (FSO) / Visual Air-Gap Fountain Transceiver (Phase L - Agent 12)
 //!
-//! Provides blast-door & SCIF glass isolation without physical copper or RF wires.
-//! Implements rateless Luby Transform (LT) / Raptor fountain codes with 60 FPS
-//! visual framing and TEMPEST Level A optical emission scrambling.
+//! Provides optical packet framing with rateless Luby Transform (LT) erasure coding
+//! and an LFSR (0x80000057) DC-balancing scrambler (software framing codec only;
+//! physical TEMPEST attenuation requires accredited optical/shielded enclosure hardware).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -322,7 +322,7 @@ impl FountainDecoder {
     }
 }
 
-/// Visual Air-Gap Diode Frame Transceiver (TEMPEST Level A)
+/// Visual Air-Gap Diode Frame Transceiver (software LT packet framing + LFSR DC balancing)
 pub struct VisualAirgapDiode;
 
 impl VisualAirgapDiode {

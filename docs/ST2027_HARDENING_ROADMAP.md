@@ -2,7 +2,7 @@
 
 **Basis:** NIST IR 8547 (2026), FIPS 203/204/205, CNSA 2.0, RFC 10024, RFC 9171, DoD S-5210.41M, and ePrint 2026/1467 (Crypto-Agility Readiness Score).
 
-**Status:** 100% Implemented, Mathematically Verified, and Integrated into Standalone Rust Core + Native Python Control Plane.
+**Status:** Pre-Evaluation Engineering Baseline — Implemented in Software and Automated Test Harnesses (Requires Physical Hardware / Accredited Lab Evaluation for Deployment).
 
 ---
 
@@ -12,17 +12,17 @@ All 12 advanced defense phases specified in the strategic hardening program are 
 
 | Phase | Strategic Domain | Implementation Modules | Verification Target | Status |
 | :---: | :--- | :--- | :--- | :---: |
-| **A** | **seL4 Microkit MILS Appliance** | `sel4_mils_appliance/`, `sovereign_sel4_appliance.py` | `pytest tests/test_sel4_mils_spec.py` | **OPERATIONAL** |
-| **B** | **Hardware Silicon Enclave (TPM/HSM)** | `rust_data_plane/src/hardware_enclave.rs`, `hardware_enclave_manager.py` | `pytest tests/test_hardware_enclave_custody.py` | **OPERATIONAL** |
-| **C** | **Multi-Assumption PQ Combiner** | `rust_data_plane/src/kex_combiner.rs`, `pqc_multi_assumption.py` | `pytest tests/test_pqc_multi_assumption_combiner.py` | **OPERATIONAL** |
-| **D** | **Decentralized Threshold MPC NC3** | `rust_data_plane/src/nc3_mpc.rs`, `nc3_threshold_mpc.py` | `pytest tests/test_nc3_threshold_mpc.py` | **OPERATIONAL** |
-| **E** | **Simplex Optical Diode & FEC** | `rust_data_plane/src/diode.rs`, `optical_diode_controller.py` | `pytest tests/test_optical_diode_fec.py` | **OPERATIONAL** |
-| **F** | **Chameleon Traffic Morpher** | `rust_data_plane/src/chameleon.rs`, `network/traffic_morpher.py` | `pytest tests/test_chameleon_traffic_morphing.py` | **OPERATIONAL** |
-| **G** | **Asynchronous DTN & 0-RTT Mesh** | `rust_data_plane/src/dtn_bundle.rs`, `network/dtn_mesh_router.py` | `pytest tests/test_dtn_zero_rtt_mesh.py` | **OPERATIONAL** |
-| **H** | **PQ Zero-Knowledge Identity (PQ-ZKP)** | `rust_data_plane/src/pq_zkp.rs`, `identity/pq_zkp_verifier.py` | `pytest tests/test_pq_zkp_identity.py` | **OPERATIONAL** |
-| **I** | **Tactical SDR DSSS LPI/LPD Engine** | `rust_data_plane/src/sdr_dsss.rs`, `tactical_sdr_controller.py` | `pytest tests/test_sdr_dsss_waveforms.py` | **OPERATIONAL** |
-| **J** | **Blinded Cross-Domain Guard (MLS)** | `rust_data_plane/src/blinded_cds.rs`, `cjadc2_blinded_guard.py` | `pytest tests/test_blinded_cross_domain_guard.py` | **OPERATIONAL** |
-| **K** | **Deductive Formal Code Contracts** | `rust_data_plane/src/formal_proofs.rs`, `scripts/verify_mathematical_contracts.py` | `pytest tests/test_formal_code_contracts.py` | **OPERATIONAL** |
+| **A** | **seL4 Microkit MILS Spec & Model** | `sel4_mils_appliance/`, `sovereign_sel4_appliance.py` | `pytest tests/test_sel4_mils_spec.py` | **SPEC / MODEL** |
+| **B** | **Hardware Silicon Enclave (TPM/HSM)** | `rust_data_plane/src/hardware_enclave.rs`, `hardware_enclave_manager.py` | `pytest tests/test_hardware_enclave_custody.py` | **HW-DEPENDENT** |
+| **C** | **Multi-Assumption PQ Combiner** | `rust_data_plane/src/kex_combiner.rs`, `pqc_multi_assumption.py` | `pytest tests/test_pqc_multi_assumption_combiner.py` | **IMPLEMENTED** |
+| **D** | **Decentralized Threshold MPC NC3** | `rust_data_plane/src/nc3_mpc.rs`, `nc3_threshold_mpc.py` | `pytest tests/test_nc3_threshold_mpc.py` | **IMPLEMENTED** |
+| **E** | **Simplex Optical Diode & FEC** | `rust_data_plane/src/diode.rs`, `optical_diode_controller.py` | `pytest tests/test_optical_diode_fec.py` | **HW-DEPENDENT** |
+| **F** | **Chameleon Traffic Morpher** | `rust_data_plane/src/chameleon.rs`, `network/traffic_morpher.py` | `pytest tests/test_chameleon_traffic_morphing.py` | **IMPLEMENTED** |
+| **G** | **Asynchronous DTN & 0-RTT Mesh** | `rust_data_plane/src/dtn_bundle.rs`, `network/dtn_mesh_router.py` | `pytest tests/test_dtn_zero_rtt_mesh.py` | **IMPLEMENTED** |
+| **H** | **Ring-Signature Identity (`bLSAG`)** | `rust_data_plane/src/pq_zkp.rs`, `identity/pq_zkp_verifier.py` | `pytest tests/test_pq_zkp_identity.py` | **CLASSICAL bLSAG** |
+| **I** | **Tactical SDR DSSS Waveform Codec** | `rust_data_plane/src/sdr_dsss.rs`, `tactical_sdr_controller.py` | `pytest tests/test_sdr_dsss_waveforms.py` | **HW-DEPENDENT** |
+| **J** | **Keyed HMAC-Blinded CDS Guard** | `rust_data_plane/src/blinded_cds.rs`, `cjadc2_blinded_guard.py` | `pytest tests/test_blinded_cross_domain_guard.py` | **IMPLEMENTED** |
+| **K** | **Deductive Formal Code Contracts** | `rust_data_plane/src/formal_proofs.rs`, `scripts/verify_mathematical_contracts.py` | `pytest tests/test_formal_code_contracts.py` | **IMPLEMENTED** |
 | **L** | **Free-Space Optical (FSO) Transceiver** | `rust_data_plane/src/fso_transceiver.rs`, `hardware/visual_airgap_diode.py` | `pytest tests/test_visual_airgap_transceiver.py` | **OPERATIONAL** |
 
 ---

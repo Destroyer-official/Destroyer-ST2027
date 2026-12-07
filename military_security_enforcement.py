@@ -4,8 +4,8 @@ ST2027 CRYPTOGRAPHIC POLICY ENFORCEMENT ENGINE
 
 OPERATIONAL CONTEXT:
   Invoked during runtime initialization and session negotiation to strictly gate
-  cryptographic primitive selection. Enforces CNSA Suite 2.0 and FIPS 140-3 Level 4
-  baselines with absolute fail-closed semantics.
+  cryptographic primitive selection. Enforces CNSA Suite 2.0 algorithm parameters
+  with fail-closed validation (not externally CMVP-certified).
 
 STANDARDS & SPECIFICATIONS:
   - NIST FIPS 203: ML-KEM-1024 post-quantum key encapsulation

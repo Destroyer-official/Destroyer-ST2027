@@ -221,7 +221,7 @@ def sign_and_export_crypto_agility_audit(engine: CryptoAgilityEngine,
             "metrics": {
                 "migrations_committed": engine.migrations_committed,
                 "downgrade_attempts_blocked": engine.downgrade_attempts_blocked,
-                "zero_downtime_guaranteed": True,
+                "in_band_migration_supported": True,
             },
             "migration_history": engine.migration_history[-20:],
         }

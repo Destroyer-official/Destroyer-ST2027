@@ -330,8 +330,10 @@ class UnifiedSecurePipeline:
             plaintext: The raw plaintext bytes to protect.
             ratchet: The initialized Double Ratchet instance.
             msg_type: Message type tag (MSG, FILE, NC3).
-            stealth: If True, eliminates cleartext wire magic headers (DPI-immune).
-                     Defaults to True in production/military mode or when P2P_STEALTH_FRAMING=1.
+            stealth: If True, omits cleartext outer pipeline magic headers (reduces
+                     fixed-signature exposure; note that transport-layer shaping and Tor/mixnet
+                     routing govern traffic-analysis bounds). Defaults to True in production/military
+                     mode or when P2P_STEALTH_FRAMING=1.
 
         Returns:
             The fully sealed multi-layer ciphertext.
@@ -357,7 +359,7 @@ class UnifiedSecurePipeline:
             )
 
             if is_stealth:
-                # STEALTH MODE: Zero cleartext wire headers (DPI and SIGINT flow-correlation immune)
+                # Headerless stealth mode: encrypt pipeline metadata inside inner AEAD envelope before padding
                 # Pipeline header is encapsulated INSIDE the inner AEAD envelope before padding
                 payload_to_protect = self._wrap_header(msg_type, plaintext)
                 padded = self._quantize_pad(payload_to_protect)

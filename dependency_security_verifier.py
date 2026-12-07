@@ -8,7 +8,8 @@ Operational Context:
                (oqs.dll, libsodium.dll) across secure_transmit_2027.py and tests.
     What Used:  Ed25519 digital signatures, embedded SHA-384 / SHA3-512 cryptographic digests,
                PE/COFF binary structural validation, and version floor gates.
-    Standards:  NIST SP 800-218 (SSDF), FIPS 140-3 Level 3 Software Security, SLSA Level 3+.
+    Standards:  Aligned with NIST SP 800-218 (SSDF) and SLSA supply-chain pinning concepts
+                (verifies SHA-384 / SHA3-512 digests and Ed25519 binary signatures; not CMVP-certified).
     Fail-Closed: Halts execution immediately (raises DependencySecurityError) if signature,
                hash, or version floor check fails. Test fallbacks strictly prohibited.
 

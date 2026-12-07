@@ -1619,13 +1619,13 @@ class EnhancedUserManager:
             'private_key': private_key_b64,
             'created_at': datetime.now().isoformat(),
             'last_login': datetime.now().isoformat(),
-            'security_level': 'MILITARY_GRADE_EPHEMERAL',
+            'security_level': 'EPHEMERAL_LAB',
             'is_ephemeral': True
         }
         self.is_ephemeral = True
         os.environ['P2P_EPHEMERAL_MODE'] = '1'
         print(f"\n[PASS] Ephemeral Tactical Identity active: {username}")
-        print("[SECURE] ZERO disk storage: Profile and keys exist purely in locked RAM and are wiped on exit.")
+        print("[SECURE] Ephemeral mode: no profile saved to disk (deterministic memory zeroization requires native Rust secure-transmit).")
         return True
 
     def _derive_key(self, passphrase: str, salt: bytes) -> bytes:
@@ -12636,9 +12636,9 @@ class SecureP2PChat:
 
     def _initialize_quantum_resistance(self):
         """
-        Initialize quantum resistance future-proofing features.
+        Initialize secondary PQC multi-algorithm support module.
 
-        This adds additional quantum-resistant algorithms and hybrid approaches:
+        Configures legacy hybrid compatibility wrappers and SLH-DSA backup paths:
         1. SPHINCS+ as a backup post-quantum signature scheme
         2. Hybrid key derivation combining multiple PQ algorithms
         3. Support for NIST's newest PQC standards as they become available
@@ -12647,7 +12647,7 @@ class SecureP2PChat:
             # Get the quantum resistance module
             self.quantum_resistance = secure_key_manager.get_quantum_resistance()
 
-            # Enhanced quantum resistance with future-proofing in hybrid_kex
+            # Initialize multi-algorithm PQC helper in hybrid_kex
             self.hybrid_kex.enhance_quantum_resistance()
 
             # Check supported algorithms
@@ -15682,7 +15682,7 @@ class TacticalP2PNode:
             return {"tpm_available": False, "status": f"UNAVAILABLE: {e}"}
 
     def emergency_zeroize(self, trigger: str = "OPERATOR_INITIATED", reason: str = "") -> bool:
-        """Step 4: Execute FIPS 140-3 Level 4 circuit-level zeroization and NIST SP 800-88 / DoD 5220.22-M 3-pass wipe."""
+        """Step 4: Terminate transport subprocesses and execute NIST SP 800-88 / DoD 5220.22-M 3-pass file wipe."""
         print(f"\n{BOLD}{RED}[{self.name} EMERGENCY ZEROIZATION INITIATED (Trigger: {trigger})]{RESET}")
         if self.channel_proc:
             try:
@@ -16206,7 +16206,7 @@ def run_interactive_terminal(role: str, bind: str, peer: str, name: str,
         ("/lpd", "Display Low Probability of Detection & Interception (LPD/LPI) telemetry"),
         ("/mesh", "Display serverless self-healing dark overlay mesh status & Merkle digest"),
         ("/ca", "Display military Root Certificate Authority trust anchor and status"),
-        ("/tamper <trigger>", "Trigger instant FIPS 140-3 Level 4 physical circuit zeroization"),
+        ("/tamper <trigger>", "Trigger process teardown and NIST SP 800-88 state/key wipe"),
         ("/status", "Display cryptographic posture, telemetry, packets, and Shannon entropy"),
         ("/zeroize", "Execute NIST SP 800-88 3-pass hardware sanitization & exit"),
         ("/help", "Show this command manual"),

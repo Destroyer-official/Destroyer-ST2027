@@ -12,8 +12,9 @@ Core Architectural Invariants:
        (default 20 Hz / 50.0 ms interval).
      - When application queues are idle, emits cryptographically indistinguishable
        synthetic cover cells (Type 0xFF chaff).
-     - Wire profile remains 100% constant 24/7/365, defeating Global Passive
-       Adversary (GPA) traffic flow correlation.
+     - Constant-rate emission masks localized packet-size and timing side channels
+       (subject to the Anonymity Trilemma against an omniscient Global Passive
+       Adversary observing both endpoints).
 """
 
 from __future__ import annotations

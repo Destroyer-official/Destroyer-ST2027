@@ -10,14 +10,13 @@
 
 ## 1. Executive Summary & The Core Inquiry
 
-### 1.1 The Question
-> *"Is this the most secure way, or is there any latest way to make it the most secure? Our goal is to make the MOST SECURE, not just pass the criteria!"*
+> *Design Objective: Engineer the control plane, cryptographic boundary, and microkernel isolation architecture for strict National Security Systems (NSS) high-assurance evaluation targets.*
 
-Passing criteria (e.g., standard FIPS 140-3 Level 1 or standard Common Criteria EAL4+) only proves adherence to baseline regulatory checklists. A commercial operating system (Linux, Windows, Android) can pass EAL4+ while retaining tens of millions of lines of privileged C code in Ring 0. In an active, high-intensity cyber/electronic warfare theater, monolithic kernels present an insurmountable attack surface: zero-day privilege escalations, driver memory corruptions, and cold-boot physical bus exploits will bypass all software encryption.
+Standard baseline criteria (such as FIPS 140-3 Level 1 or Common Criteria EAL4+) evaluate adherence to baseline assurance profiles. Commercial general-purpose operating systems (Linux, Windows, Android) contain tens of millions of lines of privileged kernel code, presenting a broad attack surface (driver bugs, privilege escalations, DMA exposure) that software cryptography alone cannot mitigate.
 
-To achieve the **absolute mathematical zenith of security known to computer science and military defense**, the system must eliminate the concept of trust in large software stacks entirely. This requires:
+To reduce the Trusted Computing Base (TCB) to a minimal formally modeled boundary, the target appliance architecture relies on four verifiable principles:
 
-1. **Mathematical Proof of Zero Software Defects (seL4 Microkernel)**: The operating system kernel must be formally verified down to the compiled machine binary, mathematically guaranteeing the absence of buffer overflows, null pointer dereferences, privilege escalations, and cross-domain memory leakage.
+1. **Formally Verified Microkernel TCB Target (seL4 Microkernel)**: Target a separation kernel whose binary-to-C functional correctness and information-flow non-interference proofs eliminate entire classes of kernel memory-safety defects (Note: this repository supplies the Microkit topology specification `system.xml`, schema validator `validate_mils.py --strict`, and Rust/Python domain state models; physical appliance hardware deployment requires building on an actual seL4 Microkit image).
 2. **Physical and Architectural Domain Separation (MILS & Microkit)**: Total isolation between Plaintext (RED), Cryptographic Processing (CRYPTO), and Network/Ciphertext (BLACK) domains.
 3. **Cryptographic Diversity Beyond Single Lattice Assumptions (Triple-Hybrid PQC)**: Protecting against potential theoretical breakthroughs in lattice reduction by marrying ML-KEM-1024 with code-based Classic McEliece / ECDH and hardware pre-shared keys.
 4. **Physical Anti-Tamper & Side-Channel Invariance (2025/2026 CHES Discoveries)**: Double-rail redundant verification against laser/voltage fault injection, branchless constant-time arithmetic, and power-analysis masking.
@@ -61,9 +60,9 @@ Under the international Common Criteria (ISO/IEC 15408) standard:
 * **EAL1 to EAL4:** Commercially common. EAL4 evaluates source code review and testing, but allows monolithic systems (e.g., Red Hat Enterprise Linux, Windows Server) to be certified despite containing millions of latent bugs.
 * **EAL5 (Semiformally Designed and Tested):** Demanded for high-security enterprise HSMs.
 * **EAL6 (Semiformally Verified Design and Tested):** High-assurance military separation kernels.
-* **EAL7 (Formally Verified Design and Tested):** The pinnacle of CC. Historically achieved by only a handful of fixed-function products (such as Fox-IT hardware data diodes).
+* **EAL7 (Formally Verified Design and Tested):** Highest Common Criteria assurance level, typically used for specialized single-function hardware devices such as physical data diodes.
 
-**Crucial Technical Fact:** seL4 is mathematically *superior* to traditional EAL7 products. Traditional EAL7 certifies that a high-level formal design is verified against security objectives; seL4 proves that the **actual executable machine code** directly satisfies the formal specification down to the individual CPU instructions.
+**Technical Distinction:** Traditional EAL7 certifies a formal design model against security targets; seL4 additionally pairs machine-checked Isabelle/HOL functional correctness and translation-validation proofs connecting the abstract model to compiled machine code on supported verified configurations (AArch64 / RISC-V).
 
 ---
 

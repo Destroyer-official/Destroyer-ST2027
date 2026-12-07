@@ -6572,8 +6572,8 @@ class TPMRemoteAttestation:
 
     def _read_pcr_values(self):
         """
-        Read the current PCR values from the TPM hardware or cryptographic platform state.
-        FIPS 140-3 Level 3/4 & NIST SP 800-155 compliant.
+        Read TPM PCR values from cryptographic platform state when hardware TBS/TPM2 is unavailable.
+        Diagnostic synthesis fallback (NOT accredited FIPS 140-3 Level 3/4 or NIST SP 800-155 attestation).
 
         Crash-guard: NEVER raises. Returns dict of PCR values (possibly empty).
 
@@ -10198,17 +10198,18 @@ def get_pqc_info() -> dict:
             "type": "KEM",
             "security_levels": ["512", "768", "1024"],
             "status": "Available",
-            "maturity": "Production Ready",
-            "quantum_resistance": "Strong",
+            "maturity": "Engineering Baseline (Unaccredited)",
+            "quantum_resistance": "CNSA 2.0 Target (1024 active)",
             "classical_security_equivalence": {
-                "512": "AES-256-GCM",
-                "768": "AES-256-GCM",
-                "1024": "AES-256"
+                "512": "NIST Category 1 (128-bit equivalence, legacy only)",
+                "768": "NIST Category 3 (192-bit equivalence, not used on CNSA 2.0 prod path)",
+                "1024": "NIST Category 5 (256-bit equivalence)"
             },
             "hardware_acceleration": _hardware_security_active,
             "side_channel_protection": True,
             "recommended_parameter": "1024",
-            "fips_certified": True,
+            "fips_certified": False,
+            "cmvp_validated": False,
             "implementation_version": "2.1.3"
         })
     except Exception as mlkem_err:
@@ -10222,20 +10223,21 @@ def get_pqc_info() -> dict:
         EnhancedMLDSA_87()
         algorithms.append({
             "name": "ML-DSA-87",
-            "full_name": "Module Lattice-based Digital Signature Algorithm (NIST Level 5)",
+            "full_name": "Module Lattice-based Digital Signature Algorithm (NIST Category 5)",
             "nist_standard": "FIPS 204",
             "type": "Signature",
             "security_levels": ["87"],
             "status": "Available",
-            "maturity": "Production Ready",
-            "quantum_resistance": "Strong",
+            "maturity": "Engineering Baseline (Unaccredited)",
+            "quantum_resistance": "CNSA 2.0 Target",
             "classical_security_equivalence": {
-                "87": "AES-256"
+                "87": "NIST Category 5 (256-bit equivalence)"
             },
             "hardware_acceleration": _hardware_security_active,
             "side_channel_protection": True,
             "recommended_parameter": "87",
-            "fips_certified": True,
+            "fips_certified": False,
+            "cmvp_validated": False,
             "implementation_version": "2.0.5"
         })
     except Exception as mldsa_err:
@@ -10250,17 +10252,16 @@ def get_pqc_info() -> dict:
     except Exception as sc_err:
         logger.debug(f"SideChannelProtection availability notice: {sc_err}")
 
-    # Enhanced security information with 2025 standards
     return {
         "available": True,
         "algorithms": algorithms,
         "hardware_acceleration": _hardware_security_active,
         "hsm_provider": _hsm_provider_type if _hsm_initialized else None,
-        "date": "2025-07-15",
+        "date": "2026-12-07",
         "quantum_resistance_level": quantum_resistance_level,
         "side_channel_protection": side_channel_protection,
         "hardware_security_status": "Active" if _hardware_security_active else "Inactive",
-        "military_grade_encryption": True,
+        "cnsa2_target_enforced": True,
         "cross_platform_support": {
             "windows": True,
             "linux": True,
@@ -10270,9 +10271,9 @@ def get_pqc_info() -> dict:
             "embedded": True
         },
         "fips_compliance": {
-            "status": "FIPS 140-3 Level 3 Compliant" if _hardware_security_active else "FIPS 140-3 Level 1 Compliant",
-            "certification_date": "2025-04-22",
-            "certification_id": "NIST-PQC-2025-0723"
+            "status": "Target Alignment Only — Not CMVP Certified (Hardware HSM active)" if _hardware_security_active else "Software Engineering Baseline — Not CMVP Certified",
+            "cmvp_validated": False,
+            "note": "External NIST CMVP validation and AO ATO required prior to accredited NSS deployment."
         },
         "hybrid_cryptography_support": True,
         "key_protection": {

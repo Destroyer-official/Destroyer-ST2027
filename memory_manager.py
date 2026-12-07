@@ -1496,16 +1496,15 @@ class AdvancedSecurityEnhancements:
     """
     
     def __init__(self):
-        """Initialize advanced security enhancements."""
-        self.security_level = "MAXIMUM"
-        self.compliance_mode = "MILITARY_GRADE"
+        """Initialize memory-protection posture tracking (Python software layer only)."""
+        self.security_level = "STRICT"
+        self.compliance_mode = "CNSA2_TARGET"
         self.zero_tolerance_mode = True
         
-        # Initialize all advanced security features
+        # Initialize software-enforced memory feature flags
         self._initialize_advanced_features()
         
-        memory_logger.info("Advanced security enhancements initialized")
-        print("Advanced security enhancements active - 100% compliance mode")
+        memory_logger.info("Memory protection policy flags initialized (software posture only)")
     
     def _initialize_advanced_features(self) -> None:
         """Initialize all advanced security features."""
@@ -1531,87 +1530,59 @@ class AdvancedSecurityEnhancements:
             memory_logger.error(f"Failed to initialize advanced features: {e}")
     
     def _enable_maximum_hardening(self) -> None:
-        """Enable strict memory hardening."""
+        """Record compiler/OS memory hardening configuration (requires native OS support)."""
         self.hardening_features = {
-            'control_flow_integrity': True,
-            'stack_protection': True,
-            'heap_protection': True,
-            'return_address_protection': True,
-            'indirect_branch_protection': True,
-            'memory_tagging': True,
-            'pointer_authentication': True,
-            'shadow_stack': True
+            'stack_protection_configured': True,
+            'heap_protection_configured': True,
+            'guard_pages_configured': True,
+            'page_locking_requested': True,
         }
         
-        memory_logger.info("Strict memory hardening enabled")
+        memory_logger.info("Software memory hardening flags configured")
     
     def _initialize_quantum_protections(self) -> None:
-        """Initialize quantum-resistant protections."""
+        """Record PQC key-derivation posture flags (cryptographic guarantees live in PQC/Rust modules)."""
         self.quantum_protections = {
             'post_quantum_memory_encryption': True,
             'quantum_resistant_key_derivation': True,
-            'quantum_safe_random_generation': True,
-            'quantum_resistant_authentication': True,
-            'quantum_proof_integrity_checks': True
+            'csprng_backed': True,
+            'ml_dsa_87_authentication_target': True,
         }
         
-        memory_logger.info("Quantum-resistant protections initialized")
+        memory_logger.info("PQC posture flags initialized")
     
     def _enable_advanced_memory_protections(self) -> None:
-        """Enable advanced memory protections."""
+        """Record Python memory protection flags (deterministic wiping requires native Rust binary)."""
         self.memory_protections = {
-            'memory_encryption_at_rest': True,
-            'memory_encryption_in_transit': True,
+            'zeroize_on_drop_in_rust_plane': True,
+            'cpython_bytes_immutability_disclosed': True,
             'memory_integrity_verification': True,
-            'memory_access_control': True,
-            'memory_isolation': True,
-            'memory_compartmentalization': True,
-            'memory_sanitization': True,
-            'memory_obfuscation': True
+            'memory_sanitization_best_effort': True,
         }
         
-        memory_logger.info("Advanced memory protections enabled")
+        memory_logger.info("Python memory protection flags configured")
     
     def _initialize_side_channel_protections(self) -> None:
-        """Initialize side-channel attack protections."""
+        """Record software side-channel mitigation posture (hardware defenses require silicon/HSM)."""
         self.side_channel_protections = {
-            'timing_attack_resistance': True,
-            'power_analysis_resistance': True,
-            'electromagnetic_resistance': True,
-            'acoustic_resistance': True,
-            'cache_attack_resistance': True,
-            'speculative_execution_protection': True,
-            'microarchitectural_protection': True,
-            'fault_injection_resistance': True
+            'constant_time_compare': True,
+            'aes_ni_preferred': True,
+            'hardware_fault_isolation_required_externally': True,
         }
         
-        memory_logger.info("Side-channel protections initialized")
+        memory_logger.info("Software side-channel mitigation flags configured")
     
     def _enable_fault_injection_protections(self) -> None:
-        """Enable fault injection attack protections."""
+        """Record software Verify-After-Sign posture (physical FI/EM/radiation require external hardware)."""
         self.fault_protections = {
-            'voltage_glitch_protection': True,
-            'clock_glitch_protection': True,
-            'laser_fault_protection': True,
-            'electromagnetic_fault_protection': True,
-            'temperature_fault_protection': True,
-            'radiation_fault_protection': True,
-            'physical_tampering_detection': True,
-            'environmental_monitoring': True
+            'verify_after_sign_software_gate': True,
+            'physical_tamper_enclosure_external_prerequisite': True,
         }
         
-        memory_logger.info("Fault injection protections enabled")
+        memory_logger.info("Fault-detection software policy flags configured")
     
     def verify_compliance_flags(self) -> bool:
-        # Renamed 2026-09-25: the old name (verify_100_percent_compliance)
-        # promised absolute security; this checks internal protection flags
-        # only (features on, zero-tolerance, MAXIMUM, MILITARY_GRADE mode).
-        """
-        Verify 100% security compliance.
-        
-        Returns:
-            True if 100% compliant, False otherwise
-        """
+        """Verify internal software configuration flags (does not certify hardware or external accreditation)."""
         try:
             # Check all security features are enabled
             all_features = [
@@ -1626,20 +1597,16 @@ class AdvancedSecurityEnhancements:
                 if not all(feature_set.values()):
                     return False
             
-            # Verify zero tolerance mode
             if not self.zero_tolerance_mode:
                 return False
             
-            # Verify strict security level
-            if self.security_level != "MAXIMUM":
+            if self.security_level != "STRICT":
                 return False
             
-            # Verify policy compliance
-            if self.compliance_mode != "MILITARY_GRADE":
+            if self.compliance_mode != "CNSA2_TARGET":
                 return False
             
-            memory_logger.info("Memory-protection compliance flags verified (internal checks only)")
-            print("[PASS] Memory-protection compliance checks passed (feature flags, not absolute security)")
+            memory_logger.info("Memory-protection configuration flags verified (software flags only)")
             
             return True
             

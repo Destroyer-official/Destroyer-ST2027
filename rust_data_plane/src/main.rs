@@ -8304,7 +8304,7 @@ fn cmd_auth_tpm_seal(args: &[String]) {
     if let Some(seed_file) = in_seed_opt {
         let (guard, _) = load_key_material(&["--key-file".to_string(), seed_file.clone()]);
         seed.copy_from_slice(guard.as_bytes());
-        // 3-pass DoD zeroize + purge plaintext seed file for zero-disk security guarantee
+        // 3-pass overwrite + unlink of temporary plaintext seed file (SSD wear leveling limitations apply)
         let _ = destroyer_core::purge::purge_file(&seed_file);
     } else if let Some(hex) = get_flag(args, "--seed-hex") {
         let bytes = decode_hex(&hex).unwrap_or_else(|e| fail(e));

@@ -1,10 +1,11 @@
 """
-CJADC2 Blinded Homomorphic Cross-Domain Guard (Phase J - Agent 10)
-DoD 5200.01 / CNSSI 1253 Bell-LaPadula Multilevel Security (MLS) Enforcement.
+CJADC2 Keyed-Blinded Cross-Domain Guard (Phase J - Agent 10)
+DoD 5200.01 / CNSSI 1253 Bell-LaPadula Multilevel Security (MLS) Model.
 
-Eliminates plaintext exposure in Cross-Domain Guards between CJADC2 enclaves.
-Evaluates Bell-LaPadula clearance dominance and dirty-word / regex signatures
-directly on homomorphically blinded representations without decrypting ciphertexts.
+Evaluates Bell-LaPadula clearance dominance on SHA-256 hash-committed
+classification levels/compartments and matches prohibited dictionary terms
+using keyed HMAC-SHA256 trapdoor tokens without exposing plaintext payload
+ciphertexts to the guard (keyed HMAC matching only; not FHE or regex).
 """
 
 from __future__ import annotations

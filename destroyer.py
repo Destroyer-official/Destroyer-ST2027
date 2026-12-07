@@ -561,7 +561,7 @@ def run_cmt_submittal_audit():
     packager_script = ROOT / "scripts" / "package_cmt_laboratory_submittal.py"
     res = subprocess.run([sys.executable, str(packager_script), "--package"])
     if res.returncode == 0:
-        print(f"\n{BOLD}{GREEN}[SUCCESS] CMT Laboratory & AO Submittal Dossier packaged and verified with 100% cryptographic integrity.{RESET}\n", flush=True)
+        print(f"\n{BOLD}{GREEN}[SUCCESS] CMT Laboratory & AO Submittal Dossier packaged and ML-DSA-87 digest-verified (requires external lab accreditation).{RESET}\n", flush=True)
     else:
         print(f"\n{BOLD}{RED}[FAILURE] CMT Laboratory & AO Submittal Dossier packaging or verification encountered errors (exit code {res.returncode}).{RESET}\n", flush=True)
 

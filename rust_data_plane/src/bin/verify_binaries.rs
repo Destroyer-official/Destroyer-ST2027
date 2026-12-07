@@ -1,7 +1,8 @@
 //! Standalone Pre-Flight Binary Integrity Verifier (Out-of-Process Trust Anchor)
 //! ==============================================================================
-//! Enforces SLSA Level 3+ supply chain integrity by independently verifying native
-//! DLL cryptographic digests before any Python or runtime processes are spawned.
+//! Verifies pinned SHA-384 and SHA3-512 cryptographic digests of native DLLs
+//! before any Python or runtime processes are spawned (supply-chain integrity check;
+//! digest pinning only, not external SLSA provenance).
 //! Eliminates in-process circular verification dependencies (Finding F-04 / Blocker B-03).
 
 use sha2::{Digest, Sha384};
@@ -96,7 +97,7 @@ fn main() {
 
     if oqs_ok && sodium_ok {
         println!("==============================================================================");
-        println!("[SUCCESS] ALL CRITICAL NATIVE DEPENDENCIES VERIFIED (100% CLEAN)");
+        println!("[PASS] ALL PINNED NATIVE DEPENDENCIES VERIFIED");
         println!("==============================================================================");
         exit(0);
     } else {

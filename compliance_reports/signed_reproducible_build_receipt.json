@@ -1,5 +1,5 @@
 {
-  "timestamp_utc": "2026-12-06T09:45:02.568023+00:00",
+  "timestamp_utc": "2026-12-07T16:20:27.022789+00:00",
   "verification_standard": "Reproducible Build / NIST SP 800-161 / FIPS 140-3 (SLSA L3 CI target per R28)",
   "binaries": {
     "oqs.dll": {
@@ -27,32 +27,32 @@
   },
   "core_modules": {
     "platform_hsm_interface.py": {
-      "size_bytes": 531730,
-      "sha3_512": "7bdc062e7ba86a838264ee499f7d691d8425f781b0ff50afb25676b6e2f7fa3e75500ff8a1b7044644d3e997358f1410e24894b4f8a14dee37f98b36dbceb3ba"
+      "size_bytes": 532655,
+      "sha3_512": "4843db66e3068e47d44d0753727a5bb54cffe77461ef1e3f7b2598f5371ad287358e95a106aabcb4514713f0eb61242e5cac66b42ba485eadbb5eae7beea5064"
     },
     "cnsa2_policy_engine.py": {
       "size_bytes": 36085,
       "sha3_512": "7f2d5b408815ff058904aaeae481a6ae78e5a61c733ecdea68df21b12d016c0f5a13ad94a4a8e1033f6669ca97c14aa63119995c2de9f26704558329a1597967"
     },
     "audit_logging_system.py": {
-      "size_bytes": 55618,
-      "sha3_512": "e80c0a4064214c67f6cd9616e92ec293b583ce8f44433dec95ef8dc88966724240550eb9f05ff8db1d9d8b4e485c725935cc44531b50bafb22737cfc1e800dce"
+      "size_bytes": 56366,
+      "sha3_512": "bad81b76afd48d5dcfa4ecd3f30533ad28ad7ab0d332d6eff3d7704f36ebc9db064a7d7ec862a212f4408d13953aaea5bc56ecd4a082550befaa9a82249c0bcd"
     },
     "pqc_algorithms.py": {
-      "size_bytes": 342793,
-      "sha3_512": "a4dff6dc7484052faf61619fdfbf46a9f471a05c3683ec3abdedc330485b9268c032b85cccac470195c9995928aaca4183468a4733961d081b484c6a171de358"
+      "size_bytes": 343145,
+      "sha3_512": "c673e87f9900ba8f91b7419453ef8bd43f8bdefe196452ef27adb112eb386b1b988230cff3fdd690efb4ac984f069d056d54db93ab9a1af480fe7997685d6eec"
     },
     "metadata_resistance.py": {
-      "size_bytes": 35215,
-      "sha3_512": "043058c179058d93b845951420b2d30c8ab09e7b5ce0aa07ad9c518305615d195214f1c406ff86f81f8baa30dc7f5fb583a999d9560020851b087d8d8035c198"
+      "size_bytes": 36190,
+      "sha3_512": "3dc560207db348b7357509781fb3ea5ac3f1585f1d6756e162806d2c704748356c3ff4f59e120d7e64051647350066d2d3e8d9007c402283125ff557a0e040de"
     },
     "network_adversary_resistance.py": {
       "size_bytes": 60868,
       "sha3_512": "ea2966c8df71a3ba1540e2ff872fcc93621e1b31d9dca223f802fd9e82bb5b423c26e84bec2513e10b51c0412df7ada0d8e42343c2c92101a6b6a172709f642e"
     },
     "secure_p2p.py": {
-      "size_bytes": 951396,
-      "sha3_512": "6711f79981a9d4cd488ff860a7446b5c4bd54f9d834ba8129d15f50e994a7ba1f5a0325292499e5270adb511bbac9f73c260017d70ff58326ac6de0f84a31398"
+      "size_bytes": 954311,
+      "sha3_512": "bed9defa807152162d5eb0bfd243b25025974b1ad42f6a301148655ee78aae25f51ac87f0ab58443c59fadf60388485a5a93e32015f9a753fb50745cfbbf44e6"
     }
   },
   "sbom_status": {
@@ -65,34 +65,34 @@
     "trusted_anchor_verified": true
   },
   "overall_status": "PASS",
-  "source_tree_merkle_root": "63510adec95d58b5c959124b98cde9438d9f8672a99bc3b98b076df3236b016e0c53bd3c6617652a155aa16174b28100c4a2ab89adb239396c430ffa23145868",
-  "full_source_merkle_root": "4cf4deb84d988298db6c80c090d154b12334b587cbdb7835acaf7d95be5216e7ae50534548f3138324aa6b2494f2514e11b40d7cbd8e29d5e9283af564be26f8",
+  "source_tree_merkle_root": "1b14f994ef6704ef60195070f20c0dbdec91f144584df09903ecf4dcf662e1e333f11b65afb4ee99735244ae748507bd47b3f6b029ce5cc41f8d9e83c28ca020",
+  "full_source_merkle_root": "66564c075246e21a4953dd73d35908db8b508220dc62be6e8afcce3db127f31fcee5f67f2c3d953800e75d30614c6abe8659779a4d584de3839e9d2f5e08e588",
   "full_source_file_count": 63,
   "full_source_scope_description": "Authoritative Sovereign Data Plane (55 pure Rust modules) + Python Core Security Engine + Production Configuration",
   "critical_modules_manifest": {
     "secure_transmit_2027.py": {
-      "expected_sha3_512": "642c68da1594d7e3010aee9bccf6f3c830c07a80b993c7aeaf37b0bf9959a714d95c62aa6d5a31869bea115632c16c1e7ac2b69ff188c3544997024238a9e2a7",
-      "actual_sha3_512": "642c68da1594d7e3010aee9bccf6f3c830c07a80b993c7aeaf37b0bf9959a714d95c62aa6d5a31869bea115632c16c1e7ac2b69ff188c3544997024238a9e2a7",
+      "expected_sha3_512": "9c347b3612b849b97827c2970bab69c1dc33efe06869293c5bd8d6de918687b29b809e9a7fc48d067292eeddd73258be4f49f7c6a65a0ce91f0e243c1f5b4ae4",
+      "actual_sha3_512": "9c347b3612b849b97827c2970bab69c1dc33efe06869293c5bd8d6de918687b29b809e9a7fc48d067292eeddd73258be4f49f7c6a65a0ce91f0e243c1f5b4ae4",
       "matched": true
     },
     "rust_data_plane/src/main.rs": {
-      "expected_sha3_512": "27fe3cdc81ee54cc05766f666db1eb83d42b28a3cd3c8db46da92c829454ea9976298d3f891180b7f37c8c01799659329d61821e638b1c85c740fd701b410240",
-      "actual_sha3_512": "27fe3cdc81ee54cc05766f666db1eb83d42b28a3cd3c8db46da92c829454ea9976298d3f891180b7f37c8c01799659329d61821e638b1c85c740fd701b410240",
+      "expected_sha3_512": "d0e6b3b2857b0fc97e7d2672685bf6ef4981c540c26a9301d5e971480d498f1e58ce8bf6a0bf3228c59015c551f9f1e93143e7de559e184aa8b0f195579b58b8",
+      "actual_sha3_512": "d0e6b3b2857b0fc97e7d2672685bf6ef4981c540c26a9301d5e971480d498f1e58ce8bf6a0bf3228c59015c551f9f1e93143e7de559e184aa8b0f195579b58b8",
       "matched": true
     },
     "ts_runtime.py": {
-      "expected_sha3_512": "36dbbda4f04e298612eeadf65d90d1ce86ea59eb36e9f2dfded4dad2cd987073b4292c8e94b310895c7d1cb13131db5cdeda0540077528f3bd4a15fdf73d91cd",
-      "actual_sha3_512": "36dbbda4f04e298612eeadf65d90d1ce86ea59eb36e9f2dfded4dad2cd987073b4292c8e94b310895c7d1cb13131db5cdeda0540077528f3bd4a15fdf73d91cd",
+      "expected_sha3_512": "ab4fe1aba6fea8b6658cd7c772c2e48ab32a16d28e02f4c2f7e58ed0b36c91320a4a53d3c131515c2e034e46288078a692f216a26e0fdcdab7a150113eebfde0",
+      "actual_sha3_512": "ab4fe1aba6fea8b6658cd7c772c2e48ab32a16d28e02f4c2f7e58ed0b36c91320a4a53d3c131515c2e034e46288078a692f216a26e0fdcdab7a150113eebfde0",
       "matched": true
     },
     "dependency_security_verifier.py": {
-      "expected_sha3_512": "3500d8d0140b6c494c0260cdb4830cac2f573c0b1be610a7b6f1640b1ff18eb35601d440b58d82080306567e6add4fe5f89f73695638e781287f3ba66180da70",
-      "actual_sha3_512": "3500d8d0140b6c494c0260cdb4830cac2f573c0b1be610a7b6f1640b1ff18eb35601d440b58d82080306567e6add4fe5f89f73695638e781287f3ba66180da70",
+      "expected_sha3_512": "b762abd7ef5cdc8132a5ef3163f468d7166e934edf9e69a8f2fcf569cb660dc7e2492c446f4c692242bef5909f79e05f5d51cfa87fe59ae1cdcf7bb3052f4d06",
+      "actual_sha3_512": "b762abd7ef5cdc8132a5ef3163f468d7166e934edf9e69a8f2fcf569cb660dc7e2492c446f4c692242bef5909f79e05f5d51cfa87fe59ae1cdcf7bb3052f4d06",
       "matched": true
     },
     "tor_transport/src/main.rs": {
-      "expected_sha3_512": "07dc837bf10b00f487c03e14aca9274d5a4387c93bb798883d34029b31a62ebb4e7777afc27721241d0506984d9604686026ceafa5a9ba6994cf304505f17919",
-      "actual_sha3_512": "07dc837bf10b00f487c03e14aca9274d5a4387c93bb798883d34029b31a62ebb4e7777afc27721241d0506984d9604686026ceafa5a9ba6994cf304505f17919",
+      "expected_sha3_512": "cfd371ccf3bfe82578db78d3a76c5f883425f7e09f42e072a8efd84868348dbecd0610c191540ea0fa3c0a3eed42d1fe3f6618c970d10c198a61dba8f364c675",
+      "actual_sha3_512": "cfd371ccf3bfe82578db78d3a76c5f883425f7e09f42e072a8efd84868348dbecd0610c191540ea0fa3c0a3eed42d1fe3f6618c970d10c198a61dba8f364c675",
       "matched": true
     }
   }

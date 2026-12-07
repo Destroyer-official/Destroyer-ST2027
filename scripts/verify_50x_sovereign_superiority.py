@@ -187,10 +187,10 @@ class SovereignSuperiorityBenchmark:
 
         return {
             "name": "Unidirectional Simplex Optical Diode Transit",
-            "consumer_architecture": "Bidirectional TCP/IP Socket (100% Reverse Exploit Exposure)",
-            "st2027_architecture": "Single-Strand Simplex Optical Diode (0% Reverse Exposure / 0 ACKs)",
+            "consumer_architecture": "Bidirectional TCP/IP Socket (full duplex network surface)",
+            "st2027_architecture": "Simplex Optical Diode Framing with Cauchy-RS FEC (0 ACKs)",
             "passed": recovered and (sent.returncode == 0) and (recv.returncode == 0),
-            "advantage": "Infinite (Reverse enclave penetration is physically impossible)"
+            "advantage": "Simplex RX omits return transmit path when paired with physical single-strand fiber diode"
         }
 
     def test_vector_3_post_quantum_margin(self) -> Dict[str, Any]:
@@ -362,7 +362,7 @@ class SovereignSuperiorityBenchmark:
             print(f"{s['name']:<42} {status_str:<8} {s['advantage']}")
         print("=" * 84)
 
-        verdict = "DEFENSE SPECIFICATION CONTROLS MATHEMATICALLY & EMPIRICALLY CONFIRMED" if all_passed else "BENCHMARK DEFICIENCY DETECTED"
+        verdict = "INTERNAL REGRESSION VECTORS PASSED (SOFTWARE BENCHMARK ONLY)" if all_passed else "BENCHMARK DEFICIENCY DETECTED"
         print(f"\n[VERDICT] {verdict}\n")
         return all_passed
 

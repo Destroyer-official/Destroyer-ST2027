@@ -2,14 +2,18 @@
 """
 identity/pq_zkp_verifier.py
 ===========================
-Post-Quantum Zero-Knowledge Identity Attestation (PQ-ZKP) Engine.
+Anonymous Ring-Signature Identity Attestation Engine.
 
-Protects tactical callsign and node identity metadata against wideband SIGINT:
-- Anonymous Membership Attestation: Tactical units prove valid STRATCOM clearance
-  without revealing their callsign, serial number, unit type, or public key.
-- Merkle Accumulator & Constant-Time Verification via Rust Data Plane (`CorePqZkp`).
-- Clearance Monotonicity: Top Secret units can attest to Secret without revealing Level 5.
-- Epoch-Bound Sybil Nullifiers: Detects and rejects double-attestation in active epochs.
+Delegates to `rust_data_plane::pq_zkp` (`CorePqZkp`, Ristretto255 `bLSAG` linkable
+spontaneous anonymous group signatures over the tier-committed ring of cleared
+identities with epoch-bound Sybil nullifiers):
+- Anonymous Membership Attestation within a clearance tier ring without revealing
+  which ring member signed.
+- Clearance Monotonicity: higher-clearance units attest inside lower tier rings.
+- Epoch-Bound Nullifiers: detects double-attestation within an epoch.
+- Quantum Posture Disclosure: current `bLSAG` on Ristretto255 is classical 128-bit
+  discrete-log security (`IS_POST_QUANTUM == false`); strict PQ verification refuses
+  until a vetted hash-based STARK/MPCitH prover crate is integrated.
 """
 
 import os

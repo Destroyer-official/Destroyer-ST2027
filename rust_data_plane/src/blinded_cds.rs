@@ -1,9 +1,10 @@
-//! Blinded Homomorphic Cross-Domain Guard (Phase J - Agent 10)
-//! DoD 5200.01 / CNSSI 1253 Bell-LaPadula Multilevel Security (MLS)
+//! Keyed-Blinded Cross-Domain Guard (Phase J - Agent 10)
+//! DoD 5200.01 / CNSSI 1253 Bell-LaPadula Multilevel Security (MLS) Model
 //!
-//! Eliminates plaintext exposure at security domain boundaries (e.g. CJADC2 enclaves).
-//! Evaluates Bell-LaPadula clearance dominance and dirty-word / regex signatures
-//! directly on homomorphically blinded representations without decrypting ciphertexts.
+//! Evaluates Bell-LaPadula clearance dominance on SHA-256 hash-committed
+//! classification levels/compartments and matches prohibited exact tokens via
+//! keyed HMAC-SHA256 trapdoors without decrypting ciphertext payloads
+//! (keyed HMAC matching only; not homomorphic encryption / FHE).
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
