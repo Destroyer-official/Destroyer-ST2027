@@ -331,7 +331,7 @@ def require_fips_module(record_path: Optional[Path] = None) -> FipsStatus:
 # TS-1b — Hardware custody for keys (never in general-purpose CPU RAM)
 # ---------------------------------------------------------------------------
 
-_HARDWARE_PROVIDER_TYPES = ("pkcs11", "windows_cng", "tpm", "cng", "hsm")
+_HARDWARE_PROVIDER_TYPES = ("pkcs11", "windows_cng", "tpm", "tpm2", "cng", "hsm")
 
 
 @dataclass
