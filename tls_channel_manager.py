@@ -4915,13 +4915,13 @@ class TLSSecureChannel:
                     log.warning(f"Could not extract data for selector {selector} from peer certificate.")
                     continue
 
-                # Hash the data based on the matching type
+                # Hash the data based on the matching type (RFC 6698 TLSA)
                 if mtype == 0: # Full content, no hash
                     hashed_data = data_to_hash
-                elif mtype == 1: # SHA3_512
-                    hashed_data = hashlib.SHA3_512(data_to_hash).digest()
-                elif mtype == 2: # SHA3_512
-                    hashed_data = hashlib.SHA3_512(data_to_hash).digest()
+                elif mtype == 1: # SHA-256 (RFC 6698 mtype 1)
+                    hashed_data = hashlib.sha256(data_to_hash).digest()
+                elif mtype == 2: # SHA-512 (RFC 6698 mtype 2)
+                    hashed_data = hashlib.sha512(data_to_hash).digest()
                 else:
                     log.debug(f"Skipping unsupported TLSA matching type: {mtype}")
                     continue
@@ -5326,8 +5326,14 @@ def secure_socket(socket_obj: socket.socket, is_server: bool = False,
     else:
         context.options |= ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1 | ssl.OP_NO_TLSv1_2  # Require TLS 1.3
     context.options |= ssl.OP_NO_COMPRESSION      # Prevent CRIME attack
+    context.options |= ssl.OP_NO_TICKET           # Disable session tickets for strict PFS
     context.options |= ssl.OP_SINGLE_DH_USE       # Fresh keys for each connection
     context.options |= ssl.OP_SINGLE_ECDH_USE     # Fresh elliptic curve keys
+    if hasattr(context, 'set_ciphersuites'):
+        try:
+            context.set_ciphersuites("TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256")
+        except Exception:
+            pass
 
     # Return wrapped socket
     if is_server:
@@ -5928,13 +5934,13 @@ class SocketSelector:
                     log.warning(f"Could not extract data for selector {selector} from peer certificate.")
                     continue
 
-                # Hash the data based on the matching type
+                # Hash the data based on the matching type (RFC 6698 TLSA)
                 if mtype == 0: # Full content, no hash
                     hashed_data = data_to_hash
-                elif mtype == 1: # SHA3_512
-                    hashed_data = hashlib.SHA3_512(data_to_hash).digest()
-                elif mtype == 2: # SHA3_512
-                    hashed_data = hashlib.SHA3_512(data_to_hash).digest()
+                elif mtype == 1: # SHA-256 (RFC 6698 mtype 1)
+                    hashed_data = hashlib.sha256(data_to_hash).digest()
+                elif mtype == 2: # SHA-512 (RFC 6698 mtype 2)
+                    hashed_data = hashlib.sha512(data_to_hash).digest()
                 else:
                     log.debug(f"Skipping unsupported TLSA matching type: {mtype}")
                     continue
@@ -6572,7 +6578,7 @@ class CounterBasedNonceManager:
 
             # Calculate SHA3_512 fingerprint
             import hashlib
-            actual_fingerprint = hashlib.SHA3_512(der_cert).hexdigest()
+            actual_fingerprint = hashlib.sha3_512(der_cert).hexdigest()
             log.debug(f"Peer certificate fingerprint: {actual_fingerprint}")
 
             # Check if we have a fingerprint for this hostname
@@ -6588,7 +6594,7 @@ class CounterBasedNonceManager:
 
             # If we have an expected fingerprint, verify it
             if expected_fingerprint:
-                if actual_fingerprint.lower() == expected_fingerprint.lower():
+                if ConstantTime.compare(actual_fingerprint.lower(), expected_fingerprint.lower()):
                     log.info(f"Certificate fingerprint verification passed for {hostname}")
                     return True
                 else:

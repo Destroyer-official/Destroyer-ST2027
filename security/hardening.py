@@ -330,6 +330,10 @@ class SecurityHardening:
 
                         # Check environment variable again in case it was changed during runtime
                         if os.environ.get("DISABLE_ANTI_DEBUGGING", "false").lower() == "true":
+                            if _is_production():
+                                self.log.critical("SECURITY ALERT: DISABLE_ANTI_DEBUGGING set at runtime in production!")
+                                self._emergency_wipe()
+                                sys.exit(1)
                             time.sleep(5)  # Sleep and check again
                             continue
 

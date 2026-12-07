@@ -85,8 +85,10 @@ class Cnsa2027Signature(SignatureProvider):
 
     def verify(self, public_key, message, signature):
         try:
-            self._impl.verify(public_key, message, signature)
-            return True
+            result = self._impl.verify(public_key, message, signature)
+            if isinstance(result, bool):
+                return result
+            return False
         except Exception:
             return False
 

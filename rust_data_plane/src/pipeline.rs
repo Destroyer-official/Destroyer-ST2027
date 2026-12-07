@@ -308,6 +308,7 @@ impl ZeroGapPipeline {
         };
 
         let padded = quantize_pad(&payload_to_protect)?;
+        let padded_len = u16::try_from(padded.len()).map_err(|_| CoreError::Oversize)?;
 
         // ── Layer 1: Post-Quantum Ratchet step ───────────────────────────
         let (step, msg_key) = ratchet.send_step(peer_p_pub, peer_ek)?;
@@ -319,10 +320,11 @@ impl ZeroGapPipeline {
             0,
             DIR_SEND,
             crate::frame::FTYPE_MSG,
-            padded.len() as u16,
+            padded_len,
             &padded,
         )
         .map_err(|_| CoreError::Malformed)?;
+        let inner_len = u16::try_from(inner_sealed.len()).map_err(|_| CoreError::Oversize)?;
 
         // ── Layer 2: Outer Native AEAD Carrier ───────────────────────────
         let fk = self.frame_key.as_ref().ok_or(CoreError::AuthRequired)?;
@@ -334,7 +336,7 @@ impl ZeroGapPipeline {
             seq,
             self.send_dir(),
             crate::frame::FTYPE_MSG,
-            inner_sealed.len() as u16,
+            inner_len,
             &inner_sealed,
         )
         .map_err(|_| CoreError::Malformed)?;
@@ -346,7 +348,7 @@ impl ZeroGapPipeline {
         };
 
         self.seal_count += 1;
-        if self.seal_count.is_multiple_of(CER_EPOCH_INTERVAL) {
+        if seq.is_multiple_of(CER_EPOCH_INTERVAL) {
             let _ = self.rotate_epoch();
         }
 
@@ -436,15 +438,6 @@ impl ZeroGapPipeline {
             return Err(CoreError::Malformed);
         }
 
-        // Outer AEAD tag verified! Commit any epoch sync update and replay watermark now.
-        if let Some((new_epoch, mut new_root, new_fk)) = staged_epoch_update {
-            self.current_epoch = new_epoch;
-            self.epoch_root = Zeroizing::new(new_root);
-            self.frame_key = Some(new_fk);
-            new_root.zeroize();
-        }
-        self.replay.mark(seq);
-
         // ── Step 3: Layer 1 Inner Ratchet Open ───────────────────────────
         let recv_msg_key = ratchet.receive_step(peer_eph_p_pub, peer_ml_ct)?;
         let inner_key = FrameKey::from_bytes(recv_msg_key);
@@ -453,13 +446,18 @@ impl ZeroGapPipeline {
             aead::open_indexed(&inner_key, DIR_SEND, &inner_sealed)
                 .map_err(|_| CoreError::Malformed)?;
 
+        // Commit outer epoch sync and replay mark ONLY after both outer and inner
+        // AEAD decryption succeed cleanly so invalid inner payloads cannot burn `seq`.
+        if let Some((new_epoch, mut new_root, new_fk)) = staged_epoch_update {
+            self.current_epoch = new_epoch;
+            self.epoch_root = Zeroizing::new(new_root);
+            self.frame_key = Some(new_fk);
+            new_root.zeroize();
+        }
+        self.replay.mark(seq);
+
         // ── Step 4: Quantized unpad ──────────────────────────────────────
         let unpadded = quantize_unpad(&padded_raw)?;
-
-        self.seal_count += 1;
-        if self.seal_count.is_multiple_of(CER_EPOCH_INTERVAL) {
-            let _ = self.rotate_epoch();
-        }
 
         // ── Step 5: Inner Header Unwrap ──────────────────────────────────
         if self.stealth_mode {

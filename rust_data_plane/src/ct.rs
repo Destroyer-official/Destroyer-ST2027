@@ -12,32 +12,13 @@
 //! No new dependencies: core only. The `subtle` crate remains the
 //! long-term target once vendored/offline builds allow it.
 
-use core::hint::black_box;
-use core::ptr;
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 
 /// Constant-time equality: true iff `a` and `b` have equal length and
-/// equal contents. Always scans `max(len)` positions; length difference
-/// only flips the accumulator (lengths are treated as public).
+/// equal contents. Uses `subtle::ConstantTimeEq` with no early byte exit.
 #[inline(never)]
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff: u8 = if a.len() == b.len() { 0 } else { 1 };
-    let n = a.len().max(b.len());
-    for i in 0..n {
-        // SAFETY: volatile reads of in-bounds-or-zero bytes; out-of-range
-        // side reads zero without branching on the index.
-        let x = if i < a.len() {
-            unsafe { ptr::read_volatile(a.as_ptr().add(i)) }
-        } else {
-            0
-        };
-        let y = if i < b.len() {
-            unsafe { ptr::read_volatile(b.as_ptr().add(i)) }
-        } else {
-            0
-        };
-        diff |= black_box(x ^ y);
-    }
-    black_box(diff) == 0
+    bool::from(a.ct_eq(b))
 }
 
 /// Constant-time select: returns a copy of `a` when `cond` is true,
@@ -45,15 +26,10 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 /// are public, contents never steer a branch).
 pub fn ct_select(cond: bool, a: &[u8], b: &[u8]) -> Vec<u8> {
     assert_eq!(a.len(), b.len(), "ct_select: length mismatch (public)");
-    let mask: u8 = if cond { 0xFF } else { 0x00 };
-    let mask = black_box(mask);
+    let choice = Choice::from(u8::from(cond));
     a.iter()
         .zip(b.iter())
-        .map(|(&x, &y)| {
-            let x = unsafe { ptr::read_volatile(&x) };
-            let y = unsafe { ptr::read_volatile(&y) };
-            black_box((x & mask) | (y & !mask))
-        })
+        .map(|(&x, &y)| u8::conditional_select(&y, &x, choice))
         .collect()
 }
 

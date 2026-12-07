@@ -292,10 +292,14 @@ class DeploymentVerifier:
                     with open(hash_file, 'r', encoding='utf-8') as f:
                         expected_hashes = json.load(f)
                     
+                    import hmac
                     calc_sha512 = hashlib.sha512(dll_bytes).hexdigest()
                     calc_sha3_512 = hashlib.sha3_512(dll_bytes).hexdigest()
                     
-                    if calc_sha512 == expected_hashes.get("sha512") and calc_sha3_512 == expected_hashes.get("sha3_512"):
+                    if (
+                        hmac.compare_digest(calc_sha512, str(expected_hashes.get("sha512", "")))
+                        and hmac.compare_digest(calc_sha3_512, str(expected_hashes.get("sha3_512", "")))
+                    ):
                         self._add_result(
                             f"Hashes: {hash_file}",
                             VerificationStatus.PASS,
@@ -326,7 +330,11 @@ class DeploymentVerifier:
             if sig_file and pub_file and os.path.exists(sig_file) and os.path.exists(pub_file):
                 try:
                     with open(pub_file, 'rb') as f:
-                        pub_key = serialization.load_pem_public_key(f.read())
+                        pub_bytes = f.read()
+                    pinned_dll_fp = os.environ.get("P2P_DLL_SIGNER_SHA384", "").strip().lower()
+                    if pinned_dll_fp and not hmac.compare_digest(hashlib.sha3_384(pub_bytes).hexdigest().lower(), pinned_dll_fp):
+                        raise ValueError("DLL signer public key does not match P2P_DLL_SIGNER_SHA384 pin")
+                    pub_key = serialization.load_pem_public_key(pub_bytes)
                     with open(sig_file, 'rb') as f:
                         signature = f.read()
                     

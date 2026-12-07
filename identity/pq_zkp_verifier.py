@@ -235,7 +235,12 @@ class PqZkpIdentityVerifier:
         if len(trusted_accumulator_root) != 32:
             raise ValueError("trusted_accumulator_root must be 32 bytes")
         self.trusted_root = trusted_accumulator_root
-        self.strict_pq = strict_pq
+        try:
+            from production_gate import is_production
+            _prod = is_production()
+        except Exception:
+            _prod = False
+        self.strict_pq = bool(strict_pq) or _prod
         self._epoch_nullifiers: Dict[bytes, Set[bytes]] = {}
         self._lock = threading.Lock()
 
@@ -253,12 +258,16 @@ class PqZkpIdentityVerifier:
             raise ValueError("expected_session_nonce must be 32 bytes")
 
         with self._lock:
-            # Extract epoch_id from PQZKP2 header if not provided: [magic:6][root:32][clearance:1][epoch:16]
+            # Extract/bind epoch_id from PQZKP2 header: [magic:6][root:32][clearance:1][epoch:16]
             if epoch_id is None:
                 if len(proof_wire) >= 55 and proof_wire[:6] == b"PQZKP2":
                     epoch_id = proof_wire[39:55]
                 else:
                     epoch_id = b"\x00" * 16
+            elif len(proof_wire) >= 55 and proof_wire[:6] == b"PQZKP2":
+                import hmac as _hmac
+                if not _hmac.compare_digest(proof_wire[39:55], bytes(epoch_id)):
+                    raise ForgedProofError("PQZKP2 proof header epoch_id mismatches expected epoch")
 
             seen_nullifiers = list(self._epoch_nullifiers.setdefault(epoch_id, set()))
 

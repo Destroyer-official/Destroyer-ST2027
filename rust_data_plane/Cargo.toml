@@ -22,7 +22,7 @@ path = "src/bin/verify_binaries.rs"
 test = false
 
 [dependencies]
-aes-gcm = { version = "0.11.1", features = ["alloc", "aes"] }
+aes-gcm = { version = "0.11.1", features = ["alloc", "aes", "zeroize"] }
 cryptoki = "0.12.1"
 curve25519-dalek = { version = "5.0.0", default-features = false, features = ["alloc", "precomputed-tables", "zeroize"] }
 fs2 = "0.4.3"

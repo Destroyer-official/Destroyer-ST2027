@@ -59,6 +59,10 @@ impl<const N: usize> Drop for StackFrameBuffer<N> {
                 ptr::write_volatile(b, 0x00);
             }
         }
+        unsafe {
+            ptr::write_volatile(&mut self.len, 0);
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -128,8 +132,7 @@ impl<const N: usize> StackSecretBuffer<N> {
     /// Constant-time conditional copy: copies contents from `source` if `condition` is true.
     #[inline(never)]
     pub fn ct_copy_if(&mut self, source: &Self, condition: bool) {
-        let mask: u8 = if condition { 0xFF } else { 0x00 };
-        let mask = black_box(mask);
+        let mask: u8 = black_box(0u8.wrapping_sub(condition as u8));
         let n = if self.len > source.len {
             self.len
         } else {
@@ -153,9 +156,8 @@ impl<const N: usize> StackSecretBuffer<N> {
                 ptr::write_volatile(&mut self.data[i], res);
             }
         }
-        if condition {
-            self.len = source.len;
-        }
+        let cond_mask = black_box((condition as usize).wrapping_neg());
+        self.len = (source.len & cond_mask) | (self.len & !cond_mask);
     }
 }
 

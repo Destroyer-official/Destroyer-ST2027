@@ -44,7 +44,15 @@ class SignatureOperations(BaseModule):
             try:
                 from liboqs_wrapper import LibOQS_SLH_DSA_256f
                 self._slh_dsa_256f = LibOQS_SLH_DSA_256f()
-            except Exception:
+            except Exception as exc_liboqs:
+                from production_gate import is_production
+                if is_production():
+                    raise CryptoError(
+                        f"Failed to load standardized SLH-DSA-256f in production posture: {exc_liboqs}",
+                        module="crypto.signatures",
+                        function="slh_dsa_256f",
+                        severity="CRITICAL",
+                    ) from exc_liboqs
                 try:
                     from pqc_algorithms import EnhancedSPHINCS_256s
                     self._slh_dsa_256f = EnhancedSPHINCS_256s()

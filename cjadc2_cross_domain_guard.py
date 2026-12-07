@@ -259,8 +259,9 @@ class CrossDomainGuard:
                                     caveat: str, plaintext_bytes: bytes) -> Dict[str, Any]:
         """Encrypts data inside a cryptographically isolated classification compartment."""
         comp_key = self.derive_compartment_key(master_secret, classification, caveat)
-        from cnsa_crypto_gateway import cnsa_hkdf_derive, generate_deterministic_gcm_iv
-        nonce = generate_deterministic_gcm_iv()
+        from cnsa_crypto_gateway import cnsa_hkdf_derive, generate_deterministic_gcm_iv, _bind_iv_key_context
+        with _bind_iv_key_context(comp_key):
+            nonce = generate_deterministic_gcm_iv()
         msg_key = cnsa_hkdf_derive(
             comp_key,
             salt=nonce,
@@ -317,6 +318,9 @@ class CrossDomainGuard:
                 algorithm="sha384",
             )
         else:
+            from production_gate import is_production
+            if is_production():
+                raise CrossDomainPolicyViolation("Legacy kdf_version != 2 refused in production mode")
             aead_key = comp_key
 
         cipher = ChaCha20Poly1305(aead_key)

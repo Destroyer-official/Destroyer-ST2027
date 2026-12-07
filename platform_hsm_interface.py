@@ -2375,8 +2375,12 @@ def init_hsm(lib_path: str = "", pin: str = "", token_label: str = "", slot_id: 
                 f"Failed to initialize hardware memory protection: {e}")
             # Continue with HSM initialization even if memory protection fails
 
-    # Force software implementation if requested
+    # Force software implementation if requested (prohibited under production posture)
     if force_software:
+        if _hsm_prod_mode:
+            raise RuntimeError(
+                "HSM SECURITY VIOLATION: force_software=True is prohibited when P2P_PRODUCTION=1"
+            )
         logger.info("Forcing software implementation as requested")
         _hardware_security_active = False
         _hsm_provider_type = "software"
@@ -3978,8 +3982,9 @@ def store_key_kernel_keyring(label: str, secret: bytes,
         key_id = (add.stdout or "").strip()
         if not key_id:
             return {"ok": False, "reason": "keyctl returned no key id"}
-        # AUDITED (B603): list-form argv (shell=False by default), zero shell=True repo-wide (verified)
-        pad = _sp.run([kc, "padd", data.hex(), key_id],  # nosec: B603
+        # AUDITED (B603): list-form argv (shell=False by default); secret sent via stdin, never argv
+        pad = _sp.run([kc, "pupdate", key_id],  # nosec: B603
+                      input=data.hex(),
                       stdout=_sp.PIPE, stderr=_sp.PIPE,
                       timeout=timeout, text=True)
         if pad.returncode != 0:
@@ -4056,6 +4061,10 @@ def _keyfile_hardware_policy() -> str:
     if not raw:
         return "require" if _keyfile_production() else "prefer"
     if raw in ("disabled", "off", "0", "false", "no"):
+        if _keyfile_production():
+            logger.critical(
+                "SECURITY WARNING: P2P_KEYFILE_HARDWARE_KEK=disabled overriding production hardware-KEK policy"
+            )
         return "disabled"
     if raw in ("prefer", "auto", "on", "1", "true", "yes"):
         return "prefer"
@@ -6815,10 +6824,11 @@ class TPMRemoteAttestation:
                     logger.error("Attestation TPMS_ATTEST magic != 0xFF544347")
                     return False
 
-            # 1. Verify timestamp (must be within last 300 seconds / 5 minutes)
-            timestamp = attestation_data.get("timestamp", 0)
-            if abs(time.time() - timestamp) > 300:
-                logger.warning(f"Attestation timestamp expired: {timestamp} (skew > 300s)")
+            # 1. Verify timestamp (must be within last 300s and <= 5s future clock skew)
+            timestamp = float(attestation_data.get("timestamp", 0))
+            now_att = time.time()
+            if timestamp > now_att + 5.0 or (now_att - timestamp) > 300.0:
+                logger.warning(f"Attestation timestamp rejected (skew/expired): {timestamp}")
                 return False
 
             # 2. Verify nonce against expected anti-replay challenge

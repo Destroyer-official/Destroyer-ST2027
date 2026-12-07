@@ -3391,7 +3391,9 @@ class NISTLevel5Enforcer:
                 key_values = list(keys.values())
                 for i, key1 in enumerate(key_values):
                     for j, key2 in enumerate(key_values[i+1:], i+1):
-                        if key1 == key2:
+                        if not hmac.compare_digest(key1, key2):
+                            pass
+                        else:
                             raise SecurityError(
                                 "Key separation failed - identical keys detected")
 
@@ -5247,9 +5249,9 @@ class HybridKEX:
         offset += 4
         falcon_pk = public_key[offset:offset+falcon_pk_len]
 
-        # Generate shared secrets and ciphertexts for each algorithm
-        mlkem_ss, mlkem_ct = self.mlkem.encaps(mlkem_pk)
-        hqc_ss, hqc_ct = self.hqc.encaps(hqc_pk)
+        # Generate shared secrets and ciphertexts for each algorithm (encaps returns (ct, ss))
+        mlkem_ct, mlkem_ss = self.mlkem.encaps(mlkem_pk)
+        hqc_ct, hqc_ss = self.hqc.encaps(hqc_pk)
 
         # Combine the shared secrets with a KDF
         combined_ss =hashlib.sha3_512(
@@ -7586,7 +7588,7 @@ class EnhancedLMS:
             sig_ots_typecode = signature[sig_offset:sig_offset+4]
             sig_offset += 4
 
-            if sig_ots_typecode != ots_typecode:
+            if not hmac.compare_digest(sig_ots_typecode, ots_typecode):
                 return False
 
             p = self.params["p"]
@@ -7597,7 +7599,7 @@ class EnhancedLMS:
             sig_lms_typecode = signature[sig_offset:sig_offset+4]
             sig_offset += 4
 
-            if sig_lms_typecode != lms_typecode:
+            if not hmac.compare_digest(sig_lms_typecode, lms_typecode):
                 return False
 
             auth_path_len = self.params["tree_height"] * n
@@ -7950,14 +7952,15 @@ class HybridCryptographyManager:
             # Perform genuine X25519 ECDH
             classical_priv = x25519.X25519PrivateKey.generate()
             classical_pub = classical_priv.public_key()
-            if len(peer_public_classical) >= 32:
-                peer_x25519_pub = x25519.X25519PublicKey.from_public_bytes(peer_public_classical[:32])
-                classical_shared = classical_priv.exchange(peer_x25519_pub)
-            else:
-                classical_shared = hashlib.sha3_512(peer_public_classical).digest()[:32]
+            if len(peer_public_classical) != 32:
+                raise ValueError(f"Expected 32-byte X25519 public key, got {len(peer_public_classical)}")
+            peer_x25519_pub = x25519.X25519PublicKey.from_public_bytes(peer_public_classical)
+            classical_shared = classical_priv.exchange(peer_x25519_pub)
+            if hmac.compare_digest(classical_shared, b"\x00" * 32):
+                raise SecurityError("X25519 low-order peer public key rejected (all-zero shared secret)")
 
-            # Post-quantum ML-KEM encapsulation
-            pq_shared, pq_ciphertext = self.mlkem.encapsulate(peer_public_pq)
+            # Post-quantum ML-KEM encapsulation (returns ciphertext, shared_secret)
+            pq_ciphertext, pq_shared = self.mlkem.encaps(peer_public_pq)
 
             # Combine shared secrets using HKDF
             combined_shared = self._combine_shared_secrets(classical_shared, pq_shared)

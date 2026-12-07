@@ -298,10 +298,10 @@ class TamperEvidentAuditChain:
                 return
             anchor = json.loads(self.anchor_path.read_text(encoding="utf-8"))
             stored_mac = anchor.pop("mac", None)
-            if stored_mac is not None and not _ct_eq_str(
+            if not isinstance(stored_mac, str) or not stored_mac or not _ct_eq_str(
                 stored_mac, self._anchor_hmac(anchor)
             ):
-                logger.critical("Audit head anchor MAC mismatch (anchor tampered)")
+                logger.critical("Audit head anchor MAC missing or mismatched (anchor tampered)")
                 if self._production():
                     raise SiemAuditChainError(
                         "Audit head anchor MAC verification failed"

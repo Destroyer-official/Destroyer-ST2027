@@ -139,11 +139,23 @@ impl ActiveCyberDefenseEngine {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+const MAX_TRACKED_SOURCES: usize = 4096;
+const MAX_INCIDENTS: usize = 4096;
+
     /// Quarantine a source immediately.
     pub fn quarantine(&self, source_id: &str, duration: Option<Duration>) {
         let d = duration.unwrap_or(self.inner.quarantine_duration);
         let expiry = Instant::now() + d;
         if let Ok(mut guard) = self.inner.quarantined_sources.write() {
+            if !guard.contains_key(source_id) && guard.len() >= Self::MAX_TRACKED_SOURCES {
+                let now = Instant::now();
+                guard.retain(|_, exp| *exp > now);
+                if guard.len() >= Self::MAX_TRACKED_SOURCES {
+                    if let Some(oldest_k) = guard.iter().min_by_key(|(_, exp)| *exp).map(|(k, _)| k.clone()) {
+                        guard.remove(&oldest_k);
+                    }
+                }
+            }
             guard.insert(source_id.to_string(), expiry);
         }
     }
@@ -168,6 +180,15 @@ impl ActiveCyberDefenseEngine {
         match trigger {
             ThreatTrigger::ReplayBurst => {
                 if let Ok(mut map) = self.inner.replay_events.write() {
+                    if !map.contains_key(source_id) && map.len() >= Self::MAX_TRACKED_SOURCES {
+                        let oldest_k = map
+                            .iter()
+                            .min_by_key(|(_, q)| q.back().copied().unwrap_or(now))
+                            .map(|(k, _)| k.clone());
+                        if let Some(k) = oldest_k {
+                            map.remove(&k);
+                        }
+                    }
                     let queue = map
                         .entry(source_id.to_string())
                         .or_insert_with(VecDeque::new);
@@ -188,6 +209,15 @@ impl ActiveCyberDefenseEngine {
             }
             ThreatTrigger::AuthFailureFlood => {
                 if let Ok(mut map) = self.inner.auth_fail_events.write() {
+                    if !map.contains_key(source_id) && map.len() >= Self::MAX_TRACKED_SOURCES {
+                        let oldest_k = map
+                            .iter()
+                            .min_by_key(|(_, q)| q.back().copied().unwrap_or(now))
+                            .map(|(k, _)| k.clone());
+                        if let Some(k) = oldest_k {
+                            map.remove(&k);
+                        }
+                    }
                     let queue = map
                         .entry(source_id.to_string())
                         .or_insert_with(VecDeque::new);
@@ -247,15 +277,25 @@ impl ActiveCyberDefenseEngine {
             .as_secs();
 
         let sig = self.inner.signer.as_ref().map(|s| {
+            let trig_s = format!("{trigger:?}");
+            let pb_s = format!("{playbook:?}");
             let mut payload = Vec::new();
-            payload.extend_from_slice(b"ACD-INCIDENT-v1\0");
-            payload.extend_from_slice(
-                format!("{trigger:?}|{source_id}|{playbook:?}|{epoch_now}").as_bytes(),
-            );
+            payload.extend_from_slice(b"ACD-INCIDENT-v2\0");
+            payload.extend_from_slice(&(trig_s.len() as u32).to_be_bytes());
+            payload.extend_from_slice(trig_s.as_bytes());
+            payload.extend_from_slice(&(source_id.len() as u32).to_be_bytes());
+            payload.extend_from_slice(source_id.as_bytes());
+            payload.extend_from_slice(&(pb_s.len() as u32).to_be_bytes());
+            payload.extend_from_slice(pb_s.as_bytes());
+            payload.extend_from_slice(&epoch_now.to_be_bytes());
             s.sign(b"ST2027-ACD-AUDIT-v1\0", &payload)
         });
 
         if let Ok(mut incs) = self.inner.incidents.write() {
+            if incs.len() >= Self::MAX_INCIDENTS {
+                let drain_n = incs.len() - Self::MAX_INCIDENTS + 1;
+                incs.drain(0..drain_n);
+            }
             incs.push(ThreatIncident {
                 trigger,
                 source_id: source_id.to_string(),
@@ -326,17 +366,18 @@ mod tests {
         assert!(inc.signature.is_some());
         let sig = inc.signature.unwrap();
 
+        let trig_s = format!("{:?}", ThreatTrigger::TamperDetected);
+        let src_s = "adversary_1";
+        let pb_s = format!("{:?}", DefensivePlaybook::SeverSessionAndIsolate);
         let mut payload = Vec::new();
-        payload.extend_from_slice(b"ACD-INCIDENT-v1\0");
-        payload.extend_from_slice(
-            format!(
-                "{:?}|adversary_1|{:?}|{}",
-                ThreatTrigger::TamperDetected,
-                DefensivePlaybook::SeverSessionAndIsolate,
-                inc.timestamp_epoch_secs
-            )
-            .as_bytes(),
-        );
+        payload.extend_from_slice(b"ACD-INCIDENT-v2\0");
+        payload.extend_from_slice(&(trig_s.len() as u32).to_be_bytes());
+        payload.extend_from_slice(trig_s.as_bytes());
+        payload.extend_from_slice(&(src_s.len() as u32).to_be_bytes());
+        payload.extend_from_slice(src_s.as_bytes());
+        payload.extend_from_slice(&(pb_s.len() as u32).to_be_bytes());
+        payload.extend_from_slice(pb_s.as_bytes());
+        payload.extend_from_slice(&inc.timestamp_epoch_secs.to_be_bytes());
 
         assert!(vk.verify(b"ST2027-ACD-AUDIT-v1\0", &payload, &sig).is_ok());
     }

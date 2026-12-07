@@ -141,11 +141,15 @@ class NormalizedPacket:
         header = data[:21]
         ptype, seq, ts_us, payload_len = struct.unpack('>BQQI', header)
         
-        # Extract components
+        # Extract components with strict bounds validation
         payload_start = 21
         payload_end = payload_start + payload_len
         checksum_start = NORMALIZED_PACKET_SIZE - 32
-        
+        if payload_end > checksum_start:
+            raise PacketNormalizationError(
+                f"Corrupted NormalizedPacket payload_len {payload_len} exceeds bounds"
+            )
+
         payload = data[payload_start:payload_end]
         padding = data[payload_end:checksum_start]
         checksum = data[checksum_start:]
@@ -220,6 +224,8 @@ class PacketNormalizer:
         self.packet_size = packet_size
         self._hmac_key = hmac_key if hmac_key else secrets.token_bytes(64)
         self._sequence_counter = 0
+        self._rx_seen_seqs: set = set()
+        self._rx_highest_seq: int = -1
         self._seq_lock = threading.Lock()
         
         # Recalculate max payload for custom packet size
@@ -318,6 +324,17 @@ class PacketNormalizer:
         # Parse header
         header = packet[:self.HEADER_SIZE]
         ptype, seq, ts_us, payload_len = struct.unpack('>BQQI', header)
+
+        # Anti-replay check (windowed/monotonic sequence tracking)
+        with self._seq_lock:
+            if seq in self._rx_seen_seqs or (self._rx_highest_seq >= 4096 and seq <= self._rx_highest_seq - 4096):
+                raise PacketNormalizationError(f"Replayed or stale sequence number {seq}")
+            self._rx_seen_seqs.add(seq)
+            if seq > self._rx_highest_seq:
+                self._rx_highest_seq = seq
+            if len(self._rx_seen_seqs) > 8192:
+                cutoff_seq = self._rx_highest_seq - 4096
+                self._rx_seen_seqs = {s for s in self._rx_seen_seqs if s > cutoff_seq}
         
         # Validate payload length
         if payload_len > self.max_payload_size:

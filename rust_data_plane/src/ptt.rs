@@ -58,39 +58,48 @@ fn base64_val(c: u8) -> Result<u32, ()> {
 }
 
 fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
-    let trimmed = input.trim_end_matches('=');
-    let bytes = trimmed.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b0 = base64_val(bytes[i])?;
-        let b1 = if i + 1 < bytes.len() {
-            base64_val(bytes[i + 1])?
-        } else {
-            0
-        };
-        let b2 = if i + 2 < bytes.len() {
-            base64_val(bytes[i + 2])?
-        } else {
-            0
-        };
-        let b3 = if i + 3 < bytes.len() {
-            base64_val(bytes[i + 3])?
-        } else {
-            0
-        };
-
-        let n = (b0 << 18) | (b1 << 12) | (b2 << 6) | b3;
-
-        out.push(((n >> 16) & 0xFF) as u8);
-        if i + 2 < bytes.len() {
+    let raw = input.as_bytes();
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !raw.len().is_multiple_of(4) {
+        return Err(());
+    }
+    let pad_count = raw.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad_count > 2 {
+        return Err(());
+    }
+    let data = &raw[..raw.len() - pad_count];
+    if data.contains(&b'=') {
+        return Err(());
+    }
+    let mut out = Vec::with_capacity((raw.len() / 4) * 3 - pad_count);
+    for (chunk_idx, chunk) in raw.chunks_exact(4).enumerate() {
+        let is_last = (chunk_idx + 1) * 4 == raw.len();
+        let b0 = base64_val(chunk[0])?;
+        let b1 = base64_val(chunk[1])?;
+        if is_last && pad_count == 2 {
+            if chunk[2] != b'=' || chunk[3] != b'=' || (b1 & 0x0F) != 0 {
+                return Err(());
+            }
+            let n = (b0 << 18) | (b1 << 12);
+            out.push(((n >> 16) & 0xFF) as u8);
+        } else if is_last && pad_count == 1 {
+            let b2 = base64_val(chunk[2])?;
+            if chunk[3] != b'=' || (b2 & 0x03) != 0 {
+                return Err(());
+            }
+            let n = (b0 << 18) | (b1 << 12) | (b2 << 6);
+            out.push(((n >> 16) & 0xFF) as u8);
             out.push(((n >> 8) & 0xFF) as u8);
-        }
-        if i + 3 < bytes.len() {
+        } else {
+            let b2 = base64_val(chunk[2])?;
+            let b3 = base64_val(chunk[3])?;
+            let n = (b0 << 18) | (b1 << 12) | (b2 << 6) | b3;
+            out.push(((n >> 16) & 0xFF) as u8);
+            out.push(((n >> 8) & 0xFF) as u8);
             out.push((n & 0xFF) as u8);
         }
-
-        i += 4;
     }
     Ok(out)
 }
@@ -103,8 +112,12 @@ pub fn package_ptt_burst(
     duration_ms: u32,
     audio_payload: &[u8],
 ) -> Vec<u8> {
+    let safe_callsign: String = callsign
+        .chars()
+        .map(|c| if c == ':' || c.is_control() { '_' } else { c })
+        .collect();
     let b64 = base64_encode(audio_payload);
-    format!("PTT:{}:{}:{}:{}", frame_count, duration_ms, callsign, b64).into_bytes()
+    format!("PTT:{}:{}:{}:{}", frame_count, duration_ms, safe_callsign, b64).into_bytes()
 }
 
 /// Unpack an incoming PTT wire burst envelope.
@@ -114,8 +127,8 @@ pub fn unpack_ptt_burst(payload: &[u8]) -> Result<PttVoiceBurst, CoreError> {
         return Err(CoreError::Malformed);
     }
 
-    let parts: Vec<&str> = s.splitn(5, ':').collect();
-    if parts.len() < 5 {
+    let parts: Vec<&str> = s.split(':').collect();
+    if parts.len() != 5 {
         return Err(CoreError::Malformed);
     }
 

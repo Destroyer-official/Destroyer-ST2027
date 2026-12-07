@@ -572,6 +572,11 @@ class QuicTrafficMorpher:
             self.telemetry.malformed_drops += 1
             raise ValueError(f"QUIC packet truncated (len {len(packet)} < header {hdr_len})")
 
+        import hmac as _hmac
+        if self.dcid and not _hmac.compare_digest(packet[1:1 + len(self.dcid)], self.dcid):
+            self.telemetry.malformed_drops += 1
+            raise ValueError("QUIC Short Header DCID mismatch")
+
         pn_bytes = packet[1 + len(self.dcid):hdr_len]
         pn = int.from_bytes(pn_bytes, byteorder="big")
         if not self.replay_guard.check_and_update(pn):
@@ -630,9 +635,25 @@ class QuicTrafficMorpher:
             raise ValueError(f"Unsupported QUIC version 0x{version:08x}")
         dcid_len = packet[5]
         offset = 6 + dcid_len
+        if offset >= len(packet):
+            raise ValueError("Long header truncated at DCID")
+        import hmac as _hmac
+        if self.dcid and (dcid_len != len(self.dcid) or not _hmac.compare_digest(packet[6:offset], self.dcid)):
+            raise ValueError("Long header DCID pin mismatch")
         scid_len = packet[offset]
         offset += 1 + scid_len
+        if offset > len(packet):
+            raise ValueError("Long header truncated at SCID")
+        if packet[0] & 0x30 == 0x00:  # Initial token length
+            tok_len, offset = self._decode_varint(packet, offset)
+            offset += tok_len
         _payload_len, offset = self._decode_varint(packet, offset)
+        if offset + 4 > len(packet):
+            raise ValueError("Long header truncated before packet number")
+        pn = int.from_bytes(packet[offset:offset + 4], byteorder="big")
+        if not self.replay_guard.check_and_update(pn):
+            self.telemetry.replay_drops += 1
+            raise ValueError(f"Replay detected for QUIC long header packet number {pn}")
         offset += 4
 
         while offset < len(packet):

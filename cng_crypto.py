@@ -266,30 +266,6 @@ def aes256gcm_decrypt(key: bytes, nonce: bytes, aad: bytes,
         lib.BCryptCloseAlgorithmProvider(halg, 0)
 
 
-def aes256gcm_decrypt(key: bytes, nonce: bytes, aad: bytes,
-                      ct: bytes, tag: bytes) -> bytes:
-    """AES-256-GCM decrypt (tag verified inside the module)."""
-    if len(nonce) != 12 or len(tag) != 16:
-        raise CngError("AES-GCM parameter violation")
-    lib = _lib()
-    halg = _open_aes_gcm()
-    try:
-        hkey, _obj = _new_aes_key(halg, bytes(key))
-        try:
-            pt = ctypes.create_string_buffer(len(ct))
-            tbuf = ctypes.create_string_buffer(bytes(tag), 16)
-            ai = _auth_info(nonce, aad, tbuf, 16)
-            cblen = DW(0)
-            _check(lib.BCryptDecrypt(hkey, ct, len(ct), ctypes.byref(ai),
-                                     None, 0, pt, len(ct),
-                                     ctypes.byref(cblen), 0), "AES-GCM decrypt")
-            return bytes(pt.raw[:cblen.value])
-        finally:
-            lib.BCryptDestroyKey(hkey)
-    finally:
-        lib.BCryptCloseAlgorithmProvider(halg, 0)
-
-
 _BCRYPT_ALG_HANDLE_HMAC_FLAG = 0x00000008
 
 

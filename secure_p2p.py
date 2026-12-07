@@ -1645,7 +1645,7 @@ class EnhancedUserManager:
                 if confirm:
                     p1 = sys.stdin.readline().strip()
                     p2 = sys.stdin.readline().strip()
-                    if p1 != p2:
+                    if not hmac.compare_digest(p1, p2):
                         print("[FAIL] Passphrases do not match.")
                         return None
                     return p1
@@ -1658,7 +1658,7 @@ class EnhancedUserManager:
         if confirm:
             passphrase = getpass.getpass("Enter a new passphrase for your profile: ")
             passphrase_confirm = getpass.getpass("Confirm passphrase: ")
-            if passphrase != passphrase_confirm:
+            if not hmac.compare_digest(passphrase, passphrase_confirm):
                 print("[FAIL] Passphrases do not match.")
                 return None
             return passphrase
@@ -9630,12 +9630,14 @@ class SecureP2PChat:
                     current_hash = hashlib.sha3_512(content).hexdigest()
 
                     if hasattr(self, '_code_hash'):
-                        if self._code_hash != current_hash:
+                        if not hmac.compare_digest(self._code_hash, current_hash):
                             log.critical("SECURITY ALERT: Code integrity violation detected")
                             raise SecurityError("Code tampering detected")
                     else:
                         self._code_hash = current_hash
 
+        except SecurityError:
+            raise
         except Exception as e:
             log.error(f"Code integrity check failed: {e}")
 
@@ -10163,7 +10165,7 @@ class SecureP2PChat:
                 in_memory_only=self.in_memory_only
             )
 
-            if not retrieved_key or retrieved_key != test_key:
+            if not retrieved_key or not hmac.compare_digest(retrieved_key, test_key):
                 log.warning("Key storage verification failed: retrieved key does not match original")
                 return False
 

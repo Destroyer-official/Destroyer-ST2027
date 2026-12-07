@@ -177,6 +177,8 @@ class IntegrityChecks:
 
                 time.sleep(30)  # Check every 30 seconds
 
+            except IntegrityError:
+                raise
             except Exception as e:
                 self.log.error(f"Runtime integrity check failed: {e}")
                 time.sleep(60)  # Longer sleep on error
@@ -192,12 +194,15 @@ class IntegrityChecks:
                     current_hash = hashlib.sha3_512(content).hexdigest()
 
                     if self._code_hash is not None:
-                        if self._code_hash != current_hash:
+                        import hmac
+                        if not hmac.compare_digest(self._code_hash, current_hash):
                             self.log.critical("SECURITY ALERT: Code integrity violation detected")
                             raise IntegrityError("Code tampering detected", severity="CRITICAL")
                     else:
                         self._code_hash = current_hash
 
+        except IntegrityError:
+            raise
         except Exception as e:
             self.log.error(f"Code integrity check failed: {e}")
 

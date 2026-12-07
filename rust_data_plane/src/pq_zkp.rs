@@ -161,6 +161,9 @@ impl TacticalIdentityRecord {
     }
 
     fn derive_ring_secret(&self) -> Result<Scalar, CoreError> {
+        if crate::policy::is_production_env() {
+            return Err(CoreError::AuthRequired);
+        }
         if !(CLEARANCE_UNCLASSIFIED..=CLEARANCE_TOP_SECRET_SCI_NC3).contains(&self.clearance_level) {
             return Err(CoreError::Malformed);
         }
@@ -432,6 +435,9 @@ impl PqZkpIdentityProof {
         expected_min_clearance: u8,
         epoch_cache: &mut Vec<[u8; 32]>,
     ) -> Result<u8, CoreError> {
+        if crate::policy::is_production_env() {
+            return Err(CoreError::ClassicalOnlyRefused);
+        }
         if !(CLEARANCE_UNCLASSIFIED..=CLEARANCE_TOP_SECRET_SCI_NC3).contains(&self.claimed_min_clearance)
             || !(CLEARANCE_UNCLASSIFIED..=CLEARANCE_TOP_SECRET_SCI_NC3).contains(&expected_min_clearance)
         {

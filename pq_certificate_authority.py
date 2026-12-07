@@ -751,6 +751,16 @@ class PQCertificateAuthority:
             if i < len(cert_chain) - 1:
                 # Verify against next certificate in chain (issuer)
                 issuer_cert = cert_chain[i + 1]
+                if cert.issuer and issuer_cert.subject and cert.issuer != issuer_cert.subject:
+                    raise CertificateChainError(
+                        f"Chain issuer/subject mismatch at position {i}: "
+                        f"{cert.issuer!r} != {issuer_cert.subject!r}"
+                    )
+                bc_ext = (issuer_cert.extensions or {}).get("basic_constraints")
+                if isinstance(bc_ext, dict) and bc_ext.get("ca") is False:
+                    raise CertificateChainError(
+                        f"Non-CA issuer certificate at position {i + 1}: serial={issuer_cert.serial}"
+                    )
                 tbs_data = cert.to_bytes()
                 
                 if not self._mldsa.verify(issuer_cert.public_key, tbs_data, cert.signature):

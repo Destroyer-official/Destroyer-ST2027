@@ -55,12 +55,23 @@ fn verify_file(name: &str, expected_sha384: &str, expected_sha3_512: &str) -> bo
     h3_512.update(&data);
     let actual_sha3_512 = hex::encode(h3_512.finalize());
 
-    if actual_sha384 != expected_sha384 {
+    let ct_eq_str = |a: &str, b: &str| -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (&x, &y) in a.as_bytes().iter().zip(b.as_bytes().iter()) {
+            diff |= x ^ y;
+        }
+        core::hint::black_box(diff) == 0
+    };
+
+    if !ct_eq_str(&actual_sha384, expected_sha384) {
         eprintln!("[FAIL] SHA-384 digest mismatch for {}: expected {}, got {}", name, expected_sha384, actual_sha384);
         return false;
     }
 
-    if actual_sha3_512 != expected_sha3_512 {
+    if !ct_eq_str(&actual_sha3_512, expected_sha3_512) {
         eprintln!("[FAIL] SHA3-512 digest mismatch for {}: expected {}, got {}", name, expected_sha3_512, actual_sha3_512);
         return false;
     }

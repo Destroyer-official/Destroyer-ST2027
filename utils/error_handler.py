@@ -334,10 +334,10 @@ class SecurityErrorHandler:
             from cryptography.hazmat.primitives.ciphers.aead import AESGCM
             
             queue_key = os.environ.get('P2P_QUEUE_KEY')
+            salt = secrets.token_bytes(32)
             if queue_key:
-                # NIST SP 800-132 / CNSA 2.0 / OWASP: PBKDF2-HMAC-SHA512 with 220,000 iterations (O-12)
-                salt = hashlib.sha3_256(b"SecureP2P::UnsentQueue::PBKDF2::Salt::v1").digest()
-                iters = int(os.environ.get('P2P_QUEUE_PBKDF2_ITERATIONS', '220000'))
+                # NIST SP 800-132 / CNSA 2.0 / OWASP: PBKDF2-HMAC-SHA512 with >=220,000 iterations + per-file random salt
+                iters = max(220000, int(os.environ.get('P2P_QUEUE_PBKDF2_ITERATIONS', '220000')))
                 key_bytes = hashlib.pbkdf2_hmac(
                     'sha512',
                     queue_key.encode('utf-8'),
@@ -358,16 +358,19 @@ class SecurityErrorHandler:
 
             aesgcm = AESGCM(key_bytes)
             nonce = secrets.token_bytes(12)
-            ciphertext = aesgcm.encrypt(nonce, payload, b"SecureP2P::UnsentQueue::v1.0")
+            ciphertext = aesgcm.encrypt(nonce, payload, b"SecureP2P::UnsentQueue::v2.0")
 
             peer_hash = hashlib.sha384(peer_id.encode('utf-8')).hexdigest()[:32]
             filename = os.path.join(
                 self.unsent_messages_dir,
                 f"{peer_hash}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.enc"
             )
-            
-            with open(filename, 'wb') as f:
-                f.write(b"ENC_QUEUE_V1" + nonce + ciphertext)
+
+            fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, b"ENC_QUEUE_V2" + salt + nonce + ciphertext)
+            finally:
+                os.close(fd)
             
             logger.info(f"Saved {len(messages)} AES-256-GCM encrypted unsent messages to {filename}")
             

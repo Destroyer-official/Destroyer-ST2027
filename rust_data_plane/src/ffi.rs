@@ -36,12 +36,15 @@ fn err(e: crate::policy::CoreError) -> PyErr {
     PyValueError::new_err(format!("secure-core: {e}"))
 }
 
-fn psk32(v: Vec<u8>) -> Result<[u8; 32], PyErr> {
+fn psk32(mut v: Vec<u8>) -> Result<[u8; 32], PyErr> {
+    use zeroize::Zeroize;
     if v.len() != 32 {
+        v.zeroize();
         return Err(PyValueError::new_err("psk must be 32 bytes"));
     }
     let mut a = [0u8; 32];
     a.copy_from_slice(&v);
+    v.zeroize();
     Ok(a)
 }
 
@@ -1106,18 +1109,29 @@ pub struct CoreMemoryGuard;
 impl CoreMemoryGuard {
     #[staticmethod]
     pub fn secure_wipe(buf: &Bound<'_, pyo3::types::PyByteArray>) -> PyResult<()> {
-        unsafe {
-            let slice = buf.as_bytes_mut();
-            let len = slice.len();
-            if len > 0 {
-                let ptr = slice.as_mut_ptr();
-                std::ptr::write_bytes(ptr, 0x00, len);
+        let len = buf.len();
+        if len > 0 {
+            let ptr = buf.data();
+            // SAFETY: Operating directly on raw pointer with volatile writes avoids
+            // constructing an aliased `&mut [u8]` reference over a shared PyByteArray.
+            unsafe {
+                for i in 0..len {
+                    std::ptr::write_volatile(ptr.add(i), 0x00);
+                }
                 std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-                std::ptr::write_bytes(ptr, 0xFF, len);
+                for i in 0..len {
+                    std::ptr::write_volatile(ptr.add(i), 0xFF);
+                }
                 std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-                let _ = getrandom::fill(slice);
+                let mut rnd = zeroize::Zeroizing::new(vec![0u8; len]);
+                let _ = getrandom::fill(&mut rnd);
+                for (i, &b) in rnd.iter().enumerate() {
+                    std::ptr::write_volatile(ptr.add(i), b);
+                }
                 std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-                std::ptr::write_bytes(ptr, 0x00, len);
+                for i in 0..len {
+                    std::ptr::write_volatile(ptr.add(i), 0x00);
+                }
                 std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
             }
         }
@@ -1593,30 +1607,8 @@ impl CoreZeroGapPipeline {
 
     #[staticmethod]
     pub fn from_key_file(key_path: String, is_initiator: bool, stealth: bool) -> PyResult<Self> {
-        let raw = Zeroizing::new(
-            std::fs::read_to_string(&key_path)
-                .map_err(|e| PyValueError::new_err(format!("failed to read key file: {e}")))?,
-        );
-        let trimmed = raw.trim();
-        let bytes = trimmed.as_bytes();
-        if bytes.len() != 64 {
-            return Err(PyValueError::new_err(
-                "key file must contain 64 hex characters",
-            ));
-        }
-        let mut a = Zeroizing::new([0u8; 32]);
-        for i in 0..32 {
-            let hi = (bytes[i * 2] as char)
-                .to_digit(16)
-                .ok_or_else(|| PyValueError::new_err("invalid hex in key file"))?
-                as u8;
-            let lo = (bytes[i * 2 + 1] as char)
-                .to_digit(16)
-                .ok_or_else(|| PyValueError::new_err("invalid hex in key file"))?
-                as u8;
-            a[i] = (hi << 4) | lo;
-        }
-        let inner = ZeroGapPipeline::new(&a, is_initiator, stealth).map_err(err)?;
+        let locked = crate::keystore::read_key_file(&key_path).map_err(err)?;
+        let inner = ZeroGapPipeline::new(locked.as_bytes(), is_initiator, stealth).map_err(err)?;
         Ok(Self { inner: Some(inner) })
     }
 
@@ -2400,7 +2392,7 @@ impl CorePqZkp {
             cache.push(arr);
         }
 
-        let enforce_strict_pq = strict_pq.unwrap_or_else(crate::policy::is_production_env);
+        let enforce_strict_pq = crate::policy::is_production_env() || strict_pq.unwrap_or(false);
         let proof = crate::pq_zkp::PqZkpIdentityProof::from_bytes(&wire_bytes).map_err(err)?;
         let verified_clearance = if enforce_strict_pq {
             proof
@@ -2589,7 +2581,14 @@ impl CoreBlindedCds {
         let att: crate::blinded_cds::CdsEgressAttestation =
             serde_json::from_slice(&attestation_json)
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        match self.inner.verify_attestation(&att, &payload_ciphertext) {
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| PyValueError::new_err("System clock error"))?
+            .as_secs();
+        match self
+            .inner
+            .verify_attestation_fresh(&att, &payload_ciphertext, now_secs, 120)
+        {
             Ok(()) => Ok(true),
             Err(_) => Ok(false),
         }

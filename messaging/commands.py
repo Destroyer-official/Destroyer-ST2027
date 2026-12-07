@@ -646,6 +646,10 @@ class CommandProcessor(BaseModule):
 
         directive = args[1].strip()
         try:
+            from production_gate import is_production as _is_prod_cmd
+            if _is_prod_cmd():
+                print(f"\n{RED}[REFUSED] Single-operator /eam CLI command is prohibited in production mode; dual hardware custody required.{RESET}")
+                return
             import hashlib
             import json
             import time

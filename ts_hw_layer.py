@@ -363,10 +363,12 @@ def probe_hardware_custody() -> CustodyAttestation:
         active = bool(getattr(hsm, "_hardware_security_active", False))
     except Exception as e:
         log.debug("hsm probe failed: %r", e)
-    hw = bool(active and (ptype in _HARDWARE_PROVIDER_TYPES or bool(libs)))
-    # A bare PKCS#11 library file without an active provider is NOT custody.
-    if libs and not active:
-        hw = False
+    hw = bool(active and ptype in _HARDWARE_PROVIDER_TYPES)
+    # A bare PKCS#11 library file (or software fallback such as
+    # windows_cng_file_fallback) without an active hardware provider is NOT custody.
+    if not hw:
+        # Preserve diagnostics without claiming hardware custody.
+        pass
     return CustodyAttestation(hardware=hw, provider_type=ptype,
                               pkcs11_libs=libs,
                               detail=("hardware custody active" if hw else
@@ -873,18 +875,34 @@ def read_tpm_pcrs(indices: Tuple[int, ...] = tuple(range(24))) -> Optional[Dict[
             if len(data) < 14 or struct.unpack(">I", data[6:10])[0] != 0:
                 return None
             off = 14
+            if off + 4 > len(data):
+                return None
             (cnt,) = struct.unpack(">I", data[off:off + 4]); off += 4
+            if cnt > 64:
+                return None
             idxs: List[int] = []
             for _ in range(cnt):
+                if off + 3 > len(data):
+                    return None
                 _halg, sz = struct.unpack(">HB", data[off:off + 3]); off += 3
+                if off + sz > len(data):
+                    return None
                 selb = data[off:off + sz]; off += sz
                 for b in range(sz * 8):
                     if selb[b // 8] >> (b % 8) & 1:
                         idxs.append(b)
+            if off + 4 > len(data):
+                return None
             (dcnt,) = struct.unpack(">I", data[off:off + 4]); off += 4
+            if dcnt > 64:
+                return None
             digests: Dict[int, str] = {}
             for n in range(dcnt):
+                if off + 2 > len(data):
+                    return None
                 (dlen,) = struct.unpack(">H", data[off:off + 2]); off += 2
+                if off + dlen > len(data):
+                    return None
                 if n < len(idxs):
                     digests[idxs[n]] = data[off:off + dlen].hex()
                 off += dlen

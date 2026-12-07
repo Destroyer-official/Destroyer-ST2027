@@ -20,15 +20,16 @@ pub const SAMPLES_PER_CHIP: usize = 4;
 
 /// Generates a maximal-length pseudo-noise (PN) sequence (m-sequence) of length 2^k - 1.
 pub fn generate_gold_sequence(polynomial: u16, initial_state: u16, length: usize) -> Vec<f32> {
+    let clamped_len = length.min(65_536);
     let shift = if polynomial > 0x01FF { 9 } else { 8 };
     let mut state = if initial_state == 0 {
         0x01
     } else {
         initial_state
     };
-    let mut chips = Vec::with_capacity(length);
+    let mut chips = Vec::with_capacity(clamped_len);
 
-    for _ in 0..length {
+    for _ in 0..clamped_len {
         let bit = (state & 1) as f32;
         // BPSK mapping: 0 -> +1.0, 1 -> -1.0
         chips.push(if bit == 0.0 { 1.0 } else { -1.0 });
@@ -188,8 +189,10 @@ impl DsssDemodulator {
     /// Correlates received noisy I/Q stream against reference spreading code.
     /// Returns: Vec<correlation_value_per_symbol_window>.
     pub fn correlate(&self, i_samples: &[f32]) -> Vec<f32> {
-        let samples_per_symbol = self.spreading_factor * self.samples_per_chip;
-        if i_samples.len() < samples_per_symbol {
+        let Some(samples_per_symbol) = self.spreading_factor.checked_mul(self.samples_per_chip) else {
+            return Vec::new();
+        };
+        if samples_per_symbol == 0 || self.spreading_factor == 0 || i_samples.len() < samples_per_symbol {
             return Vec::new();
         }
 

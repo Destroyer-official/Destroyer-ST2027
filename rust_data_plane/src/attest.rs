@@ -164,6 +164,9 @@ pub fn appraise_untrusted(
     verifier: &Mldsa87VerifyingKey,
     _domain: &[u8],
 ) -> Result<(), CoreError> {
+    if _domain.is_empty() {
+        return Err(CoreError::Malformed);
+    }
     let norm = normalize_kid(ev.kid)?;
     // 1. Enrollment binding: kid must be enrolled; supplied pub must match
     //    the enrolled pin in constant time. Self-supplied keys prove nothing.
@@ -177,8 +180,11 @@ pub fn appraise_untrusted(
     if !supplied.ct_pin_eq(&verifier.to_bytes()) {
         return Err(CoreError::KeyMismatch);
     }
-    // 2. Freshness (absolute skew ≤ 300 s; non-finite floats rejected fail-closed).
-    let now = challenge.now.unwrap_or_else(now_secs);
+    // 2. Freshness (absolute skew ≤ 300 s; non-finite floats or unavailable clock rejected fail-closed).
+    let now = match challenge.now {
+        Some(n) => n,
+        None => now_secs()?,
+    };
     if !ev.ts.is_finite() || !now.is_finite() || (now - ev.ts).abs() > FRESHNESS_S {
         return Err(CoreError::Stale);
     }
@@ -217,11 +223,11 @@ fn normalize_kid(kid: &str) -> Result<String, CoreError> {
     Ok(kid.to_string())
 }
 
-fn now_secs() -> f64 {
+fn now_secs() -> Result<f64, CoreError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
+        .map_err(|_| CoreError::Stale)
 }
 
 #[cfg(test)]
@@ -250,7 +256,7 @@ mod tests {
             message: msg,
             nonce: &nonce,
             expected_nonce: &nonce,
-            ts: now_secs(),
+            ts: now_secs().unwrap(),
             now: None,
         };
         appraise(&store, &ev, &vk, domain).unwrap();
@@ -272,7 +278,7 @@ mod tests {
             message: msg,
             nonce: &nonce,
             expected_nonce: &nonce,
-            ts: now_secs(),
+            ts: now_secs().unwrap(),
             now: None,
         };
         assert_eq!(
@@ -288,7 +294,7 @@ mod tests {
             message: msg,
             nonce: &nonce,
             expected_nonce: &nonce,
-            ts: now_secs(),
+            ts: now_secs().unwrap(),
             now: None,
         };
         assert_eq!(
@@ -303,7 +309,7 @@ mod tests {
             message: msg,
             nonce: &nonce,
             expected_nonce: &nonce,
-            ts: now_secs() - 3600.0,
+            ts: now_secs().unwrap() - 3600.0,
             now: None,
         };
         assert_eq!(
@@ -318,7 +324,7 @@ mod tests {
             message: msg,
             nonce: &nonce,
             expected_nonce: &other,
-            ts: now_secs(),
+            ts: now_secs().unwrap(),
             now: None,
         };
         assert_eq!(
@@ -371,7 +377,7 @@ mod tests {
             sig: &sig,
             message: msg,
             nonce: &nonce,
-            ts: now_secs(),
+            ts: now_secs().unwrap(),
         };
         let challenge = VerifierChallenge {
             expected_nonce: &nonce,

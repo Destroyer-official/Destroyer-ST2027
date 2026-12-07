@@ -87,7 +87,7 @@ impl Fragment {
             return Err(CoreError::Malformed);
         }
         let parts: Vec<&str> = trimmed.split(':').collect();
-        if parts.len() < 5 {
+        if parts.len() != 5 {
             return Err(CoreError::Malformed);
         }
         let tx_bytes = hex_decode(parts[1]).map_err(|_| CoreError::Malformed)?;
@@ -217,11 +217,17 @@ impl ReassemblyBuffer {
         if !self.is_complete() {
             return Err(CoreError::Malformed);
         }
+        const MAX_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
         let total_bytes: usize = self
             .slots
             .iter()
-            .map(|s| s.as_ref().map(|d| d.len()).unwrap_or(0))
-            .sum();
+            .try_fold(0usize, |acc, s| {
+                acc.checked_add(s.as_ref().map(|d| d.len()).unwrap_or(0))
+            })
+            .ok_or(CoreError::Malformed)?;
+        if total_bytes > MAX_PAYLOAD_BYTES {
+            return Err(CoreError::Malformed);
+        }
 
         let mut out = Vec::with_capacity(total_bytes);
         for s in &self.slots {
@@ -314,39 +320,48 @@ fn base64_val(c: u8) -> Result<u32, ()> {
 }
 
 fn base64_sim_decode(input: &str) -> Result<Vec<u8>, ()> {
-    let trimmed = input.trim_end_matches('=');
-    let bytes = trimmed.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b0 = base64_val(bytes[i])?;
-        let b1 = if i + 1 < bytes.len() {
-            base64_val(bytes[i + 1])?
-        } else {
-            0
-        };
-        let b2 = if i + 2 < bytes.len() {
-            base64_val(bytes[i + 2])?
-        } else {
-            0
-        };
-        let b3 = if i + 3 < bytes.len() {
-            base64_val(bytes[i + 3])?
-        } else {
-            0
-        };
-
-        let n = (b0 << 18) | (b1 << 12) | (b2 << 6) | b3;
-
-        out.push(((n >> 16) & 0xFF) as u8);
-        if i + 2 < bytes.len() {
+    let raw = input.as_bytes();
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !raw.len().is_multiple_of(4) {
+        return Err(());
+    }
+    let pad_count = raw.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad_count > 2 {
+        return Err(());
+    }
+    let data = &raw[..raw.len() - pad_count];
+    if data.contains(&b'=') {
+        return Err(());
+    }
+    let mut out = Vec::with_capacity((raw.len() / 4) * 3 - pad_count);
+    for (chunk_idx, chunk) in raw.chunks_exact(4).enumerate() {
+        let is_last = (chunk_idx + 1) * 4 == raw.len();
+        let b0 = base64_val(chunk[0])?;
+        let b1 = base64_val(chunk[1])?;
+        if is_last && pad_count == 2 {
+            if chunk[2] != b'=' || chunk[3] != b'=' || (b1 & 0x0F) != 0 {
+                return Err(());
+            }
+            let n = (b0 << 18) | (b1 << 12);
+            out.push(((n >> 16) & 0xFF) as u8);
+        } else if is_last && pad_count == 1 {
+            let b2 = base64_val(chunk[2])?;
+            if chunk[3] != b'=' || (b2 & 0x03) != 0 {
+                return Err(());
+            }
+            let n = (b0 << 18) | (b1 << 12) | (b2 << 6);
+            out.push(((n >> 16) & 0xFF) as u8);
             out.push(((n >> 8) & 0xFF) as u8);
-        }
-        if i + 3 < bytes.len() {
+        } else {
+            let b2 = base64_val(chunk[2])?;
+            let b3 = base64_val(chunk[3])?;
+            let n = (b0 << 18) | (b1 << 12) | (b2 << 6) | b3;
+            out.push(((n >> 16) & 0xFF) as u8);
+            out.push(((n >> 8) & 0xFF) as u8);
             out.push((n & 0xFF) as u8);
         }
-
-        i += 4;
     }
     Ok(out)
 }

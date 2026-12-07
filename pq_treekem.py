@@ -59,14 +59,30 @@ def pq_commit_canonical(group_id: str, update_path: Any) -> bytes:
     """
     gid = group_id.encode("utf-8")
     uid = str(getattr(update_path, "updater_id", "")).encode("utf-8")
-    out = (b"PQ-COMMIT-V1:" + struct.pack(">I", len(gid)) + gid
+    out = (b"PQ-COMMIT-V2:" + struct.pack(">I", len(gid)) + gid
            + struct.pack(">I", len(uid)) + uid
            + struct.pack(">I", int(getattr(update_path, "updater_leaf", 0)))
            + struct.pack(">Q", int(getattr(update_path, "epoch_id", 0))))
     claimed_tx = getattr(update_path, "tree_hash_before", b"")
     if isinstance(claimed_tx, str):
         claimed_tx = bytes.fromhex(claimed_tx)
-    return out + bytes(claimed_tx)
+    th = bytes(claimed_tx)
+    parts = [out, struct.pack(">I", len(th)), th]
+    nodes = list(getattr(update_path, "nodes", []) or [])
+    parts.append(struct.pack(">I", len(nodes)))
+    for node in nodes:
+        pk = bytes(getattr(node, "public_key", b""))
+        cmaps = getattr(node, "copath_ciphertexts", {}) or {}
+        parts.append(struct.pack(">I", int(getattr(node, "node_index", 0))))
+        parts.append(struct.pack(">I", len(pk)))
+        parts.append(pk)
+        parts.append(struct.pack(">I", len(cmaps)))
+        for c_idx in sorted(cmaps.keys()):
+            ct_b = bytes(cmaps[c_idx])
+            parts.append(struct.pack(">I", int(c_idx)))
+            parts.append(struct.pack(">I", len(ct_b)))
+            parts.append(ct_b)
+    return b"".join(parts)
 
 
 def _hkdf_expand_sha3_512(prk: bytes, info: bytes, length: int = 32) -> bytes:

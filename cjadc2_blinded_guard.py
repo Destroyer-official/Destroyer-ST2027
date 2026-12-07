@@ -232,9 +232,18 @@ class BlindedCrossDomainGuard:
         import hashlib
         import hmac
         payload_hash = hashlib.sha256(payload_ciphertext).digest()
+        src_b = source_enclave.encode("utf-8")
+        dst_b = target_enclave.encode("utf-8")
         mac = hmac.new(
             self._attest_key,
-            b"CDS_EGRESS_ATTESTATION_V1" + payload_hash + source_enclave.encode() + target_enclave.encode() + bytes([int(target_clearance.level)]) + ts.to_bytes(8, "big"),
+            b"CDS_EGRESS_ATTESTATION_V2"
+            + payload_hash
+            + len(src_b).to_bytes(4, "big")
+            + src_b
+            + len(dst_b).to_bytes(4, "big")
+            + dst_b
+            + bytes([int(target_clearance.level)])
+            + ts.to_bytes(8, "big"),
             hashlib.sha256,
         ).digest()
 
@@ -248,7 +257,7 @@ class BlindedCrossDomainGuard:
         }
         return json.dumps(attestation).encode("utf-8")
 
-    def verify_egress_attestation(self, attestation_bytes: bytes, payload_ciphertext: bytes) -> bool:
+    def verify_egress_attestation(self, attestation_bytes: bytes, payload_ciphertext: bytes, max_age_secs: int = 120) -> bool:
         """Verifies guard attestation token at destination enclave before decryption."""
         if self._core is not None:
             return bool(self._core.verify_attestation(list(attestation_bytes), list(payload_ciphertext)))
@@ -258,16 +267,38 @@ class BlindedCrossDomainGuard:
                 import hmac
                 att = json.loads(attestation_bytes.decode("utf-8"))
                 ts = int(att["timestamp_epoch_secs"])
-                if ts <= 0:
+                now = int(time.time())
+                if ts <= 0 or ts > now + 5 or (now - ts) > max_age_secs:
                     return False
                 actual_hash = hashlib.sha256(payload_ciphertext).digest()
                 if not hmac.compare_digest(bytes(att["payload_sha256"]), actual_hash):
                     return False
+                src_b = str(att["source_enclave_id"]).encode("utf-8")
+                dst_b = str(att["target_enclave_id"]).encode("utf-8")
                 expected_mac = hmac.new(
                     self._attest_key,
-                    b"CDS_EGRESS_ATTESTATION_V1" + actual_hash + att["source_enclave_id"].encode() + att["target_enclave_id"].encode() + bytes([att["clearance_level"]]) + ts.to_bytes(8, "big"),
+                    b"CDS_EGRESS_ATTESTATION_V2"
+                    + actual_hash
+                    + len(src_b).to_bytes(4, "big")
+                    + src_b
+                    + len(dst_b).to_bytes(4, "big")
+                    + dst_b
+                    + bytes([int(att["clearance_level"])])
+                    + ts.to_bytes(8, "big"),
                     hashlib.sha256,
                 ).digest()
-                return hmac.compare_digest(expected_mac, bytes(att["guard_hmac_attestation"]))
+                if not hmac.compare_digest(expected_mac, bytes(att["guard_hmac_attestation"])):
+                    return False
+                replay_cache = getattr(self, "_seen_attestations", None)
+                if replay_cache is None:
+                    replay_cache = set()
+                    self._seen_attestations = replay_cache
+                att_digest = hashlib.sha256(attestation_bytes).digest()
+                if att_digest in replay_cache:
+                    return False
+                if len(replay_cache) > 4096:
+                    replay_cache.clear()
+                replay_cache.add(att_digest)
+                return True
             except Exception:
                 return False

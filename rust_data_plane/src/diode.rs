@@ -232,11 +232,31 @@ impl DiodePacket {
         let mut transfer_id = [0u8; 16];
         transfer_id.copy_from_slice(&wire[4..20]);
 
-        let total_len = u64::from_be_bytes(wire[20..28].try_into().unwrap());
-        let k = u16::from_be_bytes(wire[28..30].try_into().unwrap());
-        let n = u16::from_be_bytes(wire[30..32].try_into().unwrap());
-        let chunk_index = u16::from_be_bytes(wire[32..34].try_into().unwrap());
-        let chunk_len = u16::from_be_bytes(wire[34..36].try_into().unwrap());
+        let total_len = u64::from_be_bytes(
+            wire[20..28]
+                .try_into()
+                .map_err(|_| DiodeError::MalformedPacket("bad total_len"))?,
+        );
+        let k = u16::from_be_bytes(
+            wire[28..30]
+                .try_into()
+                .map_err(|_| DiodeError::MalformedPacket("bad k"))?,
+        );
+        let n = u16::from_be_bytes(
+            wire[30..32]
+                .try_into()
+                .map_err(|_| DiodeError::MalformedPacket("bad n"))?,
+        );
+        let chunk_index = u16::from_be_bytes(
+            wire[32..34]
+                .try_into()
+                .map_err(|_| DiodeError::MalformedPacket("bad chunk_index"))?,
+        );
+        let chunk_len = u16::from_be_bytes(
+            wire[34..36]
+                .try_into()
+                .map_err(|_| DiodeError::MalformedPacket("bad chunk_len"))?,
+        );
 
         if k == 0 || k > 200 || n <= k || n > 255 || chunk_index >= n || total_len == 0 {
             return Err(DiodeError::MalformedPacket(
@@ -260,11 +280,11 @@ impl DiodePacket {
             return Err(DiodeError::MalformedPacket("chunk payload length mismatch"));
         }
 
-        // 1. Verify SHA-256 chunk hash
+        // 1. Verify SHA-256 chunk hash in constant time
         let mut hasher = Sha256::new();
         hasher.update(&chunk_data);
         let actual_hash: [u8; 32] = hasher.finalize().into();
-        if actual_hash != chunk_hash {
+        if !crate::ct::ct_eq(&actual_hash, &chunk_hash) {
             return Err(DiodeError::MalformedPacket(
                 "chunk SHA-256 integrity mismatch",
             ));
@@ -524,13 +544,13 @@ impl DiodeReceiver {
     /// `Ok(None)` if more chunks needed, or `Err` if malformed/unauthorized.
     pub fn process_packet(&mut self, wire: &[u8]) -> Result<Option<Vec<u8>>, DiodeError> {
         self.prune_stale_transfers();
-        let pkt = DiodePacket::deserialize(wire)?;
-
-        // Fail-closed sender pinning: production always requires a pinned 2592B ML-DSA-87 key.
+        // Fail-closed sender pinning BEFORE expensive ML-DSA-87 signature verification
+        // to block pre-pin CPU DoS floods.
         match self.expected_sender_vk {
             Some(ref expected) => {
                 if expected.len() != MLDSA87_PK
-                    || !crate::ct::ct_eq(&pkt.sender_vk[..], expected.as_slice())
+                    || wire.len() < 68 + MLDSA87_PK
+                    || !crate::ct::ct_eq(&wire[68..68 + MLDSA87_PK], expected.as_slice())
                 {
                     return Err(DiodeError::UnauthorizedSender);
                 }
@@ -540,6 +560,7 @@ impl DiodeReceiver {
             }
             None => {}
         }
+        let pkt = DiodePacket::deserialize(wire)?;
 
         if self.completed_transfers.contains(&pkt.transfer_id) {
             return Err(DiodeError::MalformedPacket("replayed diode transfer_id"));

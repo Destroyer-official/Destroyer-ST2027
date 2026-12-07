@@ -118,8 +118,8 @@ class PacedChannel:
             import production_gate
             if not production_gate.is_production():
                 cmd.append("--lab")
-        except Exception:
-            cmd.append("--lab")
+        except Exception as e:
+            raise RuntimeError(f"Cannot determine production posture safely (fail-closed): {e}") from e
 
         try:
             self._proc = subprocess.Popen(

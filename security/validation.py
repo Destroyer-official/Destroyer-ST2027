@@ -742,7 +742,7 @@ class InputValidator:
         return True, None
 
     @staticmethod
-    def validate_file_path(path: str) -> tuple:
+    def validate_file_path(path: str, base_dir: Optional[str] = None) -> tuple:
         """
         Validate file path exists and is readable.
         
@@ -795,6 +795,14 @@ class InputValidator:
             log.error(f"SECURITY VIOLATION: Path traversal sequence '..' detected in file path: {path}")
             return False, "Path traversal sequence '..' detected in file path"
         
+        # Refuse symlinks (TOCTOU / symlink escape prevention)
+        if os.path.islink(path):
+            return False, f"Symlink file paths are not permitted: {path}"
+        if base_dir is not None:
+            from pathlib import Path as _Path
+            if not _Path(path).resolve().is_relative_to(_Path(base_dir).resolve()):
+                return False, f"Path escapes permitted base directory: {path}"
+
         # Check if file exists
         if not os.path.exists(path):
             return False, f"File does not exist: {path}"

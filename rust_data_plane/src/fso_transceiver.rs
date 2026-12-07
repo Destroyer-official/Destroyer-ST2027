@@ -92,7 +92,7 @@ impl FountainPacket {
         let k_symbols = u16::from_be_bytes([bytes[8], bytes[9]]);
         let symbol_len = u16::from_be_bytes([bytes[10], bytes[11]]) as usize;
 
-        if bytes.len() < 12 + symbol_len + 4 {
+        if k_symbols == 0 || symbol_len == 0 || bytes.len() < 12 + symbol_len + 4 {
             return None;
         }
 
@@ -237,6 +237,15 @@ impl FountainDecoder {
         if self.is_complete() {
             return true;
         }
+        if pkt.k_symbols == 0
+            || self.k == 0
+            || self.symbol_len == 0
+            || pkt.k_symbols as usize != self.k
+            || pkt.data.len() != self.symbol_len
+            || self.equations.len() >= self.k.saturating_mul(8).max(64)
+        {
+            return false;
+        }
 
         let mut prng = FountainPrng::new(pkt.seed);
         let degree = prng.sample_degree(pkt.k_symbols as usize);
@@ -302,7 +311,8 @@ impl FountainDecoder {
         if !self.is_complete() {
             return None;
         }
-        let mut out = Vec::with_capacity(self.k * self.symbol_len);
+        let total = self.k.checked_mul(self.symbol_len)?;
+        let mut out = Vec::with_capacity(total);
         for idx in 0..self.k {
             let sym = self.solved_symbols.get(&idx)?;
             out.extend_from_slice(sym);

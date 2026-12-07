@@ -1487,12 +1487,18 @@ class MultiDeviceManager:
     # Without a passphrase the registry stays plaintext readable by the
     # account (device names/linkage); private keys are NEVER stored here.
     _DEVENC_MAGIC = b"DEVENC_V1:"
+    _DEVENC_V2_MAGIC = b"DEVENC_V2:"
     _warned_plaintext_devices = False
 
-    def _devices_envelope_key(self) -> Optional[bytes]:
+    def _devices_envelope_key(self, salt: Optional[bytes] = None) -> Optional[bytes]:
         pw = os.environ.get("P2P_STORAGE_PASSPHRASE", "")
         if not pw:
             return None
+        if salt is not None:
+            return hashlib.scrypt(pw.encode('utf-8'),
+                                  salt=salt,
+                                  n=65536, r=8, p=1,
+                                  maxmem=128 * 1024 * 1024, dklen=32)
         return hashlib.scrypt(pw.encode('utf-8'),
                               salt=b"MultiDeviceRegistry::Envelope::v1",
                               n=32768, r=8, p=1,
@@ -1533,16 +1539,18 @@ class MultiDeviceManager:
                 }
             
             try:
-                key = self._devices_envelope_key()
-                if key is not None:
+                pw = os.environ.get("P2P_STORAGE_PASSPHRASE", "")
+                if pw:
                     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+                    salt = secrets.token_bytes(32)
+                    key = self._devices_envelope_key(salt=salt)
                     nonce = secrets.token_bytes(12)
                     ct = AESGCM(key).encrypt(
                         nonce, json.dumps(data).encode('utf-8'),
-                        b"MultiDeviceRegistry::v1")
+                        b"MultiDeviceRegistry::v2")
                     fd = os.open(temp_filepath, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                     with os.fdopen(fd, 'wb') as f:
-                        f.write(self._DEVENC_MAGIC + nonce + ct)
+                        f.write(self._DEVENC_V2_MAGIC + salt + nonce + ct)
                         f.flush()
                         try:
                             os.fsync(f.fileno())
@@ -1557,7 +1565,8 @@ class MultiDeviceManager:
                     _prod = _gate_prod()
                     if _prod:
                         raise ValueError("FAIL-CLOSED: refusing plaintext devices.json write in production (set P2P_STORAGE_PASSPHRASE to seal registry incl. revocation list)")
-                    with open(temp_filepath, 'w', encoding='utf-8') as f:
+                    fd = os.open(temp_filepath, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, 'w', encoding='utf-8') as f:
                         json.dump(data, f, indent=2)
                         f.flush()
                         try:
@@ -1608,7 +1617,20 @@ class MultiDeviceManager:
                 if not raw:
                     self._registry_load_failed = False
                     return
-                if raw.startswith(self._DEVENC_MAGIC):
+                if raw.startswith(self._DEVENC_V2_MAGIC):
+                    body = raw[len(self._DEVENC_V2_MAGIC):]
+                    if len(body) < 44:
+                        raise ValueError("Corrupt DEVENC_V2 devices.json")
+                    salt, nonce, ct = body[:32], body[32:44], body[44:]
+                    key = self._devices_envelope_key(salt=salt)
+                    if key is None:
+                        raise ValueError(
+                            "devices.json is sealed but P2P_STORAGE_PASSPHRASE is not "
+                            "set: refusing to run blind (fail-closed)")
+                    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+                    data = json.loads(AESGCM(key).decrypt(
+                        nonce, ct, b"MultiDeviceRegistry::v2").decode('utf-8'))
+                elif raw.startswith(self._DEVENC_MAGIC):
                     key = self._devices_envelope_key()
                     if key is None:
                         raise ValueError(

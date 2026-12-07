@@ -155,8 +155,15 @@ struct TbsContextParams2 {
 }
 
 #[cfg(windows)]
+const LOAD_LIBRARY_SEARCH_SYSTEM32_ENCLAVE: u32 = 0x0000_0800;
+
+#[cfg(windows)]
 extern "system" {
-    fn LoadLibraryA(lpLibFileName: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn LoadLibraryExA(
+        lpLibFileName: *const std::ffi::c_char,
+        hFile: *mut std::ffi::c_void,
+        dwFlags: u32,
+    ) -> *mut std::ffi::c_void;
     fn GetProcAddress(hModule: *mut std::ffi::c_void, lpProcName: *const std::ffi::c_char) -> *mut std::ffi::c_void;
     fn FreeLibrary(hLibModule: *mut std::ffi::c_void) -> i32;
 }
@@ -771,7 +778,11 @@ impl CngPlatformTrustAnchor {
     #[cfg(windows)]
     pub fn read_live_pcrs_tbs(indices: &[u32]) -> Result<Vec<PcrMeasurement>, HardwareEnclaveError> {
         unsafe {
-            let tbs = LoadLibraryA(c"tbs.dll".as_ptr());
+            let tbs = LoadLibraryExA(
+                c"tbs.dll".as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32_ENCLAVE,
+            );
             if tbs.is_null() {
                 return Err(HardwareEnclaveError::DeviceError("Windows tbs.dll could not be loaded".into()));
             }

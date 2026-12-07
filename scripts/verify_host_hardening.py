@@ -388,8 +388,15 @@ class HostHardeningVerifier:
             try:
                 # Query WMI Win32_SystemEnclosure
                 # AUDITED (B603): list-form argv (shell=False by default), zero shell=True repo-wide (verified) | AUDITED (B607): PATH-based tool discovery intended (git/tpm2/python); fixed argv, no shell
-                out = subprocess.check_output(  # nosec: B603 B607
-                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_SystemEnclosure | Select-Object -Property ChassisTypes,SecurityStatus | ConvertTo-Json -Compress"],
+                ps_exe = os.path.join(
+                    os.environ.get("SystemRoot", r"C:\Windows"),
+                    "System32",
+                    "WindowsPowerShell",
+                    "v1.0",
+                    "powershell.exe",
+                )
+                out = subprocess.check_output(  # nosec: B603
+                    [ps_exe, "-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_SystemEnclosure | Select-Object -Property ChassisTypes,SecurityStatus | ConvertTo-Json -Compress"],
                     stderr=subprocess.DEVNULL,
                     timeout=10,
                 ).decode("utf-8", errors="ignore").strip()

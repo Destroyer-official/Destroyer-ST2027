@@ -170,12 +170,20 @@ class DependencySecurityVerifier:
         policy_file = Path(".kiro/security/dependency_policies.json")
         if policy_file.exists():
             try:
-                with open(policy_file, 'r') as f:
-                    custom_policies = json.load(f)
-                    self.security_policies.update(custom_policies)
-                logger.info(f"Loaded custom security policies from {policy_file}")
-            except Exception as e:
-                logger.warning(f"Failed to load custom policies: {e}")
+                from production_gate import is_production
+                _in_prod = is_production()
+            except Exception:
+                _in_prod = True
+            if not _in_prod:
+                try:
+                    with open(policy_file, 'r') as f:
+                        custom_policies = json.load(f)
+                        for protected_key in ("signature_required", "integrity_check_required", "fail_on_verification_error"):
+                            custom_policies.pop(protected_key, None)
+                        self.security_policies.update(custom_policies)
+                    logger.info(f"Loaded custom security policies from {policy_file}")
+                except Exception as e:
+                    logger.warning(f"Failed to load custom policies: {e}")
     
     def _init_crypto_verification(self):
         """Initialize cryptographic verification capabilities"""
@@ -521,9 +529,8 @@ class DependencySecurityVerifier:
                         return True
 
                     sig_candidate = f"{path}.sig"
-                    pub_candidate = f"{path}.pub"
-                    if os.path.isfile(sig_candidate) and os.path.isfile(pub_candidate):
-                        if self._verify_signature(name, path, sig_candidate, pub_candidate):
+                    if os.path.isfile(sig_candidate):
+                        if self._verify_cryptographic_signature(name, path):
                             logger.info(f"File integrity verified for {name} (POSIX Ed25519 signature + version {v_raw})")
                             return True
                         logger.error(f"Ed25519 signature verification failed for {name} at {path}")

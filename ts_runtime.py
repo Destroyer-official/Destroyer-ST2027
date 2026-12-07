@@ -929,10 +929,7 @@ def require_ts_runtime(audit_cb: Optional[Callable[[str, dict], None]] = None
     waiver_dma: List[str] = []
     wpath = os.environ.get("P2P_PLATFORM_WAIVER", "").strip()
     if wpath:
-        try:
-            waiver_dma = list(load_waiver(Path(wpath)).get("dma_accepted", []) or [])
-        except TSError:
-            waiver_dma = []
+        waiver_dma = list(load_waiver(Path(wpath)).get("dma_accepted", []) or [])
     report["dma"] = require_dma_posture(post, None, waiver_dma, audit_cb)
     if audit_cb:
         audit_cb("ts_runtime_ok", {"native": report["native"]})

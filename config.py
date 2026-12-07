@@ -148,6 +148,12 @@ def _is_log_dir_allowed(value: str) -> bool:
             return False
         if ".." in parts:
             return False
+        if os.path.islink(v):
+            return False
+        logs_root = os.path.realpath("logs")
+        resolved = os.path.realpath(v)
+        if os.path.commonpath([logs_root, resolved]) != logs_root:
+            return False
         return True
     except Exception:
         return False

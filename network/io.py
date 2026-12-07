@@ -161,9 +161,9 @@ class NetworkIO(BaseModule):
             # Parse frame size
             frame_size = int.from_bytes(frame_size_data, byteorder='big')
             
-            if frame_size > self.MAX_FRAME_SIZE:
+            if frame_size == 0 or frame_size > self.MAX_FRAME_SIZE:
                 raise NetworkError(
-                    f"Frame size {frame_size} exceeds max {self.MAX_FRAME_SIZE}",
+                    f"Frame size {frame_size} invalid (must be 1..={self.MAX_FRAME_SIZE})",
                     module="network.io",
                     function="receive_message"
                 )

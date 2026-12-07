@@ -1,6 +1,7 @@
 import os
 import secrets
 import hashlib
+import hmac
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.backends import default_backend
@@ -29,8 +30,9 @@ def secure_hash(data: bytes) -> bytes:
 
 def secure_encrypt_aes_256_gcm(plaintext: bytes, key: bytes) -> tuple:
     """Encrypt with AES-256-GCM using NIST SP 800-38D Section 8.2.1 deterministic 96-bit IV."""
-    from cnsa_crypto_gateway import generate_deterministic_gcm_iv
-    iv = generate_deterministic_gcm_iv()
+    from cnsa_crypto_gateway import generate_deterministic_gcm_iv, _bind_iv_key_context
+    with _bind_iv_key_context(key):
+        iv = generate_deterministic_gcm_iv()
     cipher = Cipher(algorithms.AES(key), modes.GCM(iv), backend=default_backend())
     encryptor = cipher.encryptor()
     ciphertext = encryptor.update(plaintext) + encryptor.finalize()
@@ -529,6 +531,9 @@ def _load_libsodium_from_path(dll_path: str) -> Tuple[bool, Optional[CDLL]]:
             if pinned_match:
                 verified = True
 
+            if not verified:
+                log.critical(f"SUPPLY CHAIN INTEGRITY VIOLATION: {abs_dll_path} could not be verified against trusted digest or manifest!")
+                return False, None
             if os.name == 'nt' and abs_dll_path.lower().endswith("libsodium.dll") and not pinned_match:
                 # Sidecar .hashes manifests are NOT trusted on Windows: an
                 # attacker who can plant the DLL can plant a matching sidecar.

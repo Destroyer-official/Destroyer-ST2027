@@ -92,8 +92,14 @@ class AuthTagOperations(BaseModule):
             
             self.logger.debug(f"Generating military auth tag (ct_len={len(ciphertext)}, hash_len={len(message_hash)})")
             
-            # Combine ciphertext and message hash for authentication
-            auth_input = ciphertext + message_hash
+            # Combine ciphertext and message hash with explicit length framing
+            auth_input = (
+                b"P2P-AUTH-TAG-V2:"
+                + len(ciphertext).to_bytes(8, "big")
+                + ciphertext
+                + len(message_hash).to_bytes(8, "big")
+                + message_hash
+            )
             
             # Generate HMAC-SHA3-512 authentication tag with independent key
             mac_key = self._derive_mac_key(message_hash, auth_key)
@@ -173,8 +179,14 @@ class AuthTagOperations(BaseModule):
                 self.logger.warning(f"Invalid auth tag size: expected {self.HMAC_DIGEST_SIZE}, got {len(auth_tag)}")
                 return False
             
-            # Combine ciphertext and message hash for verification
-            auth_input = ciphertext + message_hash
+            # Combine ciphertext and message hash with explicit length framing
+            auth_input = (
+                b"P2P-AUTH-TAG-V2:"
+                + len(ciphertext).to_bytes(8, "big")
+                + ciphertext
+                + len(message_hash).to_bytes(8, "big")
+                + message_hash
+            )
             
             # Recompute HMAC-SHA3-512 authentication tag with independent key
             mac_key = self._derive_mac_key(message_hash, auth_key)

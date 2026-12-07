@@ -460,9 +460,10 @@ impl WebRtcMorpher {
     pub fn morph_chaff(&mut self, target_len: Option<usize>) -> Vec<u8> {
         let total_len = target_len
             .or(self.target_quantum)
-            .unwrap_or(RTP_FIXED_HEADER_LEN + 1);
+            .unwrap_or(RTP_FIXED_HEADER_LEN + 1)
+            .clamp(RTP_FIXED_HEADER_LEN + 1, 65_536);
 
-        let mut packet = vec![0u8; total_len.max(RTP_FIXED_HEADER_LEN + 1)];
+        let mut packet = vec![0u8; total_len];
         packet[0] = 0x80;
         packet[1] = self.payload_type & 0x7F;
         packet[2..4].copy_from_slice(&self.seq_num.to_be_bytes());
@@ -862,7 +863,7 @@ impl QuicMorpher {
                 got: packet.len(),
             });
         }
-        let version = u32::from_be_bytes(packet[1..5].try_into().unwrap());
+        let version = u32::from_be_bytes([packet[1], packet[2], packet[3], packet[4]]);
         if version != QUIC_V2_VERSION && version != QUIC_V1_VERSION {
             self.telemetry.malformed_drops += 1;
             return Err(ChameleonError::InvalidQuicVersion(version));
@@ -873,15 +874,45 @@ impl QuicMorpher {
             return Err(ChameleonError::BufferUnderflow);
         }
         let dcid_len = packet[offset] as usize;
-        offset += 1 + dcid_len;
+        offset += 1;
+        if offset.checked_add(dcid_len).is_none_or(|n| n > packet.len()) {
+            return Err(ChameleonError::BufferUnderflow);
+        }
+        if self.pin_dcid {
+            let rx_dcid = &packet[offset..offset + dcid_len];
+            if !crate::ct::ct_eq(rx_dcid, &self.dcid) {
+                self.telemetry.malformed_drops += 1;
+                return Err(ChameleonError::InvalidQuicHeader(
+                    "DCID pin mismatch".into(),
+                ));
+            }
+        }
+        offset += dcid_len;
 
         if offset >= packet.len() {
             return Err(ChameleonError::BufferUnderflow);
         }
         let scid_len = packet[offset] as usize;
-        offset += 1 + scid_len;
+        offset += 1;
+        if offset.checked_add(scid_len).is_none_or(|n| n > packet.len()) {
+            return Err(ChameleonError::BufferUnderflow);
+        }
+        offset += scid_len;
 
         let _payload_len = decode_quic_varint(packet, &mut offset)?;
+        if offset.checked_add(4).is_none_or(|n| n > packet.len()) {
+            return Err(ChameleonError::BufferUnderflow);
+        }
+        let pn = u32::from_be_bytes([
+            packet[offset],
+            packet[offset + 1],
+            packet[offset + 2],
+            packet[offset + 3],
+        ]) as u64;
+        if !self.replay_guard.check_and_update(pn) {
+            self.telemetry.replay_drops += 1;
+            return Err(ChameleonError::ReplayDetected(pn));
+        }
         offset += 4;
 
         if offset >= packet.len() {
@@ -901,11 +932,15 @@ impl QuicMorpher {
                     let _ = decode_quic_varint(packet, &mut offset)?;
                 }
                 let data_len = if (frame_type & 0x02) != 0 {
-                    decode_quic_varint(packet, &mut offset)? as usize
+                    usize::try_from(decode_quic_varint(packet, &mut offset)?)
+                        .map_err(|_| ChameleonError::BufferUnderflow)?
                 } else {
                     packet.len().saturating_sub(offset)
                 };
-                if offset + data_len > packet.len() {
+                if offset
+                    .checked_add(data_len)
+                    .is_none_or(|end| end > packet.len())
+                {
                     return Err(ChameleonError::CorruptedLength {
                         cell_len: data_len,
                         packet_len: packet.len(),

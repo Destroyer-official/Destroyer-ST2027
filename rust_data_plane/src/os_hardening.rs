@@ -23,6 +23,7 @@ mod platform {
     const SEM_NOGPFAULTERRORBOX: u32 = 0x0002;
     const SEM_NOOPENFILEERRORBOX: u32 = 0x8000;
     const WER_FAULT_REPORTING_NO_UI: u32 = 0x0020;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
     // winnt.h PROCESS_MITIGATION_POLICY ordinals
     const PROCESS_DYNAMIC_CODE_POLICY: u32 = 2;
@@ -31,36 +32,46 @@ mod platform {
     #[link(name = "kernel32")]
     extern "system" {
         fn SetErrorMode(u_mode: u32) -> u32;
+        fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
         fn SetProcessMitigationPolicy(
             mitigation_policy: u32,
             lp_buffer: *const c_void,
             dw_length: usize,
         ) -> i32;
-        fn LoadLibraryA(lp_lib_file_name: *const c_char) -> *mut c_void;
+        fn LoadLibraryExA(
+            lp_lib_file_name: *const c_char,
+            h_file: *mut c_void,
+            dw_flags: u32,
+        ) -> *mut c_void;
         fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
+        fn FreeLibrary(h_lib_module: *mut c_void) -> i32;
     }
 
     pub fn suppress_crash_dumps() -> bool {
-        // SAFETY: Setting process error mode bitmask takes no pointers and is thread-safe per-process.
+        // SAFETY: Restricting DLL search path and setting process error mode bitmask is thread-safe.
         unsafe {
+            let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
             SetErrorMode(
                 SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX,
             );
         }
-        // Try dynamic wer.dll!WerSetFlags(WER_FAULT_REPORTING_NO_UI) so no extra
-        // import-table DLL requirement is added on stripped Server/Core hosts.
-        // SAFETY: Passing static NUL-terminated ASCII library/symbol names; checking null pointers.
+        // Try dynamic wer.dll!WerSetFlags(WER_FAULT_REPORTING_NO_UI) from System32 strictly.
+        // SAFETY: Static NUL-terminated ASCII names, System32 search flag, handle freed on exit.
         unsafe {
-            let wer = LoadLibraryA(c"wer.dll".as_ptr());
+            let wer = LoadLibraryExA(
+                c"wer.dll".as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
             if wer.is_null() {
                 return true; // SetErrorMode succeeded even if wer.dll absent
             }
             let sym = GetProcAddress(wer, c"WerSetFlags".as_ptr());
-            if sym.is_null() {
-                return true;
+            if !sym.is_null() {
+                let wer_set_flags: extern "system" fn(u32) -> i32 = std::mem::transmute(sym);
+                let _ = wer_set_flags(WER_FAULT_REPORTING_NO_UI);
             }
-            let wer_set_flags: extern "system" fn(u32) -> i32 = std::mem::transmute(sym);
-            let _ = wer_set_flags(WER_FAULT_REPORTING_NO_UI);
+            let _ = FreeLibrary(wer);
         }
         true
     }
@@ -113,6 +124,7 @@ mod platform {
     use super::OsHardeningReport;
 
     const PR_SET_DUMPABLE: i32 = 4;
+    const PR_SET_NO_NEW_PRIVS: i32 = 38;
     const RLIMIT_CORE: i32 = 4;
 
     #[repr(C)]
@@ -132,10 +144,11 @@ mod platform {
             rlim_cur: 0,
             rlim_max: 0,
         };
-        // SAFETY: Standard Linux prctl/setrlimit syscalls disabling ptrace/core dumps.
+        // SAFETY: Standard Linux prctl/setrlimit syscalls disabling ptrace/core dumps and new privs.
         unsafe {
             let p_rc = prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
             let r_rc = setrlimit(RLIMIT_CORE, &zero_lim as *const RLimit);
+            let _ = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
             if p_rc == 0 && r_rc == 0 {
                 dump_ok = true;
             }

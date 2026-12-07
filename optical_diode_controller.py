@@ -447,14 +447,14 @@ class OpticalDiodePacket:
         if len(chunk_data) != chunk_len:
             raise ValueError(f"Chunk payload mismatch: expected {chunk_len}, got {len(chunk_data)}")
 
-        # 1. Verify SHA-256 integrity hash
+        # 1. Check pinned sender verifying key before hashing or signature work
+        if expected_vk is not None and not secrets.compare_digest(sender_vk, expected_vk):
+            raise ValueError("Sender public key does not match enrolled trust anchor pin")
+
+        # 2. Verify SHA-256 integrity hash
         actual_hash = hashlib.sha256(chunk_data).digest()
         if not secrets.compare_digest(actual_hash, chunk_hash):
             raise ValueError(f"Chunk {chunk_index} SHA-256 integrity check failed")
-
-        # 2. Check pinned sender verifying key if configured
-        if expected_vk is not None and not secrets.compare_digest(sender_vk, expected_vk):
-            raise ValueError("Sender public key does not match enrolled trust anchor pin")
 
         # 3. Cryptographically verify ML-DSA-87 signature
         tbs = cls.compute_tbs(
@@ -728,6 +728,13 @@ class OpticalDiodeReceiver:
         self.bind_host = bind_host
         self.bind_port = int(bind_port)
         self.expected_sender_vk = bytes(expected_sender_vk) if expected_sender_vk else None
+        try:
+            from production_gate import is_production
+            _prod = is_production()
+        except Exception:
+            _prod = False
+        if _prod and self.expected_sender_vk is None:
+            raise ValueError("Refusing OpticalDiodeReceiver in production without pinned expected_sender_vk")
         self.transfer_ttl_seconds = transfer_ttl_seconds
         self.max_concurrent_transfers = max_concurrent_transfers
         self.mldsa = LibOQS_MLDSA_87()
@@ -741,6 +748,7 @@ class OpticalDiodeReceiver:
 
         # In-flight transmission tracking: tx_id -> (total_len, k, n, chunk_len, created_at, chunks_dict)
         self._transfers: Dict[bytes, Dict[str, Any]] = {}
+        self._completed_transfers: Dict[bytes, float] = {}
 
     def close(self) -> None:
         try:
@@ -789,17 +797,33 @@ class OpticalDiodeReceiver:
             return None
 
         tx_id = pkt.transfer_id
+        now_pkt = time.time()
+        if tx_id in self._completed_transfers:
+            return None
+        if len(self._completed_transfers) > 4096:
+            cutoff_tx = now_pkt - max(self.transfer_ttl_seconds * 4, 300.0)
+            self._completed_transfers = {
+                k_tx: t_tx for k_tx, t_tx in self._completed_transfers.items() if t_tx >= cutoff_tx
+            }
         if tx_id not in self._transfers:
             self._transfers[tx_id] = {
                 "total_len": pkt.total_len,
                 "k": pkt.k,
                 "n": pkt.n,
                 "chunk_len": pkt.chunk_len,
-                "created_at": time.time(),
+                "created_at": now_pkt,
                 "chunks": {},
             }
 
         state = self._transfers[tx_id]
+        if (
+            pkt.total_len != state["total_len"]
+            or pkt.k != state["k"]
+            or pkt.n != state["n"]
+            or pkt.chunk_len != state["chunk_len"]
+        ):
+            logger.warning("Dropping optical diode chunk with inconsistent transfer metadata")
+            return None
         state["chunks"][pkt.chunk_index] = pkt.chunk_data
 
         if len(state["chunks"]) >= state["k"]:
@@ -816,8 +840,9 @@ class OpticalDiodeReceiver:
             for c in state["chunks"].values():
                 secure_wipe_dod(bytearray(c))
 
-            # Cleanup state
+            # Cleanup state & mark transfer completed to defeat replay
             del self._transfers[tx_id]
+            self._completed_transfers[tx_id] = time.time()
             return full_stream[:total_len]
 
         return None

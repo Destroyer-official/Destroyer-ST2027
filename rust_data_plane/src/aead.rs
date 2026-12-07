@@ -256,10 +256,6 @@ pub fn open_indexed(
         header[i] = masked_header[i] ^ mask[i];
     }
     let seq = u64::from_be_bytes(header[..8].try_into().map_err(|_| AeadError)?);
-    let ftype = header[10];
-    if !is_valid_frame_type(ftype) {
-        return Err(AeadError);
-    }
     let cipher = Aes256Gcm::new(&key.0);
     let pt = cipher.decrypt(
         &make_nonce(seq, dir),
@@ -268,6 +264,12 @@ pub fn open_indexed(
             aad: &header,
         },
     )?;
+    // Validate ftype and length ONLY after AES-256-GCM tag verification succeeds
+    // so an oracle cannot recover the header whitening mask via timing.
+    let ftype = header[10];
+    if !is_valid_frame_type(ftype) {
+        return Err(AeadError);
+    }
     let len = u16::from_be_bytes([header[8], header[9]]) as usize;
     if len > pt.len() || len > crate::frame::MAX_PAYLOAD {
         return Err(AeadError);

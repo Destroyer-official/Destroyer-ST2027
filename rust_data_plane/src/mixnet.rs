@@ -27,8 +27,8 @@ use ml_kem::{
     kem::{Decapsulate, SharedKey},
     DecapsulationKey, MlKem1024,
 };
-use sha2::Sha512;
-use sha3::{Digest, Sha3_256};
+use sha2::{Sha384, Sha512};
+use sha3::Digest;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::dtn_bundle::DtnMlKemKeypair;
@@ -83,10 +83,10 @@ pub enum MixPeelOutcome {
     },
 }
 
-/// Bounded FIFO anti-replay cache tracking `SHA3-256(kem_ct)` per relay identity.
+/// Bounded FIFO anti-replay cache tracking `SHA-384(kem_ct)` per relay identity.
 pub struct MixReplayCache {
-    seen: HashSet<[u8; 32]>,
-    order: VecDeque<[u8; 32]>,
+    seen: HashSet<[u8; 48]>,
+    order: VecDeque<[u8; 48]>,
     cap: usize,
 }
 
@@ -100,12 +100,12 @@ impl MixReplayCache {
         }
     }
 
-    pub fn contains(&self, tag: &[u8; 32]) -> bool {
+    pub fn contains(&self, tag: &[u8; 48]) -> bool {
         self.seen.contains(tag)
     }
 
     /// Insert `tag` only if not already present, returning `true` if newly inserted.
-    pub fn insert_if_new(&mut self, tag: [u8; 32]) -> bool {
+    pub fn insert_if_new(&mut self, tag: [u8; 48]) -> bool {
         if self.seen.contains(&tag) {
             return false;
         }
@@ -113,7 +113,7 @@ impl MixReplayCache {
         true
     }
 
-    pub fn insert(&mut self, tag: [u8; 32]) {
+    pub fn insert(&mut self, tag: [u8; 48]) {
         if self.seen.contains(&tag) {
             return;
         }
@@ -283,7 +283,7 @@ pub fn mix_seal_onion(hops: &[MixRouteHop], payload: &[u8]) -> Result<Vec<u8>, C
 pub fn mix_peel_hop_verified(
     wire: &[u8],
     relay_dk: &DecapsulationKey<MlKem1024>,
-) -> Result<([u8; 32], MixPeelOutcome), CoreError> {
+) -> Result<([u8; 48], MixPeelOutcome), CoreError> {
     if wire.len() != MIX_PACKET_BYTES || &wire[..6] != MIX_MAGIC {
         return Err(CoreError::Malformed);
     }
@@ -297,7 +297,7 @@ pub fn mix_peel_hop_verified(
     let slot_ct = &hdr[MLKEM_CT + 12..MIX_SLOT_BYTES];
     let rem_hdr = &hdr[MIX_SLOT_BYTES..MIX_HDR_BYTES];
 
-    let replay_digest: [u8; 32] = Sha3_256::digest(kem_ct_arr).into();
+    let replay_digest: [u8; 48] = Sha384::digest(kem_ct_arr).into();
 
     let ss: SharedKey<MlKem1024> = relay_dk.decapsulate(&kem_ct_arr.into());
     let mat = derive_hop_material(kem_ct_arr, ss.as_slice())?;
@@ -399,7 +399,7 @@ pub fn mix_peel_hop(
     let kem_ct_arr: [u8; MLKEM_CT] = hdr[0..MLKEM_CT]
         .try_into()
         .map_err(|_| CoreError::Malformed)?;
-    let replay_digest: [u8; 32] = Sha3_256::digest(kem_ct_arr).into();
+    let replay_digest: [u8; 48] = Sha384::digest(kem_ct_arr).into();
     if replay_cache.contains(&replay_digest) {
         return Err(CoreError::Stale);
     }

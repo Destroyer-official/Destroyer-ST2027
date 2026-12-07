@@ -552,6 +552,8 @@ def ensure_configured() -> Tuple[List[Custodian], Optional[RevocationCache]]:
         cache = _CACHE
     if len(custodians) != _TOTAL:
         loaded = load_custodians_from_env()
+        if len(loaded) != _TOTAL:
+            raise TrustError("trust rejected")
         with _REG_LOCK:
             if not _REGISTRY:
                 _REGISTRY.extend(loaded)
@@ -678,11 +680,12 @@ def verify_pki_bundle(certs_dir: Path, require_external_anchor: Optional[bool] =
     artifacts = manifest.get("artifacts", {})
     if not artifacts:
         raise TrustError("PKI manifest contains no artifacts")
+    cdir_resolved = cdir.resolve()
     leaves: List[bytes] = []
     for fname, meta in artifacts.items():
-        fp = cdir / fname
-        if not fp.exists():
-            raise TrustError(f"PKI artifact missing: {fname}")
+        fp = (cdir / fname).resolve()
+        if not fp.is_relative_to(cdir_resolved) or not fp.exists():
+            raise TrustError(f"PKI artifact invalid or missing: {fname}")
         raw = fp.read_bytes()
         digest = hashlib.sha3_512(raw).hexdigest().lower()
         if not _compare(digest.encode("ascii"), str(meta.get("sha3_512", "")).lower().encode("ascii")):
@@ -1143,11 +1146,16 @@ def verify_x509_crl(der_bytes: bytes, custodians: List[Custodian]) -> Tuple[int,
     if idx < len(tbs_fields) and tbs_fields[idx][0] == _TAG_SEQUENCE:
         for r_entry in _parse_seq(tbs_fields[idx][1]):
             r_f = _parse_seq(r_entry[1])
-            if r_f:
-                s_bytes = r_f[0][1]
-                if len(s_bytes) > 1 and s_bytes[0] == 0:
-                    s_bytes = s_bytes[1:]
-                revoked_serials.append(s_bytes)
+            if not r_f or r_f[0][0] != _TAG_INTEGER or not r_f[0][1]:
+                raise TrustError("trust rejected: invalid revoked serial entry")
+            s_bytes = r_f[0][1]
+            if len(s_bytes) > 1 and s_bytes[0] == 0:
+                if (s_bytes[1] & 0x80) == 0:
+                    raise TrustError("trust rejected: non-minimal revoked serial encoding")
+                s_bytes = s_bytes[1:]
+            elif s_bytes[0] & 0x80:
+                raise TrustError("trust rejected: negative revoked serial")
+            revoked_serials.append(s_bytes)
         idx += 1
 
     crl_number = 0

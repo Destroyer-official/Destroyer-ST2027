@@ -538,6 +538,13 @@ fn seq_journal_path(state_path: &str) -> String {
 
 /// Read the max reserved end-seq from the journal (empty/missing → 0).
 fn seq_journal_high_water(jpath: &str) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(jpath) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > 4 * 1024 * 1024
+    {
+        fail("seq journal is a symlink, non-regular file, or exceeds 4 MiB cap");
+    }
     let Ok(contents) = std::fs::read_to_string(jpath) else {
         return 0;
     };
@@ -560,9 +567,19 @@ fn seq_journal_high_water(jpath: &str) -> u64 {
 /// writes; sync_all after. Journal is never rewritten (only appended).
 fn seq_journal_append(jpath: &str, end: u64) {
     use std::io::Write;
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
+    if let Ok(meta) = std::fs::symlink_metadata(jpath) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            fail("seq journal refuses symlink or non-regular target");
+        }
+    }
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
         .open(jpath)
         .unwrap_or_else(|_| fail("seq journal unopenable"));
     #[cfg(unix)]
@@ -676,11 +693,19 @@ fn decode_state(buf: &[u8; STATE_LEN], key: &[u8; 32], expect_key_id: &[u8; 16])
 }
 
 fn open_locked_state(path: &str) -> File {
-    let f = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            fail("state file refuses symlink or non-regular target");
+        }
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let f = opts
         .open(path)
         .unwrap_or_else(|_| fail("state file unopenable"));
     // F-04: enforce 0600 on newly created state files (unix). The file
@@ -1640,7 +1665,11 @@ fn cmd_recv_file(args: &[String]) {
     let want: usize = get_flag(args, "--count")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --count")))
         .unwrap_or_else(|| fail("--count K (chunk count) is required"));
-    if want == 0 || want * MAX_PAYLOAD > MAX_STREAM_BYTES {
+    if want == 0
+        || want
+            .checked_mul(MAX_PAYLOAD)
+            .is_none_or(|b| b > MAX_STREAM_BYTES)
+    {
         drop(kb);
         fail("count outside 16 MiB stream cap");
     }
@@ -4255,7 +4284,9 @@ fn find_tor_bridge_binary(args: &[String]) -> std::path::PathBuf {
             }
         }
     }
-    std::path::PathBuf::from(exe_name)
+    fail(&format!(
+        "Tor bridge binary '{exe_name}' not found (pass --tor-bridge-bin PATH)"
+    ));
 }
 
 fn verify_binary_sha384_pin(path: &std::path::Path, expected_hex: &str, label: &str) {
@@ -4273,6 +4304,9 @@ fn verify_binary_sha384_pin(path: &std::path::Path, expected_hex: &str, label: &
             "{label} {:?} must be a regular non-symlink file",
             path
         ));
+    }
+    if meta.len() > 256 * 1024 * 1024 {
+        fail(&format!("{label} {:?} exceeds 256 MiB maximum", path));
     }
     let bin_bytes = std::fs::read(path)
         .unwrap_or_else(|e| fail(&format!("cannot read {label} {:?}: {e}", path)));
@@ -4389,9 +4423,14 @@ fn persist_verified_doc(
     }
     let target = recv_dir.join(filename);
     use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
         .open(&target)
         .map_err(|e| format!("cannot create received document {:?}: {e}", target))?;
     f.write_all(content)
@@ -4402,6 +4441,9 @@ fn persist_verified_doc(
 
 fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bool) {
     let report = os_hardening::harden_process(policy::is_production_env() || zero_footprint);
+    if policy::is_production_env() && !report.dumps_suppressed {
+        fail("OS crash-dump suppression failed under production posture");
+    }
     let callsign = get_flag(args, "--callsign").unwrap_or_else(|| "TACTICAL-NODE".to_string());
     let is_headless = has_flag(args, "--headless");
     let use_stdin = has_flag(args, "--stdin") || !is_headless;
@@ -6413,9 +6455,14 @@ fn write_exclusive_regular_file(path: &str, data: &[u8], label: &str) {
         }
     }
     use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
         .open(path)
         .unwrap_or_else(|e| fail(&format!("cannot exclusively create {label} '{path}': {e}")));
     f.write_all(data)
@@ -6916,11 +6963,11 @@ fn load_mix_replay_cache(replay_db_opt: Option<&str>) -> destroyer_core::mixnet:
                 if h.is_empty() {
                     continue;
                 }
-                if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if h.len() != 96 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
                     fail("corrupt digest length/hex in --replay-db");
                 }
                 let bytes = decode_hex(h).unwrap_or_else(|_| fail("corrupt entry in --replay-db"));
-                let tag: [u8; 32] = bytes
+                let tag: [u8; 48] = bytes
                     .try_into()
                     .unwrap_or_else(|_| fail("bad digest length in --replay-db"));
                 cache.insert(tag);
@@ -6931,7 +6978,7 @@ fn load_mix_replay_cache(replay_db_opt: Option<&str>) -> destroyer_core::mixnet:
 }
 
 fn append_mix_replay_digest(replay_db_opt: Option<&str>, wire: &[u8]) -> Result<(), String> {
-    use sha3::{Digest, Sha3_256};
+    use sha2::{Digest, Sha384};
     let Some(db_path) = replay_db_opt else {
         return Ok(());
     };
@@ -6943,7 +6990,7 @@ fn append_mix_replay_digest(replay_db_opt: Option<&str>, wire: &[u8]) -> Result<
     if wire.len() < 6 + MLKEM_CT {
         return Err("truncated mix packet for replay digest".to_string());
     }
-    let kem_digest: [u8; 32] = Sha3_256::digest(&wire[6..6 + MLKEM_CT]).into();
+    let kem_digest: [u8; 48] = Sha384::digest(&wire[6..6 + MLKEM_CT]).into();
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -6983,6 +7030,9 @@ fn cmd_mix_peel(args: &[String]) {
     let in_path = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let replay_db_opt = get_flag(args, "--replay-db");
+    if policy::is_production_env() && replay_db_opt.is_none() {
+        fail("PRODUCTION REFUSAL: mix-peel requires persistent --replay-db PATH under P2P_PRODUCTION=1");
+    }
 
     let dk_seed = keystore::read_secret_hex_file(&dk_path, 64)
         .unwrap_or_else(|e| fail(&format!("--dk-file custody failure: {e:?}")));
@@ -7070,6 +7120,22 @@ fn is_forbidden_ssrf_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
+fn is_private_ssrf_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            v4.is_private()
+                || (oct[0] == 100 && (oct[1] & 0xC0) == 64) // RFC 6598 CGNAT 100.64.0.0/10
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_private_ssrf_ip(std::net::IpAddr::V4(v4));
+            }
+            (v6.segments()[0] & 0xFE00) == 0xFC00 // ULA fc00::/7
+        }
+    }
+}
+
 fn validate_endpoint_socket_addr(
     raw: &str,
     allowed: Option<&std::collections::HashSet<SocketAddr>>,
@@ -7091,6 +7157,9 @@ fn validate_endpoint_socket_addr(
     } else {
         false
     };
+    if !explicitly_allowed && !allow_loopback && is_private_ssrf_ip(sa.ip()) {
+        return Err("private/RFC1918/CGNAT/ULA endpoint refused without explicit allowlist");
+    }
     if policy::is_production_env()
         && !allow_loopback
         && !explicitly_allowed
@@ -7267,9 +7336,9 @@ fn cmd_mix_relay(args: &[String]) {
                 {
                     return;
                 }
-                let quick_digest: [u8; 32] = {
-                    use sha3::{Digest as _, Sha3_256};
-                    Sha3_256::digest(&buf_bytes[6..6 + MLKEM_CT]).into()
+                let quick_digest: [u8; 48] = {
+                    use sha2::{Digest as _, Sha384};
+                    Sha384::digest(&buf_bytes[6..6 + MLKEM_CT]).into()
                 };
                 {
                     let guard = cache_c.lock().await;
@@ -8235,9 +8304,8 @@ fn cmd_auth_tpm_seal(args: &[String]) {
     if let Some(seed_file) = in_seed_opt {
         let (guard, _) = load_key_material(&["--key-file".to_string(), seed_file.clone()]);
         seed.copy_from_slice(guard.as_bytes());
-        // Zeroize plaintext seed file for zero-disk security guarantee
-        let _ = std::fs::write(&seed_file, vec![0u8; 64]);
-        let _ = std::fs::remove_file(&seed_file);
+        // 3-pass DoD zeroize + purge plaintext seed file for zero-disk security guarantee
+        let _ = destroyer_core::purge::purge_file(&seed_file);
     } else if let Some(hex) = get_flag(args, "--seed-hex") {
         let bytes = decode_hex(&hex).unwrap_or_else(|e| fail(e));
         if bytes.len() != 32 {
@@ -8513,6 +8581,11 @@ fn cmd_eam_auth_hw(args: &[String]) {
 
         let directive_hash =
             destroyer_core::nc3::compute_directive_hash(now_secs, &target, directive.as_bytes());
+        let mut domain_hash = Vec::with_capacity(
+            destroyer_core::nc3::NC3_EAM_DOMAIN.len() + directive_hash.len(),
+        );
+        domain_hash.extend_from_slice(destroyer_core::nc3::NC3_EAM_DOMAIN);
+        domain_hash.extend_from_slice(&directive_hash);
 
         let t1_millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -8520,7 +8593,7 @@ fn cmd_eam_auth_hw(args: &[String]) {
             .as_millis() as u64;
 
         let sig1 = hsm1
-            .sign(k1, &directive_hash)
+            .sign(k1, &domain_hash)
             .unwrap_or_else(|e| fail(&format!("Officer 1 silicon sign failed: {e}")));
 
         let t2_millis = std::time::SystemTime::now()
@@ -8529,7 +8602,7 @@ fn cmd_eam_auth_hw(args: &[String]) {
             .as_millis() as u64;
 
         let sig2 = hsm2
-            .sign(k2, &directive_hash)
+            .sign(k2, &domain_hash)
             .unwrap_or_else(|e| fail(&format!("Officer 2 silicon sign failed: {e}")));
 
         let skew_ms = t1_millis.abs_diff(t2_millis);
@@ -8648,8 +8721,18 @@ fn main() {
         "cookie-challenge" => cmd_cookie_challenge(&args[2..]),
         "cookie-solve" => cmd_cookie_solve(&args[2..]),
         "cookie-verify" => cmd_cookie_verify(&args[2..]),
-        "threat-eval" => cmd_threat_eval(&args[2..]),
-        "zero-trust-eval" => cmd_zero_trust_eval(&args[2..]),
+        "threat-eval" => {
+            if policy::is_production_env() {
+                fail("threat-eval is a diagnostic surface not permitted under P2P_PRODUCTION=1");
+            }
+            cmd_threat_eval(&args[2..]);
+        }
+        "zero-trust-eval" => {
+            if policy::is_production_env() {
+                fail("zero-trust-eval is a diagnostic surface not permitted under P2P_PRODUCTION=1");
+            }
+            cmd_zero_trust_eval(&args[2..]);
+        }
         "cot-beacon" => {
             #[cfg(feature = "lab-surfaces")]
             {

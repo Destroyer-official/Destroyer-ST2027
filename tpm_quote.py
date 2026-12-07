@@ -287,6 +287,7 @@ def generate_tpm_quote(
     ek_cert_chain: Optional[list] = None,
     ak_pub: Optional[bytes] = None,
     ak_sign_callback: Optional[callable] = None,
+    ek_vendor: str = "auto",
 ) -> dict:
     """Generate a TPM quote with real AK and EK cert chain.
     
@@ -337,7 +338,11 @@ def generate_tpm_quote(
     # Verify EK cert chain if provided (fail-closed on invalid chain).
     ek_chain_valid = None
     if ek_cert_chain is not None:
-        ek_chain_valid = _verify_ek_chain(list(ek_cert_chain), "amd")
+        if ek_vendor and ek_vendor.lower() != "auto":
+            ek_chain_valid = _verify_ek_chain(list(ek_cert_chain), ek_vendor)
+        else:
+            candidates = list(_EK_VENDOR_ROOTS.keys()) if "_EK_VENDOR_ROOTS" in globals() else ["intel", "amd", "infineon", "nuvoton", "stm"]
+            ek_chain_valid = any(_verify_ek_chain(list(ek_cert_chain), v) for v in candidates)
         if not ek_chain_valid:
             return {"error": "EK certificate chain validation failed"}
 

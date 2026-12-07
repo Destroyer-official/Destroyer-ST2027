@@ -1460,3 +1460,17 @@ input:checked + .slider:before {
   clip: rect(0, 0, 0, 0);
   border: 0;
 }
+
+#btn-trigger-eam {
+  border-color: #ff0055;
+  color: #ff0055;
+}
+
+#btn-run-zgdp {
+  border-color: #00f3ff;
+  color: #00f3ff;
+}
+
+#gauge-meter-bar {
+  stroke-dashoffset: 25;
+}

@@ -668,54 +668,73 @@ class TorSOCKS5Proxy:
             # SOCKS5 connect request
             connect_request = self._build_connect_request(target_host, target_port)
             self._socket.sendall(connect_request)
-            
-            # Receive connect response
-            response = self._socket.recv(10)
-            if len(response) < 2:
-                raise TorConnectionError("Invalid SOCKS5 connect response")
-            
-            if response[0] != SOCKS5_VERSION:
-                raise TorConnectionError(f"Invalid SOCKS5 response version: {response[0]}")
-            
-            if response[1] != 0x00:
-                error_msg = self._get_socks5_error(response[1])
+
+            def _recv_exact(sock, n: int) -> bytes:
+                buf = bytearray()
+                while len(buf) < n:
+                    chunk = sock.recv(n - len(buf))
+                    if not chunk:
+                        raise TorConnectionError("Unexpected EOF reading SOCKS5 reply")
+                    buf.extend(chunk)
+                return bytes(buf)
+
+            # Receive RFC 1928 variable-length connect response: VER REP RSV ATYP [BND.ADDR] BND.PORT
+            hdr = _recv_exact(self._socket, 4)
+            if hdr[0] != SOCKS5_VERSION:
+                raise TorConnectionError(f"Invalid SOCKS5 response version: {hdr[0]}")
+            if hdr[1] != 0x00:
+                error_msg = self._get_socks5_error(hdr[1])
                 raise TorConnectionError(f"SOCKS5 connect failed: {error_msg}")
-            
+            atyp = hdr[3]
+            if atyp == SOCKS5_ATYP_IPV4:
+                _recv_exact(self._socket, 4 + 2)
+            elif atyp == 0x04:  # IPv6
+                _recv_exact(self._socket, 16 + 2)
+            elif atyp == SOCKS5_ATYP_DOMAINNAME:
+                dlen = _recv_exact(self._socket, 1)[0]
+                _recv_exact(self._socket, dlen + 2)
+            else:
+                raise TorConnectionError(f"Unsupported SOCKS5 reply ATYP: {atyp}")
+
             # Connection established
             logger.info(f"Connected to {target_host}:{target_port} via Tor")
             return self._socket
-            
+
         except socket.error as e:
             self.close()
             raise TorConnectionError(f"Socket error: {e}")
         except Exception as e:
             self.close()
             raise TorConnectionError(f"Connection failed: {e}")
-    
+
     def _build_connect_request(self, host: str, port: int) -> bytes:
-        """Build a SOCKS5 connect request."""
+        """Build a SOCKS5 connect request (IPv4, IPv6, or DNS/onion hostname <=255B)."""
         request = bytearray([
             SOCKS5_VERSION,
             SOCKS5_CMD_CONNECT,
             0x00,  # Reserved
         ])
-        
-        # Check if it's an IP address or hostname
+
         try:
-            # Try to parse as IPv4
-            socket.inet_aton(host)
+            addr4 = socket.inet_pton(socket.AF_INET, host)
             request.append(SOCKS5_ATYP_IPV4)
-            request.extend(socket.inet_aton(host))
-        except socket.error:
-            # It's a hostname (including .onion addresses)
-            request.append(SOCKS5_ATYP_DOMAINNAME)
-            host_bytes = host.encode('utf-8')
-            request.append(len(host_bytes))
-            request.extend(host_bytes)
-        
+            request.extend(addr4)
+        except OSError:
+            try:
+                addr6 = socket.inet_pton(socket.AF_INET6, host)
+                request.append(0x04)  # SOCKS5_ATYP_IPV6
+                request.extend(addr6)
+            except OSError:
+                host_bytes = host.encode('utf-8')
+                if not host_bytes or len(host_bytes) > 255:
+                    raise TorConnectionError(f"Invalid SOCKS5 hostname length: {len(host_bytes)}")
+                request.append(SOCKS5_ATYP_DOMAINNAME)
+                request.append(len(host_bytes))
+                request.extend(host_bytes)
+
         # Add port (big-endian)
         request.extend(struct.pack('>H', port))
-        
+
         return bytes(request)
     
     def _get_socks5_error(self, code: int) -> str:

@@ -139,12 +139,16 @@ impl GuardedBuffer {
         let ptr = payload.as_mut_ptr();
 
         unsafe {
-            // Pass 1: All 0s
-            std::ptr::write_bytes(ptr, 0x00, len);
+            // Pass 1: All 0s (volatile so LLVM cannot dead-store eliminate)
+            for i in 0..len {
+                std::ptr::write_volatile(ptr.add(i), 0x00);
+            }
             compiler_fence(Ordering::SeqCst);
 
             // Pass 2: All 1s (0xFF)
-            std::ptr::write_bytes(ptr, 0xFF, len);
+            for i in 0..len {
+                std::ptr::write_volatile(ptr.add(i), 0xFF);
+            }
             compiler_fence(Ordering::SeqCst);
 
             // Pass 3: Random noise

@@ -11,7 +11,6 @@ use fs2::FileExt;
 use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
-use zeroize::Zeroize;
 
 #[derive(Debug)]
 pub enum PurgeError {
@@ -40,47 +39,67 @@ impl From<std::io::Error> for PurgeError {
 
 /// Perform a 3-pass NIST SP 800-88 Rev 1 cryptographic purge on a file,
 /// sync to persistent storage, truncate, and delete.
+/// Rejects symlinks and reparse points fail-closed and streams fixed 64 KiB
+/// chunks so large files cannot trigger unbounded memory allocations.
 pub fn purge_file<P: AsRef<Path>>(path: P) -> Result<(), PurgeError> {
     let p = path.as_ref();
-    if !p.exists() {
-        return Err(PurgeError::NotFound);
+    let link_meta = match std::fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(PurgeError::NotFound),
+        Err(e) => return Err(PurgeError::IoError(e)),
+    };
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+        return Err(PurgeError::IoError(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing to purge symlink or non-regular file",
+        )));
+    }
+    #[cfg(not(unix))]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if (link_meta.file_attributes() & 0x400) != 0 {
+            return Err(PurgeError::IoError(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to purge Windows reparse point",
+            )));
+        }
     }
 
-    // Ensure file is writable even if flagged read-only
-    if let Ok(meta) = std::fs::metadata(p) {
-        let mut perms = meta.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        let _ = std::fs::set_permissions(p, perms);
+    let mut perms = link_meta.permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    let _ = std::fs::set_permissions(p, perms);
+
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
-
-    let mut file = OpenOptions::new().read(true).write(true).open(p)?;
-
+    let mut file = opts.open(p)?;
     file.lock_exclusive()?;
 
     let meta = file.metadata()?;
-    let raw_len = meta.len() as usize;
-    // Overwrite at least 4096 bytes (standard OS sector size) to clear slack space
-    let purge_len = raw_len.max(4096);
-    let mut buf = vec![0u8; purge_len];
+    // Overwrite at least 4096 bytes (standard OS sector size) to clear slack space.
+    let purge_len = meta.len().max(4096);
+    let mut buf = zeroize::Zeroizing::new([0u8; 65_536]);
 
-    // Pass 1: CSPRNG Random Overwrite
-    getrandom::fill(&mut buf).map_err(|_| PurgeError::RandomError)?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(&buf)?;
-    file.sync_all()?;
-
-    // Pass 2: Inverted Complement (0xFF)
-    buf.fill(0xFF);
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(&buf)?;
-    file.sync_all()?;
-
-    // Pass 3: Zeroization (0x00)
-    buf.fill(0x00);
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(&buf)?;
-    file.sync_all()?;
+    for pass in 0u8..3u8 {
+        file.seek(SeekFrom::Start(0))?;
+        let mut rem = purge_len;
+        while rem > 0 {
+            let n = usize::try_from(rem.min(buf.len() as u64)).unwrap_or(buf.len());
+            match pass {
+                0 => getrandom::fill(&mut buf[..n]).map_err(|_| PurgeError::RandomError)?,
+                1 => buf[..n].fill(0xFF),
+                _ => buf[..n].fill(0x00),
+            }
+            file.write_all(&buf[..n])?;
+            rem -= n as u64;
+        }
+        file.sync_all()?;
+    }
 
     // Truncate to 0 and flush
     file.set_len(0)?;
@@ -88,9 +107,6 @@ pub fn purge_file<P: AsRef<Path>>(path: P) -> Result<(), PurgeError> {
 
     let _ = file.unlock();
     drop(file);
-
-    // Securely wipe memory buffer
-    buf.zeroize();
 
     // Unlink file from filesystem
     std::fs::remove_file(p)?;

@@ -163,8 +163,15 @@ class ChassisIntrusionSensor:
                 pass
 
             # 3. Query WMI Win32_SystemEnclosure via PowerShell (silent, timeout-bounded fallback)
+            ps_exe = os.path.join(
+                os.environ.get("SystemRoot", r"C:\Windows"),
+                "System32",
+                "WindowsPowerShell",
+                "v1.0",
+                "powershell.exe",
+            )
             cmd = [
-                "powershell", "-NoProfile", "-NonInteractive", "-Command",
+                ps_exe, "-NoProfile", "-NonInteractive", "-Command",
                 "Get-CimInstance Win32_SystemEnclosure | Select-Object -ExpandProperty IntrusionStatus"
             ]
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)

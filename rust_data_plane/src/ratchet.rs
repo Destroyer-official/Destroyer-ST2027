@@ -531,10 +531,11 @@ impl PcsRatchet {
         if let Some(ref vk) = self.peer_vk {
             let sig = parsed.mldsa_sig.as_deref().ok_or(CoreError::AuthRequired)?;
             vk.verify(b"ST2027-EPOCH-REKEY-MLDSA87-V1", &parsed.to_bytes(), sig)?;
-        } else if parsed.mldsa_sig.is_some() {
+        } else if parsed.mldsa_sig.is_some() || crate::policy::is_production_env() {
             return Err(CoreError::AuthRequired);
         }
-        let expected_epoch = (self.epoch as u32)
+        let expected_epoch = u32::try_from(self.epoch)
+            .map_err(|_| CoreError::Oversize)?
             .checked_add(1)
             .ok_or(CoreError::Oversize)?;
         if parsed.epoch != expected_epoch {
@@ -719,14 +720,13 @@ fn hkdf32(key: &[u8], salt: &[u8], info: &[u8]) -> Result<[u8; 32], CoreError> {
 }
 
 fn hkdf64(root: &[u8; 32], pq: &[u8; HYBRID_SS], info: &[u8]) -> Result<[u8; 64], CoreError> {
-    let mut ikm = [0u8; 32 + HYBRID_SS];
+    let mut ikm = Zeroizing::new([0u8; 32 + HYBRID_SS]);
     ikm[..32].copy_from_slice(root);
     ikm[32..].copy_from_slice(&pq[..]);
-    let hk = Hkdf::<Sha384>::new(Some(DOMAIN_RATCHET_ROOT), &ikm);
+    let hk = Hkdf::<Sha384>::new(Some(DOMAIN_RATCHET_ROOT), &ikm[..]);
     let mut out = [0u8; 64];
     hk.expand(info, &mut out)
         .map_err(|_| CoreError::Malformed)?;
-    ikm.zeroize();
     Ok(out)
 }
 

@@ -458,12 +458,11 @@ class SecureMemory:
     def remove(self, key: str):
         """Remove data securely."""
         if key in self.storage:
-            data, encryption_key = self.storage[key]
-            # Securely wipe the data
-            if isinstance(data, bytearray):
-                SideChannelProtection.secure_memzero(data)
-            if encryption_key and isinstance(encryption_key, bytearray):
-                SideChannelProtection.secure_memzero(encryption_key)
+            nonce, payload, encryption_key = self.storage[key]
+            # Securely wipe mutable buffers
+            for buf in (nonce, payload, encryption_key):
+                if isinstance(buf, bytearray):
+                    SideChannelProtection.secure_memzero(buf)
             del self.storage[key]
     
     def clear(self):

@@ -111,19 +111,22 @@ fn noise_hkdf(
     }
     let mut mac = HmacSha384::new_from_slice(ck).map_err(|_| CoreError::Malformed)?;
     mac.update(ikm);
-    let temp = mac.finalize().into_bytes();
+    let mut temp = Zeroizing::new(mac.finalize().into_bytes());
     let mut outs = Vec::with_capacity(n_out);
-    let mut prev = Vec::new();
+    let mut prev = Zeroizing::new(Vec::new());
     for i in 1..=n_out as u8 {
-        let mut m = HmacSha384::new_from_slice(&temp).map_err(|_| CoreError::Malformed)?;
+        let mut m = HmacSha384::new_from_slice(&temp[..]).map_err(|_| CoreError::Malformed)?;
         m.update(&prev);
         m.update(&[i]);
-        let d = m.finalize().into_bytes();
+        let mut d = Zeroizing::new(m.finalize().into_bytes());
         let mut o = [0u8; HASHLEN];
-        o.copy_from_slice(&d);
-        prev = d.to_vec();
+        o.copy_from_slice(&d[..]);
+        prev.clear();
+        prev.extend_from_slice(&d[..]);
+        d.zeroize();
         outs.push(o);
     }
+    temp.zeroize();
     Ok(outs)
 }
 
@@ -164,10 +167,11 @@ impl SymmetricState {
     }
 
     fn mix_key(&mut self, ikm: &[u8]) -> Result<(), CoreError> {
-        let outs = noise_hkdf(&self.ck, ikm, 2)?;
+        let mut outs = Zeroizing::new(noise_hkdf(&self.ck, ikm, 2)?);
         self.ck = outs[0];
         let mut k = [0u8; 32];
         k.copy_from_slice(&outs[1][..32]);
+        outs.zeroize();
         if let Some(ref mut old) = self.key {
             old.zeroize();
         }
@@ -177,11 +181,12 @@ impl SymmetricState {
     }
 
     fn mix_key_and_hash(&mut self, ikm: &[u8]) -> Result<(), CoreError> {
-        let outs = noise_hkdf(&self.ck, ikm, 3)?;
+        let mut outs = Zeroizing::new(noise_hkdf(&self.ck, ikm, 3)?);
         self.ck = outs[0];
         self.mix_hash(&outs[1]);
         let mut k = [0u8; 32];
         k.copy_from_slice(&outs[2][..32]);
+        outs.zeroize();
         if let Some(ref mut old) = self.key {
             old.zeroize();
         }
@@ -486,20 +491,34 @@ impl Handshake {
         use ml_kem::Key as MlkemKey;
         let ek_arr: [u8; MLKEM1024_PK] = ek_cli.try_into().map_err(|_| CoreError::Malformed)?;
         let ek_key: MlkemKey<EncapsulationKey<MlKem1024>> = ek_arr.into();
-        let ek = EncapsulationKey::<MlKem1024>::new(&ek_key).map_err(|_| CoreError::Malformed)?;
+        let ek = EncapsulationKey::<MlKem1024>::new(&ek_key).map_err(|_| {
+            self.quarantine();
+            CoreError::Malformed
+        })?;
         let (ml_ct, ml_ss) = ek.encapsulate();
         let ct_bytes = ml_ct.to_vec();
         if ct_bytes.len() != MLKEM1024_CT {
+            self.quarantine();
             return Err(CoreError::Malformed);
         }
         self.sym.mix_hash(&ct_bytes);
         // ee then ff (KEM ss), each MixKey — single-use ECDH secret dropped.
-        let e_taken = self.e_secret.take().ok_or(CoreError::Malformed)?;
-        let ee = p384_dh(&e_taken, e_cli)?;
-        self.sym.mix_key(&ee)?;
-        let mut ee_z = ee;
-        ee_z.zeroize();
-        self.sym.mix_key(ml_ss.as_slice())?;
+        let e_taken = self.e_secret.take().ok_or_else(|| {
+            self.quarantine();
+            CoreError::Malformed
+        })?;
+        let ee = Zeroizing::new(p384_dh(&e_taken, e_cli).map_err(|e| {
+            self.quarantine();
+            e
+        })?);
+        self.sym.mix_key(&ee[..]).map_err(|e| {
+            self.quarantine();
+            e
+        })?;
+        self.sym.mix_key(ml_ss.as_slice()).map_err(|e| {
+            self.quarantine();
+            e
+        })?;
         let enc_pk = self.sym.encrypt_and_hash(&self.sig_pk)?;
         let h_for_sig = self.sym.h;
         let mut sig = if let Some(ext) = external_signer {
@@ -559,16 +578,32 @@ impl Handshake {
             self.sym.mix_key(e_srv)?;
         }
         self.sym.mix_hash(ml_ct);
-        let e_taken = self.e_secret.take().ok_or(CoreError::Malformed)?;
-        let ee = p384_dh(&e_taken, e_srv)?;
-        self.sym.mix_key(&ee)?;
-        let mut ee_z = ee;
-        ee_z.zeroize();
-        let dk = self.ml_dk.take().ok_or(CoreError::Malformed)?;
-        let ct_arr: [u8; MLKEM1024_CT] = ml_ct.try_into().map_err(|_| CoreError::Malformed)?;
+        let e_taken = self.e_secret.take().ok_or_else(|| {
+            self.quarantine();
+            CoreError::Malformed
+        })?;
+        let ee = Zeroizing::new(p384_dh(&e_taken, e_srv).map_err(|e| {
+            self.quarantine();
+            e
+        })?);
+        self.sym.mix_key(&ee[..]).map_err(|e| {
+            self.quarantine();
+            e
+        })?;
+        let dk = self.ml_dk.take().ok_or_else(|| {
+            self.quarantine();
+            CoreError::Malformed
+        })?;
+        let ct_arr: [u8; MLKEM1024_CT] = ml_ct.try_into().map_err(|_| {
+            self.quarantine();
+            CoreError::Malformed
+        })?;
         let ct: Ciphertext<MlKem1024> = ct_arr.into();
         let ml_ss = dk.decapsulate(&ct);
-        self.sym.mix_key(ml_ss.as_slice())?;
+        self.sym.mix_key(ml_ss.as_slice()).map_err(|e| {
+            self.quarantine();
+            e
+        })?;
         let (enc_pk, enc_sig) = (&rest[..MLDSA87_PK + TAG_LEN], &rest[MLDSA87_PK + TAG_LEN..]);
         let srv_pk = self.sym.decrypt_and_hash(enc_pk).map_err(|_| {
             self.quarantine();
@@ -583,18 +618,21 @@ impl Handshake {
             self.quarantine();
             CoreError::BadSignature
         })?;
-        let srv_vk = Mldsa87VerifyingKey::from_bytes(&srv_pk)?;
+        // Check pinned identity BEFORE expensive ML-DSA-87 lattice verification.
+        if !ct_eq(&srv_pk, expected_pin) {
+            self.quarantine();
+            return Err(CoreError::KeyMismatch);
+        }
+        let srv_vk = Mldsa87VerifyingKey::from_bytes(&srv_pk).map_err(|e| {
+            self.quarantine();
+            e
+        })?;
         if srv_vk
             .verify(DOMAIN_SIG_RESP, &h_for_verify, &srv_sig)
             .is_err()
         {
             self.quarantine();
             return Err(CoreError::BadSignature);
-        }
-        // Mandatory pinning (constant-time; TOFU does not exist here).
-        if !ct_eq(&srv_pk, expected_pin) {
-            self.quarantine();
-            return Err(CoreError::KeyMismatch);
         }
         self.peer_sig_pk = Some(srv_pk);
         if let Some(ref p) = self.psk {
@@ -674,17 +712,20 @@ impl Handshake {
             self.quarantine();
             CoreError::BadSignature
         })?;
-        let cli_vk = Mldsa87VerifyingKey::from_bytes(&cli_pk)?;
+        if !ct_eq(&cli_pk, expected_pin) {
+            self.quarantine();
+            return Err(CoreError::KeyMismatch);
+        }
+        let cli_vk = Mldsa87VerifyingKey::from_bytes(&cli_pk).map_err(|e| {
+            self.quarantine();
+            e
+        })?;
         if cli_vk
             .verify(DOMAIN_SIG_INIT, &h_for_verify, &cli_sig)
             .is_err()
         {
             self.quarantine();
             return Err(CoreError::BadSignature);
-        }
-        if !ct_eq(&cli_pk, expected_pin) {
-            self.quarantine();
-            return Err(CoreError::KeyMismatch);
         }
         self.peer_sig_pk = Some(cli_pk);
         self.m3_done = true;

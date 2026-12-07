@@ -219,7 +219,7 @@ def appraise_evidence(env: Dict[str, Any], expected_nonce: bytes,
     if len(nonce) != 32 or not hmac.compare_digest(nonce, bytes(expected_nonce)):
         raise AttestError("evidence nonce mismatch")
     now = time.time() if now is None else now
-    if abs(now - ts) > ATTEST_FRESHNESS_S:
+    if ts > now + 5.0 or (now - ts) > ATTEST_FRESHNESS_S:
         raise AttestError("stale evidence")
     # --- Enrollment binding (fail-closed): never trust self-supplied pub alone.
     if trusted_keys is not None:

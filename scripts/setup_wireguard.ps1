@@ -1,4 +1,4 @@
-# setup_wireguard.ps1 — provision the sovereign WireGuard / private-APN path.
+﻿# setup_wireguard.ps1 — provision the sovereign WireGuard / private-APN path.
 # Mirrors scripts/setup_wireguard.sh gate-for-gate. Fail-closed: refuses to
 # mark the overlay active unless the interface, peer prefix, and handshake
 # all verify. Usage: setup_wireguard.ps1 <Interface> <Peer-Prefix>
@@ -20,10 +20,13 @@ if (-not $IsAdmin -and -not $env:P2P_NO_ELEVATE) {
     $Answer = "n"
     try { $Answer = Read-Host "Administrator rights unlock full tunnel verification. Elevate now? [y/N]" } catch {}
     if ($Answer -match "^[Yy]") {
-        $Args = "-NoProfile -File `"$PSCommandPath`""
-        if ($Iface) { $Args += " `"$Iface`"" }
-        if ($Prefix) { $Args += " `"$Prefix`"" }
-        Start-Process -FilePath "powershell" -ArgumentList $Args -Verb RunAs
+        if ($Iface -and ($Iface -notmatch "^[A-Za-z0-9_.-]+$")) { Fail "invalid interface characters" }
+        if ($Prefix -and ($Prefix -notmatch "^[0-9a-fA-F:./]+$")) { Fail "invalid prefix characters" }
+        $PsExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+        $ArgsList = @("-NoProfile", "-File", $PSCommandPath)
+        if ($Iface) { $ArgsList += $Iface }
+        if ($Prefix) { $ArgsList += $Prefix }
+        Start-Process -FilePath $PsExe -ArgumentList $ArgsList -Verb RunAs
         exit $LASTEXITCODE
     }
     Write-Warning "continuing without elevation — admin-gated checks report UNKNOWN"
@@ -46,7 +49,7 @@ if ($Show -notmatch "latest handshake") {
     Fail "interface $Iface has no completed handshake — peer not live"
 }
 
-python -c "import ipaddress,sys; net=ipaddress.ip_network(sys.argv[1],strict=False); assert net.version==6 and net.prefixlen<=64, 'peer prefix must be IPv6 /64 or shorter'; print('peer_prefix_ok=%s' % net)" $Prefix
+python -c "import ipaddress,sys; net=ipaddress.ip_network(sys.argv[1],strict=False); sys.exit(0 if (net.version==6 and net.prefixlen<=64) else 1)" $Prefix
 if ($LASTEXITCODE -ne 0) { Fail "peer prefix refused: $Prefix" }
 
 Write-Output "WG overlay ready: $Iface $Prefix"

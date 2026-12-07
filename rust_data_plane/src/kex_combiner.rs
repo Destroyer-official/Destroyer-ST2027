@@ -401,11 +401,12 @@ impl TripleKex {
         ikm[MLKEM1024_SS_LEN + MCELIECE8192128F_SS_LEN..].copy_from_slice(h_psk);
 
         // HKDF-Extract(salt, IKM) -> PRK (48 bytes for SHA-384)
-        let (prk, _) = Hkdf::<Sha384>::extract(Some(&salt[..]), &ikm[..]);
-        let mut k_master = [0u8; MASTER_KEY_LEN];
+        let (mut prk, _) = Hkdf::<Sha384>::extract(Some(&salt[..]), &ikm[..]);
+        let mut k_master = Zeroizing::new([0u8; MASTER_KEY_LEN]);
         k_master.copy_from_slice(&prk);
+        prk.zeroize();
 
-        MasterKey::new(k_master)
+        MasterKey::new(*k_master)
     }
 
     /// Derive from encapsulated `TripleSharedSecrets`.
@@ -444,22 +445,22 @@ impl TripleKex {
         conf_info.extend_from_slice(DOMAIN_EXPAND_CONFIRM);
         conf_info.extend_from_slice(transcript_binding);
 
-        let mut i2r_key = [0u8; 32];
-        hk.expand(&i2r_info, &mut i2r_key)
+        let mut i2r_key = Zeroizing::new([0u8; 32]);
+        hk.expand(&i2r_info, &mut i2r_key[..])
             .map_err(|_| CombinerError::ExpansionFailed)?;
 
-        let mut r2i_key = [0u8; 32];
-        hk.expand(&r2i_info, &mut r2i_key)
+        let mut r2i_key = Zeroizing::new([0u8; 32]);
+        hk.expand(&r2i_info, &mut r2i_key[..])
             .map_err(|_| CombinerError::ExpansionFailed)?;
 
-        let mut conf_key = [0u8; 32];
-        hk.expand(&conf_info, &mut conf_key)
+        let mut conf_key = Zeroizing::new([0u8; 32]);
+        hk.expand(&conf_info, &mut conf_key[..])
             .map_err(|_| CombinerError::ExpansionFailed)?;
 
         Ok(TripleSessionKeys {
-            initiator_traffic_key: i2r_key,
-            responder_traffic_key: r2i_key,
-            confirmation_key: conf_key,
+            initiator_traffic_key: *i2r_key,
+            responder_traffic_key: *r2i_key,
+            confirmation_key: *conf_key,
         })
     }
 
@@ -515,12 +516,14 @@ impl core::fmt::Debug for TripleSessionKeys {
 impl TripleSessionKeys {
     /// Constant-time branchless comparison across all three derived session keys.
     pub fn ct_eq(&self, other: &TripleSessionKeys) -> bool {
-        ct_eq(&self.initiator_traffic_key, &other.initiator_traffic_key)
-            && ct_eq(&self.responder_traffic_key, &other.responder_traffic_key)
-            && ct_eq(&self.confirmation_key, &other.confirmation_key)
-            && bool::from(self.initiator_traffic_key.ct_eq(&other.initiator_traffic_key))
-            && bool::from(self.responder_traffic_key.ct_eq(&other.responder_traffic_key))
-            && bool::from(self.confirmation_key.ct_eq(&other.confirmation_key))
+        let ok = self
+            .initiator_traffic_key
+            .ct_eq(&other.initiator_traffic_key)
+            & self
+                .responder_traffic_key
+                .ct_eq(&other.responder_traffic_key)
+            & self.confirmation_key.ct_eq(&other.confirmation_key);
+        bool::from(ok)
     }
 }
 

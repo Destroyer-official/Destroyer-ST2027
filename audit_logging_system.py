@@ -146,7 +146,8 @@ def _get_audit_encryption_key() -> bytes:
         try:
             from air_gapped_operation import win_dpapi_protect
             enc = win_dpapi_protect(new_secret)
-            with open(sealed_key_path, 'wb') as f:
+            fd = os.open(sealed_key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'wb') as f:
                 f.write(enc)
             os.chmod(sealed_key_path, 0o600)
             raw_key = new_secret
@@ -271,9 +272,10 @@ def enforce_audit_db_permissions(db_path: str) -> None:
             import subprocess  # nosec: B404
             username = os.environ.get('USERNAME')
             if username:
-                subprocess.run(['icacls', str(db_dir), '/inheritance:r', '/grant:r', f'{username}:(OI)(CI)F'], capture_output=True, check=False)  # nosec: B603 B607
+                icacls_exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "icacls.exe")
+                subprocess.run([icacls_exe, str(db_dir), '/inheritance:r', '/grant:r', f'{username}:(OI)(CI)F'], capture_output=True, check=False)  # nosec: B603
                 if db_file.exists():
-                    subprocess.run(['icacls', str(db_file), '/inheritance:r', '/grant:r', f'{username}:F'], capture_output=True, check=False)  # nosec: B603 B607
+                    subprocess.run([icacls_exe, str(db_file), '/inheritance:r', '/grant:r', f'{username}:F'], capture_output=True, check=False)  # nosec: B603
         else:
             os.chmod(db_dir, 0o700)
             if db_file.exists():
@@ -1117,7 +1119,8 @@ class AuditLogger:
             rows = cursor.fetchall()
 
         previous_hash = _WORM_GENESIS
-        with open(export_path, 'w', encoding='utf-8') as f:
+        fd = os.open(export_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
             for idx, row in enumerate(rows):
                 record = {
                     "index": idx,

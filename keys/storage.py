@@ -5,6 +5,7 @@ Provides encrypted key storage and retrieval with secure security.
 """
 
 import os
+import hmac
 import secrets
 import time
 import logging
@@ -191,7 +192,7 @@ class KeyStorage(BaseModule):
                 in_memory_only=in_memory_only
             )
 
-            if not retrieved_key or retrieved_key != test_key:
+            if not retrieved_key or not hmac.compare_digest(retrieved_key, test_key):
                 self.logger.warning("Key storage verification failed: retrieved key does not match original")
                 return False
 
@@ -208,9 +209,4 @@ class KeyStorage(BaseModule):
 
         except Exception as e:
             self.logger.error(f"Key storage verification failed with error: {e}", exc_info=True)
-            # For in-memory mode, failures are less critical - we can still operate
-            in_memory_only = getattr(self.orchestrator, 'in_memory_only', True)
-            if in_memory_only:
-                self.logger.warning("Using fallback in-memory mechanism despite verification failure")
-                return True
             return False

@@ -266,8 +266,15 @@ struct TbsContextParams2 {
 }
 
 #[cfg(windows)]
+const LOAD_LIBRARY_SEARCH_SYSTEM32_FLAG: u32 = 0x0000_0800;
+
+#[cfg(windows)]
 extern "system" {
-    fn LoadLibraryA(lpLibFileName: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+    fn LoadLibraryExA(
+        lpLibFileName: *const std::ffi::c_char,
+        hFile: *mut std::ffi::c_void,
+        dwFlags: u32,
+    ) -> *mut std::ffi::c_void;
     fn GetProcAddress(
         hModule: *mut std::ffi::c_void,
         lpProcName: *const std::ffi::c_char,
@@ -293,7 +300,11 @@ impl WindowsTbsTransport {
     /// Query whether a physical or virtual TPM 2.0 device is present via Windows TBS.
     pub fn is_available() -> bool {
         unsafe {
-            let tbs = LoadLibraryA(c"tbs.dll".as_ptr());
+            let tbs = LoadLibraryExA(
+                c"tbs.dll".as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32_FLAG,
+            );
             if tbs.is_null() {
                 return false;
             }
@@ -312,7 +323,11 @@ impl WindowsTbsTransport {
     /// Submit a raw TPM 2.0 command byte buffer through TBS.
     pub fn submit_raw(&self, cmd: &[u8]) -> Result<Vec<u8>, NvError> {
         unsafe {
-            let tbs = LoadLibraryA(c"tbs.dll".as_ptr());
+            let tbs = LoadLibraryExA(
+                c"tbs.dll".as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32_FLAG,
+            );
             if tbs.is_null() {
                 return Err(NvError::Tools("Windows tbs.dll could not be loaded".into()));
             }
@@ -1084,9 +1099,19 @@ pub fn sidecar_append_recv(
         format!("{gen} {send_seq} {recv_hwm} {}\n", hex_encode(&tag))
     };
     let path = sidecar_path(state_path);
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
+    if let Ok(m) = std::fs::symlink_metadata(&path) {
+        if m.file_type().is_symlink() || !m.file_type().is_file() {
+            return Err(format!("NV checkpoint sidecar is a symlink/non-regular file ({path})"));
+        }
+    }
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
         .open(&path)
         .map_err(|e| format!("NV checkpoint sidecar unopenable ({path}): {e}"))?;
     #[cfg(unix)]
@@ -1112,6 +1137,18 @@ pub fn sidecar_last_record(
     state_path: &str,
 ) -> Result<Option<SidecarRecord>, String> {
     let path = sidecar_path(state_path);
+    match std::fs::symlink_metadata(&path) {
+        Ok(m) => {
+            if m.file_type().is_symlink() || !m.file_type().is_file() {
+                return Err(format!("NV checkpoint sidecar is a symlink/non-regular file ({path})"));
+            }
+            if m.len() > 4 * 1024 * 1024 {
+                return Err(format!("NV checkpoint sidecar exceeds 4 MiB limit ({path})"));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("NV checkpoint sidecar unstatable ({path}): {e}")),
+    }
     let contents = match std::fs::read_to_string(&path) {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1229,8 +1266,24 @@ pub fn seal_seed_to_pcrs(
     owner: &str,
     tools: &ToolPaths,
 ) -> Result<(), NvError> {
-    let temp_dir = std::env::temp_dir().join(format!("tpm_seal_{}", std::process::id()));
-    std::fs::create_dir_all(&temp_dir)
+    let mut rand_tag = [0u8; 16];
+    getrandom::fill(&mut rand_tag).map_err(|_| NvError::Tools("CSPRNG failed".into()))?;
+    let mut hex_tag = String::with_capacity(32);
+    for b in rand_tag {
+        use std::fmt::Write;
+        let _ = write!(&mut hex_tag, "{b:02x}");
+    }
+    let temp_dir = std::env::temp_dir().join(format!("tpm_seal_{}_{hex_tag}", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&temp_dir)
+            .map_err(|e| NvError::Tools(format!("temp dir creation: {e}")))?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir(&temp_dir)
         .map_err(|e| NvError::Tools(format!("temp dir creation: {e}")))?;
 
     let primary_ctx = temp_dir.join("primary.ctx");
@@ -1238,8 +1291,21 @@ pub fn seal_seed_to_pcrs(
     let policy_file = temp_dir.join("pcr.policy");
     let seed_file = temp_dir.join("seed.dat");
 
-    std::fs::write(&seed_file, seed)
-        .map_err(|e| NvError::Tools(format!("seed file write: {e}")))?;
+    {
+        let mut s_opts = OpenOptions::new();
+        s_opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            s_opts.mode(0o600);
+        }
+        let mut sf = s_opts
+            .open(&seed_file)
+            .map_err(|e| NvError::Tools(format!("seed file creation: {e}")))?;
+        sf.write_all(seed)
+            .map_err(|e| NvError::Tools(format!("seed file write: {e}")))?;
+        let _ = sf.sync_all();
+    }
 
     let pcr_spec = policy.pcr_spec();
     let primary_args = vec![
@@ -1318,8 +1384,25 @@ pub fn unseal_seed_from_pcrs(
     owner: &str,
     tools: &ToolPaths,
 ) -> Result<LockedKey32, NvError> {
-    let temp_dir = std::env::temp_dir().join(format!("tpm_unseal_{}", std::process::id()));
-    std::fs::create_dir_all(&temp_dir)
+    let mut rand_tag = [0u8; 16];
+    getrandom::fill(&mut rand_tag).map_err(|_| NvError::Tools("CSPRNG failed".into()))?;
+    let mut hex_tag = String::with_capacity(32);
+    for b in rand_tag {
+        use std::fmt::Write;
+        let _ = write!(&mut hex_tag, "{b:02x}");
+    }
+    let temp_dir =
+        std::env::temp_dir().join(format!("tpm_unseal_{}_{hex_tag}", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&temp_dir)
+            .map_err(|e| NvError::Tools(format!("temp dir creation: {e}")))?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir(&temp_dir)
         .map_err(|e| NvError::Tools(format!("temp dir creation: {e}")))?;
 
     let primary_ctx = temp_dir.join("primary.ctx");
@@ -1380,7 +1463,7 @@ pub fn unseal_seed_from_pcrs(
     );
     let _ = std::fs::remove_dir_all(&temp_dir);
 
-    let raw_bytes = unseal_res?;
+    let mut raw_bytes = zeroize::Zeroizing::new(unseal_res?);
     if raw_bytes.len() < 32 {
         return Err(NvError::PolicyFailure(format!(
             "Unsealed payload size mismatch (expected 32 bytes, got {})",
@@ -1390,6 +1473,7 @@ pub fn unseal_seed_from_pcrs(
 
     let mut seed = [0u8; 32];
     seed.copy_from_slice(&raw_bytes[..32]);
+    raw_bytes.zeroize();
     let locked = LockedKey32::new(seed);
     seed.zeroize();
 
@@ -1410,13 +1494,7 @@ pub fn run_tool_bytes(prog: &str, argv: &[String]) -> Result<Vec<u8>, NvError> {
 }
 
 fn purge_temp_dir(dir: &std::path::Path, seed_file: &std::path::Path) -> Result<(), NvError> {
-    if seed_file.exists() {
-        if let Ok(meta) = std::fs::metadata(seed_file) {
-            let zeros = vec![0u8; meta.len() as usize];
-            let _ = std::fs::write(seed_file, zeros);
-        }
-        let _ = std::fs::remove_file(seed_file);
-    }
+    let _ = crate::purge::purge_file(seed_file);
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }

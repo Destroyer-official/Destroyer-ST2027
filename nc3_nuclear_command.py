@@ -536,6 +536,9 @@ class NC3CommandController:
         self.officers_dir = officers_dir
         self._journal_path = os.path.join(PROJECT_ROOT, "credentials", ".nc3_eam_replay.journal")
         self._processed_eams: set = self._load_eam_journal()
+        self._consumed_create_challenges: set = set()
+        self._consumed_challenges: set = set()
+        self._consumed_mpc_digests: set = set()
 
     def _load_eam_journal(self) -> set:
         processed = set()
@@ -865,6 +868,7 @@ class NC3CommandController:
         expected_pcr_composite: Optional[bytes] = None,
         officer_1_auth: Optional[Dict[str, Any]] = None,
         officer_2_auth: Optional[Dict[str, Any]] = None,
+        challenge_phase: str = "verify",
     ) -> bool:
         """Verify dual approvals. officer_X_auth optionally pins the EXPECTED
         approval scheme + token public key for officer X::
@@ -885,6 +889,9 @@ class NC3CommandController:
         7. TPM 2.0 PCR composite validation (when sealed).
         """
         now_utc = datetime.now(timezone.utc).timestamp()
+        consumed_set = self._consumed_create_challenges if challenge_phase == "create" else self._consumed_challenges
+        if not getattr(challenge, "challenge_id", None) or challenge.challenge_id in consumed_set:
+            raise HardwareTokenAuthenticationError("Hardware challenge ID missing or already consumed (replay defense).")
         if now_utc - challenge.timestamp_utc > challenge.expiry_seconds:
             raise HardwareTokenAuthenticationError("Hardware challenge has expired (replay defense).")
         if challenge.timestamp_utc > now_utc + 5.0:
@@ -964,6 +971,7 @@ class NC3CommandController:
             if not resp_2.tpm_pcr_composite or not secrets.compare_digest(resp_2.tpm_pcr_composite, expected_pcr_composite):
                 raise HardwareTokenAuthenticationError(f"Officer 2 ({resp_2.officer_id}) TPM PCR state mismatch.")
 
+        consumed_set.add(challenge.challenge_id)
         return True
 
     def _verify_approval_signature(self, resp: HardwareTokenResponse,
@@ -1087,7 +1095,8 @@ class NC3CommandController:
                     resp_2=hw_responses[1],
                     officer_1_pub=officer_1.public_key,
                     officer_2_pub=officer_2.public_key,
-                    max_sync_window_seconds=max_sync_window_seconds
+                    max_sync_window_seconds=max_sync_window_seconds,
+                    challenge_phase="create",
                 )
                 hw_digest_hex = hashlib.sha3_512(hw_responses[0].auth_signature + hw_responses[1].auth_signature).hexdigest()
                 hw_custodians_list = [hw_responses[0].to_dict(), hw_responses[1].to_dict()]
@@ -1313,6 +1322,8 @@ class NC3CommandController:
         max_sync_window_seconds: float = DEFAULT_MAX_DUAL_SYNC_WINDOW_SECONDS,
         expected_pcr_composite: Optional[bytes] = None,
         mpc_commitments: Optional[Any] = None,
+        officer_1_auth: Optional[Dict[str, Any]] = None,
+        officer_2_auth: Optional[Dict[str, Any]] = None,
     ) -> str:
         """
         Validates the Two-Person signatures, checks temporal validity, and decrypts the PAL code.
@@ -1355,10 +1366,19 @@ class NC3CommandController:
         if current_utc - timestamp_utc > window:
             raise EAMExpiredError(f"EAM expired: age {current_utc - timestamp_utc:.1f}s exceeds window {window:.1f}s.")
 
-        # 2. Hardware Dual Token Verification (if supplied)
+        # 2. Hardware Dual Token Verification (mandatory in production, validated whenever supplied)
+        try:
+            from production_gate import is_production as _is_prod_eam
+            _prod_eam = bool(_is_prod_eam())
+        except Exception:
+            _prod_eam = False
+        if _prod_eam and hw_responses is None:
+            raise DualCustodyViolation(
+                "Hardware dual-token responses are mandatory under production policy."
+            )
         if hw_responses is not None:
-            if hw_challenge is None:
-                raise DualCustodyViolation("Hardware challenge must accompany hardware token responses for verification.")
+            if hw_challenge is None or len(hw_responses) != 2:
+                raise DualCustodyViolation("Hardware challenge and exactly two token responses required for verification.")
             self.verify_dual_hardware_responses(
                 challenge=hw_challenge,
                 resp_1=hw_responses[0],
@@ -1366,7 +1386,9 @@ class NC3CommandController:
                 officer_1_pub=sender_officer_1_pub,
                 officer_2_pub=sender_officer_2_pub,
                 max_sync_window_seconds=max_sync_window_seconds,
-                expected_pcr_composite=expected_pcr_composite
+                expected_pcr_composite=expected_pcr_composite,
+                officer_1_auth=officer_1_auth,
+                officer_2_auth=officer_2_auth,
             )
 
         # 3. Canonical Digest Verification
@@ -1439,6 +1461,19 @@ class NC3CommandController:
                 raise NC3SecurityError(
                     "FeldmanCommitments master_public_key does not match EAM threshold signature."
                 )
+            if len(sig_obj.payload_digest) != 48 or sig_obj.payload_digest in self._consumed_mpc_digests:
+                raise EAMReplayError(
+                    "Threshold MPC payload digest missing, invalid length, or already consumed (signature transplant rejected)."
+                )
+            if not vss_commit_hex or not secrets.compare_digest(
+                sig_obj.vss_commitment, bytes.fromhex(vss_commit_hex)
+            ):
+                raise NC3SecurityError("EAM vss_commitment does not match threshold MPC signature commitment.")
+            for silo_ts in sig_obj.timestamps:
+                if abs(float(silo_ts) - timestamp_utc) > window + 5.0:
+                    raise EAMExpiredError(
+                        "Threshold MPC silo co-signing timestamp falls outside the EAM validity envelope."
+                    )
             if not verify_threshold_signature(
                 master_public_key=sig_obj.master_public_key,
                 payload=sig_obj.payload_digest,
@@ -1446,6 +1481,7 @@ class NC3CommandController:
                 commitments=mpc_commitments,
             ):
                 raise NC3SecurityError("Threshold MPC signature verification failed against Feldman commitments.")
+            self._consumed_mpc_digests.add(sig_obj.payload_digest)
         else:
             custodians = eam_data.get("custodians", [])
             if len(custodians) != 2:

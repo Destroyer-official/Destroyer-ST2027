@@ -30,7 +30,7 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Nonce, Payload},
     Aes256Gcm,
 };
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::handshake::{derive_double_ratchet_root, derive_shared_frame_key, HASHLEN};
 use crate::policy::CoreError;
@@ -182,12 +182,13 @@ impl EstablishedSession {
     /// Build from handshake Split output. `k_a`/`k_b` are the raw
     /// `(k1, k2)` split pair in initiator order (k1 initiator→responder).
     pub fn from_split(k1: &[u8; 32], k2: &[u8; 32], h: &[u8; HASHLEN], is_initiator: bool) -> Self {
-        let (k_send, k_recv) = if is_initiator { (*k1, *k2) } else { (*k2, *k1) };
+        let k_send = Zeroizing::new(if is_initiator { *k1 } else { *k2 });
+        let k_recv = Zeroizing::new(if is_initiator { *k2 } else { *k1 });
         let frame_key = derive_shared_frame_key(&k_send, &k_recv, h, is_initiator);
         let (ratchet_root, transcript) =
             derive_double_ratchet_root(&k_send, &k_recv, h, is_initiator);
         Self {
-            transport: Transport::new(k_send, k_recv, is_initiator),
+            transport: Transport::new(*k_send, *k_recv, is_initiator),
             frame_key,
             ratchet_root,
             transcript,

@@ -1869,7 +1869,7 @@ def test_mix_relay_persistent_replay_db_survives_restart_and_production_gate(tmp
             p1.wait(timeout=5)
 
     assert len(list(final_dir.glob("mix_*.bin"))) == 1
-    assert rdb.exists() and len(rdb.read_text(encoding="utf-8").strip()) == 64
+    assert rdb.exists() and len(rdb.read_text(encoding="utf-8").strip()) == 96
 
     p2, addr2 = _run_relay(max_packets=0, timeout_ms=1200)
     try:

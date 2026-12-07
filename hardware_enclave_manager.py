@@ -125,19 +125,33 @@ def read_live_tpm_pcrs_via_tbs(indices: Optional[List[int]] = None) -> Optional[
             return None
 
         offset = 10 + 4  # skip header + update counter
+        if offset + 4 > len(data):
+            return None
         sel_count = struct.unpack(">I", data[offset : offset + 4])[0]
         offset += 4
+        if sel_count > 64:
+            return None
         for _ in range(sel_count):
+            if offset + 3 > len(data):
+                return None
             hash_alg, size_sel = struct.unpack(">HB", data[offset : offset + 3])
+            if offset + 3 + size_sel > len(data):
+                return None
             offset += 3 + size_sel
+        if offset + 4 > len(data):
+            return None
         digest_count = struct.unpack(">I", data[offset : offset + 4])[0]
         offset += 4
 
         pcrs: Dict[int, bytes] = {}
         target_sorted = sorted([i for i in target_indices if 0 <= i < 24])
         for i in range(min(digest_count, len(target_sorted))):
+            if offset + 2 > len(data):
+                return None
             d_size = struct.unpack(">H", data[offset : offset + 2])[0]
             offset += 2
+            if offset + d_size > len(data):
+                return None
             d_val = data[offset : offset + d_size]
             offset += d_size
             pcrs[target_sorted[i]] = d_val
@@ -594,6 +608,11 @@ class HardwareEnclaveManager:
             live = self.read_live_hardware_pcrs(target_indices)
             if live and len(live) == len(target_indices):
                 return live
+            from production_gate import is_production
+            if is_production():
+                raise HardwareEnclaveError(
+                    "Live TPM 2.0 PCR measurements requested but unavailable in production (fail-closed)"
+                )
         return {idx: self._pcr_baseline[idx] for idx in target_indices if idx in self._pcr_baseline}
 
     def compute_composite_pcr_policy(self, pcrs: Dict[int, bytes]) -> bytes:
@@ -686,7 +705,7 @@ class HardwareEnclaveManager:
                 live_hex = current_pcrs[idx].hex()
                 expected_hex = sealed_blob.expected_pcrs.get(idx)
 
-                if live_hex.lower() != expected_hex.lower():
+                if not expected_hex or not hmac.compare_digest(live_hex.lower(), expected_hex.lower()):
                     desc = PCR_DESCRIPTIONS.get(idx, "Platform Measurement")
                     raise PlatformMeasurementDriftError(
                         pcr_index=idx,

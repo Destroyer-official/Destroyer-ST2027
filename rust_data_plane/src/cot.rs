@@ -50,7 +50,7 @@ pub fn new_event(
         uid,
         event_type: event_type.to_string(),
         time_secs: now_secs,
-        stale_secs: now_secs + stale_offset_secs,
+        stale_secs: now_secs.saturating_add(stale_offset_secs),
         how: "m-g".to_string(),
         lat,
         lon,
@@ -62,6 +62,22 @@ pub fn new_event(
     }
 }
 
+fn xml_escape_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Render a CotEvent into MIL-STD-6090 standard XML string.
 pub fn format_cot_xml(event: &CotEvent) -> String {
     format!(
@@ -70,24 +86,24 @@ pub fn format_cot_xml(event: &CotEvent) -> String {
 <point lat=\"{lat:.6}\" lon=\"{lon:.6}\" hae=\"{hae:.1}\" ce=\"{ce:.1}\" le=\"{le:.1}\"/>\
 <detail><contact callsign=\"{callsign}\"/><status readiness=\"{status}\"/></detail>\
 </event>",
-        uid = event.uid,
-        etype = event.event_type,
+        uid = xml_escape_attr(&event.uid),
+        etype = xml_escape_attr(&event.event_type),
         time = event.time_secs,
         stale = event.stale_secs,
-        how = event.how,
+        how = xml_escape_attr(&event.how),
         lat = event.lat,
         lon = event.lon,
         hae = event.hae,
         ce = event.ce,
         le = event.le,
-        callsign = event.callsign,
-        status = event.status
+        callsign = xml_escape_attr(&event.callsign),
+        status = xml_escape_attr(&event.status)
     )
 }
 
 /// Helper function to extract attribute values from XML element strings without XML crate dependency.
 fn extract_attr<'a>(xml: &'a str, attr_name: &str) -> Option<&'a str> {
-    let pattern = format!("{}=\"", attr_name);
+    let pattern = format!(" {}=\"", attr_name);
     let start_idx = xml.find(&pattern)? + pattern.len();
     let rest = &xml[start_idx..];
     let end_idx = rest.find('"')?;
@@ -171,9 +187,10 @@ pub struct BftTracker {
 
 impl BftTracker {
     pub fn new(max_tracks: usize) -> Self {
+        let capped = max_tracks.min(100_000);
         Self {
-            tracks: HashMap::with_capacity(max_tracks),
-            max_tracks,
+            tracks: HashMap::with_capacity(capped.min(1024)),
+            max_tracks: capped,
         }
     }
 

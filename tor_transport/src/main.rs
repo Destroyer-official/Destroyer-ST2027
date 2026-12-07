@@ -29,7 +29,7 @@ use tor_keymgr::config::ArtiKeystoreKind;
 use tor_llcrypto::pk::curve25519;
 use tor_persist::hsnickname::HsNickname;
 use tor_proto::stream::IncomingStreamRequest;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 /// Max frame size relayed between `secure-transmit` pipe and Arti `DataStream`
 /// (covers Noise M2 = 8916B during handshake and quantized cells up to 1232B).
@@ -119,16 +119,32 @@ impl VolatileWorkDir {
         let base = std::env::temp_dir();
 
         let dir = base.join(tag);
-        fs::create_dir_all(&dir)?;
-        fs::create_dir_all(dir.join("state"))?;
-        fs::create_dir_all(dir.join("cache"))?;
-
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-            let _ = fs::set_permissions(dir.join("state"), fs::Permissions::from_mode(0o700));
-            let _ = fs::set_permissions(dir.join("cache"), fs::Permissions::from_mode(0o700));
+            use std::os::unix::fs::DirBuilderExt;
+            let mut db = fs::DirBuilder::new();
+            db.mode(0o700);
+            db.create(&dir)?;
+            db.create(dir.join("state"))?;
+            db.create(dir.join("cache"))?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::create_dir(&dir)?;
+            if let Ok(user) = std::env::var("USERNAME") {
+                if !user.is_empty() && !user.contains(['\\', '"', ':', '/']) {
+                    let sysroot =
+                        std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+                    let icacls = Path::new(&sysroot).join("System32").join("icacls.exe");
+                    let grant = format!("{user}:(OI)(CI)F");
+                    let _ = std::process::Command::new(icacls)
+                        .arg(&dir)
+                        .args(["/inheritance:r", "/grant:r", &grant])
+                        .output();
+                }
+            }
+            fs::create_dir(dir.join("state"))?;
+            fs::create_dir(dir.join("cache"))?;
         }
 
         Ok(Self { path: dir })
@@ -144,46 +160,81 @@ impl VolatileWorkDir {
 }
 
 fn purge_file_3pass(p: &Path) {
-    if !p.is_file() {
+    let Ok(link_meta) = fs::symlink_metadata(p) else {
+        return;
+    };
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
         return;
     }
-    if let Ok(meta) = fs::metadata(p) {
-        let mut perms = meta.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        let _ = fs::set_permissions(p, perms);
+    #[cfg(not(unix))]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if (link_meta.file_attributes() & 0x400) != 0 {
+            return;
+        }
     }
-    if let Ok(mut f) = OpenOptions::new().read(true).write(true).open(p) {
-        let len = f.metadata().map(|m| m.len() as usize).unwrap_or(0).max(512);
-        let chunk = len.min(64 * 1024);
-        let mut buf = vec![0u8; chunk];
-        if getrandom::fill(&mut buf).is_ok() {
-            let _ = f.seek(SeekFrom::Start(0));
-            let _ = f.write_all(&buf);
+    let mut perms = link_meta.permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    let _ = fs::set_permissions(p, perms);
+
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    if let Ok(mut f) = opts.open(p) {
+        let total_len = f.metadata().map(|m| m.len()).unwrap_or(0).max(512);
+        let mut buf = Zeroizing::new([0u8; 64 * 1024]);
+        for pass in 0u8..3u8 {
+            if f.seek(SeekFrom::Start(0)).is_err() {
+                break;
+            }
+            let mut rem = total_len;
+            while rem > 0 {
+                let n = usize::try_from(rem.min(buf.len() as u64)).unwrap_or(buf.len());
+                match pass {
+                    0 => {
+                        if getrandom::fill(&mut buf[..n]).is_err() {
+                            buf[..n].fill(0xAA);
+                        }
+                    }
+                    1 => buf[..n].fill(0xFF),
+                    _ => buf[..n].fill(0x00),
+                }
+                if f.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+                rem -= n as u64;
+            }
             let _ = f.sync_all();
         }
-        buf.fill(0xFF);
-        let _ = f.seek(SeekFrom::Start(0));
-        let _ = f.write_all(&buf);
-        let _ = f.sync_all();
-        buf.fill(0x00);
-        let _ = f.seek(SeekFrom::Start(0));
-        let _ = f.write_all(&buf);
-        let _ = f.sync_all();
-        buf.zeroize();
         let _ = f.set_len(0);
+        let _ = f.sync_all();
     }
     let _ = fs::remove_file(p);
 }
 
 fn purge_dir_recursive(dir: &Path) {
+    let Ok(dir_meta) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return;
+    }
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_dir() {
-                purge_dir_recursive(&p);
-            } else {
-                purge_file_3pass(&p);
+            if let Ok(m) = fs::symlink_metadata(&p) {
+                if m.file_type().is_symlink() {
+                    let _ = fs::remove_file(&p);
+                } else if m.file_type().is_dir() {
+                    purge_dir_recursive(&p);
+                } else {
+                    purge_file_3pass(&p);
+                }
             }
         }
     }
@@ -257,7 +308,27 @@ fn write_new_file_strict(path: &Path, content: &str, restrict_mode: bool) -> Res
         .map_err(|e| format!("failed writing {}: {e}", path.display()))?;
     let _ = f.sync_all();
     #[cfg(not(unix))]
-    let _ = restrict_mode;
+    if restrict_mode {
+        drop(f);
+        if let Ok(user) = std::env::var("USERNAME") {
+            if !user.is_empty() && !user.contains(['\\', '"', ':', '/']) {
+                let sysroot =
+                    std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+                let icacls = Path::new(&sysroot).join("System32").join("icacls.exe");
+                let grant = format!("{user}:F");
+                let ok = std::process::Command::new(icacls)
+                    .arg(path)
+                    .args(["/inheritance:r", "/grant:r", &grant])
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false);
+                if !ok {
+                    purge_file_3pass(path);
+                    return Err(format!("failed enforcing owner-only ACL on {}", path.display()));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -716,7 +787,14 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
         return Err("--port must be 1..=65535".to_string());
     }
 
-    let require_restricted = has_flag(args, "--require-restricted-discovery");
+    let is_prod = ["P2P_PRODUCTION", "SECURE_P2P_PRODUCTION"]
+        .iter()
+        .any(|k| {
+            std::env::var(k)
+                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+                .unwrap_or(false)
+        });
+    let require_restricted = has_flag(args, "--require-restricted-discovery") || is_prod;
     let client_auth_pk = get_flag(args, "--client-auth-pk")
         .map(|s| parse_client_auth_pk(&s))
         .transpose()?;
@@ -760,14 +838,19 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
 
     eprintln!("[TOR-BRIDGE] Publishing ephemeral v3 onion descriptor & building intro circuits...");
     let mut hs_status = svc.status_events();
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+    let reachable = tokio::time::timeout(std::time::Duration::from_secs(60), async {
         while let Some(st) = hs_status.next().await {
             if st.state().is_fully_reachable() {
-                break;
+                return true;
             }
         }
+        false
     })
-    .await;
+    .await
+    .unwrap_or(false);
+    if !reachable {
+        return Err("onion service descriptor failed to reach published intro circuits within 60s".to_string());
+    }
     eprintln!("[ONION] {onion_str}:{port}");
 
     let mut stream_reqs = Box::pin(tor_hsservice::handle_rend_requests(rend_requests));
@@ -955,24 +1038,55 @@ fn suppress_core_dumps() {
     const SEM_NOGPFAULTERRORBOX: u32 = 0x0002;
     const SEM_NOOPENFILEERRORBOX: u32 = 0x8000;
     const WER_FAULT_REPORTING_NO_UI: u32 = 0x0020;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+    const PROCESS_DYNAMIC_CODE_POLICY: u32 = 2;
+    const PROCESS_EXTENSION_POINT_DISABLE_POLICY: u32 = 6;
 
     #[link(name = "kernel32")]
     extern "system" {
         fn SetErrorMode(u_mode: u32) -> u32;
-        fn LoadLibraryA(lp_lib_file_name: *const c_char) -> *mut c_void;
+        fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+        fn LoadLibraryExA(
+            lp_lib_file_name: *const c_char,
+            h_file: *mut c_void,
+            dw_flags: u32,
+        ) -> *mut c_void;
         fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
+        fn FreeLibrary(h_lib_module: *mut c_void) -> i32;
+        fn SetProcessMitigationPolicy(
+            mitigation_policy: u32,
+            lp_buffer: *const c_void,
+            dw_length: usize,
+        ) -> i32;
     }
 
-    // SAFETY: Setting error-mode bitmask and resolving system wer.dll export safely with null checks.
+    // SAFETY: Setting error-mode bitmask, restricting DLL search to System32, and enabling ACG/extension point blocks.
     unsafe {
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-        let wer = LoadLibraryA(c"wer.dll".as_ptr());
+        let flags_one: u32 = 1;
+        let _ = SetProcessMitigationPolicy(
+            PROCESS_DYNAMIC_CODE_POLICY,
+            (&flags_one as *const u32).cast::<c_void>(),
+            std::mem::size_of::<u32>(),
+        );
+        let _ = SetProcessMitigationPolicy(
+            PROCESS_EXTENSION_POINT_DISABLE_POLICY,
+            (&flags_one as *const u32).cast::<c_void>(),
+            std::mem::size_of::<u32>(),
+        );
+        let wer = LoadLibraryExA(
+            c"wer.dll".as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
         if !wer.is_null() {
             let sym = GetProcAddress(wer, c"WerSetFlags".as_ptr());
             if !sym.is_null() {
                 let wer_set_flags: extern "system" fn(u32) -> i32 = std::mem::transmute(sym);
                 let _ = wer_set_flags(WER_FAULT_REPORTING_NO_UI);
             }
+            let _ = FreeLibrary(wer);
         }
     }
 }
@@ -980,6 +1094,7 @@ fn suppress_core_dumps() {
 #[cfg(target_os = "linux")]
 fn suppress_core_dumps() {
     const PR_SET_DUMPABLE: i32 = 4;
+    const PR_SET_NO_NEW_PRIVS: i32 = 38;
     const RLIMIT_CORE: i32 = 4;
 
     #[repr(C)]
@@ -997,9 +1112,10 @@ fn suppress_core_dumps() {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: Standard Linux syscalls disabling ptrace/core dumps in this process.
+    // SAFETY: Standard Linux syscalls disabling ptrace/core dumps and privilege escalation.
     unsafe {
         let _ = prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+        let _ = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
         let _ = setrlimit(RLIMIT_CORE, &zero_lim as *const RLimit);
     }
 }

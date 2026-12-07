@@ -28,6 +28,10 @@ import hashlib
 import os
 import secrets
 import time
+
+
+class SecurityError(Exception):
+    """Fail-closed hybrid key exchange security violation."""
 from typing import Any, Optional, Tuple
 
 # Backward compatibility for legacy callers.
@@ -120,15 +124,16 @@ class HybridKeyExchange2027:
                 self._hqc_sk = b""
 
     def _compute_bundle_tbs(self, bundle: dict) -> bytes:
+        def _lp(field: object) -> bytes:
+            raw = str(field).encode("utf-8")
+            return len(raw).to_bytes(4, "big") + raw
+
         return (
-            b"ST2027-HYBRID-KEX-BUNDLE-v2|"
-            + str(bundle.get("p384", "")).encode()
-            + b"|"
-            + str(bundle.get("mlkem", "")).encode()
-            + b"|"
-            + str(bundle.get("mldsa", "")).encode()
-            + b"|"
-            + str(bundle.get("timestamp", 0)).encode()
+            b"ST2027-HYBRID-KEX-BUNDLE-v3|"
+            + _lp(bundle.get("p384", ""))
+            + _lp(bundle.get("mlkem", ""))
+            + _lp(bundle.get("mldsa", ""))
+            + _lp(bundle.get("timestamp", 0))
         )
 
     @staticmethod
@@ -328,9 +333,9 @@ class HybridKeyExchange2027:
                     fp = hashlib.sha384(mldsa_raw).hexdigest().lower()
                     if fp not in self.authorized_peer_fingerprints:
                         return False
-                elif self._production_posture() and not self._psk:
-                    # F-03: In production posture, self-signed bundles without an
-                    # enrolled fingerprint or pre-shared key are rejected fail-closed.
+                elif not self._psk and (self._production_posture() or os.environ.get("P2P_ALLOW_TOFU_BUNDLE", "").strip() != "1"):
+                    # Fail-closed: self-signed bundles without an enrolled fingerprint,
+                    # pre-shared key, or explicit lab TOFU opt-in are refused (never in prod).
                     return False
             elif not self._psk:
                 # Unauthenticated bundles without PSK are rejected fail-closed

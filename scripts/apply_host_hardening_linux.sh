@@ -114,7 +114,6 @@ blacklist ath9k
 blacklist ath10k_pci
 blacklist ath11k_pci
 blacklist rtw88_8822ce
-blacklist r8169
 install bluetooth /bin/true
 install btusb /bin/true
 EOF

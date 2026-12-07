@@ -385,6 +385,12 @@ def decrypt_storage_payload(payload: bytes) -> Dict[str, Any]:
         aesgcm = AESGCM(key)
         plaintext = aesgcm.decrypt(nonce, ciphertext, associated_data=b"SecureP2P::Storage::v1")
         return json.loads(plaintext.decode('utf-8'))
+    try:
+        from production_gate import is_production
+        if is_production():
+            raise ValueError("Unencrypted legacy JSON storage payload refused in production posture")
+    except ImportError:
+        pass
     return json.loads(payload.decode('utf-8'))
 
 def set_secure_file_permissions(file_path: Path) -> None:
@@ -395,9 +401,10 @@ def set_secure_file_permissions(file_path: Path) -> None:
             import subprocess  # nosec: B404
             username = os.environ.get('USERNAME')
             if username:
-                # AUDITED (B603): list-form argv (shell=False by default), zero shell=True repo-wide (verified) | AUDITED (B607): PATH-based tool discovery intended (git/tpm2/python); fixed argv, no shell
-                subprocess.run(  # nosec: B603 B607
-                    ['icacls', str(file_path), '/inheritance:r', '/grant:r', f'{username}:F'],
+                icacls_exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "icacls.exe")
+                # AUDITED (B603): absolute System32 path + list-form argv, zero shell=True
+                subprocess.run(  # nosec: B603
+                    [icacls_exe, str(file_path), '/inheritance:r', '/grant:r', f'{username}:F'],
                     capture_output=True,
                     check=False
                 )
@@ -1004,7 +1011,7 @@ class LocalPeerDiscovery:
             signed_bytes = data[:signed_end]
             if node_id in self._sig_verified_peers:
                 known_sig_pk = self._sig_verified_peers[node_id]
-                if not broadcast_sig or not sig_public_key or sig_public_key != known_sig_pk:
+                if not broadcast_sig or not sig_public_key or not hmac.compare_digest(sig_public_key, known_sig_pk):
                     logger.warning(f"Broadcast continuity break for {node_id.hex()[:16]} from {source_ip}: rejecting")
                     return
                 if not self._verify_broadcast_sig(known_sig_pk, signed_bytes, broadcast_sig):

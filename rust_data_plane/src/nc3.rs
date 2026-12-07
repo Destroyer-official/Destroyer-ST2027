@@ -49,37 +49,41 @@ pub const NC3_KEYWORDS: [&[u8]; 15] = [
 /// Returns `Ok(())` if the message is clean.
 /// Returns `Err(keyword)` matching the detected indicator to prevent single-officer execution.
 pub fn check_nc3_safety_gate(message: &[u8]) -> Result<(), &'static str> {
-    let len = message.len();
-    for &kw in &NC3_KEYWORDS {
-        let kw_len = kw.len();
-        if len >= kw_len {
-            for i in 0..=len - kw_len {
-                let slice = &message[i..i + kw_len];
-                let matches = slice
-                    .iter()
-                    .zip(kw.iter())
-                    .all(|(&b, &k)| b.to_ascii_lowercase() == k);
-                if matches {
-                    let s = match kw {
-                        b"launch code" => "launch code",
-                        b"nuclear strike" => "nuclear strike",
-                        b"defcon 1" => "defcon 1",
-                        b"emergency action message" => "emergency action message",
-                        b"nuclear release" => "nuclear release",
-                        b"weapons release" => "weapons release",
-                        b"strategic strike" => "strategic strike",
-                        b"icbm launch" => "icbm launch",
-                        b"slbm launch" => "slbm launch",
-                        b"nuclear warhead" => "nuclear warhead",
-                        b"permissive action link" => "permissive action link",
-                        b"pal code" => "pal code",
-                        b"looking glass" => "looking glass",
-                        b"nightwatch" => "nightwatch",
-                        _ => "tacamo",
-                    };
-                    return Err(s);
-                }
+    // Normalize ASCII case and collapse delimiter/whitespace runs into a single
+    // space so obfuscated tokens like "launch-code" or "launch  code" cannot evade detection.
+    let mut normalized = Vec::with_capacity(message.len());
+    let mut prev_space = true;
+    for &b in message {
+        if b.is_ascii_whitespace() || matches!(b, b'-' | b'_' | b'/' | b'.' | b':') {
+            if !prev_space {
+                normalized.push(b' ');
+                prev_space = true;
             }
+        } else {
+            normalized.push(b.to_ascii_lowercase());
+            prev_space = false;
+        }
+    }
+    for &kw in &NC3_KEYWORDS {
+        if normalized.windows(kw.len()).any(|w| w == kw) {
+            let s = match kw {
+                b"launch code" => "launch code",
+                b"nuclear strike" => "nuclear strike",
+                b"defcon 1" => "defcon 1",
+                b"emergency action message" => "emergency action message",
+                b"nuclear release" => "nuclear release",
+                b"weapons release" => "weapons release",
+                b"strategic strike" => "strategic strike",
+                b"icbm launch" => "icbm launch",
+                b"slbm launch" => "slbm launch",
+                b"nuclear warhead" => "nuclear warhead",
+                b"permissive action link" => "permissive action link",
+                b"pal code" => "pal code",
+                b"looking glass" => "looking glass",
+                b"nightwatch" => "nightwatch",
+                _ => "tacamo",
+            };
+            return Err(s);
         }
     }
     Ok(())
@@ -244,9 +248,12 @@ pub fn create_eam_with_hw_tokens(
         .as_secs();
 
     let tbs = compute_eam_tbs(directive, now_secs);
+    let mut domain_tbs = Vec::with_capacity(NC3_EAM_DOMAIN.len() + tbs.len());
+    domain_tbs.extend_from_slice(NC3_EAM_DOMAIN);
+    domain_tbs.extend_from_slice(&tbs);
 
-    let sig1 = sign_with_hsm(session1, key_handle1, &tbs).map_err(|_| CoreError::AuthRequired)?;
-    let sig2 = sign_with_hsm(session2, key_handle2, &tbs).map_err(|_| CoreError::AuthRequired)?;
+    let sig1 = sign_with_hsm(session1, key_handle1, &domain_tbs).map_err(|_| CoreError::AuthRequired)?;
+    let sig2 = sign_with_hsm(session2, key_handle2, &domain_tbs).map_err(|_| CoreError::AuthRequired)?;
 
     Ok(EamDirective {
         directive_text: directive.to_vec(),
@@ -277,8 +284,8 @@ required under DoD 5210.41M. Accidental command release prevention enforced."
 
 /// Compute the canonical FIPS 202 SHA3-512 directive hash for hardware-enforced TPI.
 ///
-/// Formula: DirectiveHash = SHA3-512(Timestamp || Target || ActionPayload)
-/// where Timestamp is encoded as 8-byte big-endian u64.
+/// Formula: DirectiveHash = SHA3-512(Domain || Timestamp || len(Target) || Target || len(Payload) || Payload)
+/// with explicit 8-byte big-endian length framing to eliminate boundary ambiguity.
 pub fn compute_directive_hash(
     timestamp_secs: u64,
     target: &str,
@@ -286,8 +293,11 @@ pub fn compute_directive_hash(
 ) -> [u8; 64] {
     use sha3::{Digest, Sha3_512};
     let mut hasher = Sha3_512::new();
+    hasher.update(b"NC3-DIRECTIVE-HASH-V2:");
     hasher.update(timestamp_secs.to_be_bytes());
+    hasher.update((target.len() as u64).to_be_bytes());
     hasher.update(target.as_bytes());
+    hasher.update((action_payload.len() as u64).to_be_bytes());
     hasher.update(action_payload);
     let res = hasher.finalize();
     let mut hash = [0u8; 64];
@@ -317,7 +327,7 @@ pub fn validate_temporal_hardware_window(
     }
 
     let max_age_millis = max_age_secs.saturating_mul(1000);
-    let signature_time = (t1_millis + t2_millis) / 2;
+    let signature_time = t1_millis.midpoint(t2_millis);
     if now_millis < signature_time {
         if signature_time - now_millis > 5000 {
             return Err(CoreError::Stale);
@@ -476,7 +486,11 @@ impl HardwareEamPackage {
                 .map_err(|_| CoreError::Malformed)?,
         ) as usize;
         offset += 4;
-        if bytes.len() < offset + target_len + 4 {
+        let next_after_target = offset
+            .checked_add(target_len)
+            .and_then(|v| v.checked_add(4))
+            .ok_or(CoreError::Malformed)?;
+        if bytes.len() < next_after_target {
             return Err(CoreError::Malformed);
         }
         let target = std::str::from_utf8(&bytes[offset..offset + target_len])
@@ -490,7 +504,8 @@ impl HardwareEamPackage {
                 .map_err(|_| CoreError::Malformed)?,
         ) as usize;
         offset += 4;
-        if bytes.len() != offset + payload_len {
+        let expected_total = offset.checked_add(payload_len).ok_or(CoreError::Malformed)?;
+        if bytes.len() != expected_total {
             return Err(CoreError::Malformed);
         }
         let action_payload = bytes[offset..offset + payload_len].to_vec();
@@ -510,6 +525,9 @@ impl HardwareEamPackage {
     }
 
     /// Full cryptographic verification of hardware EAM package.
+    ///
+    /// Note: production callers should prefer `verify_with_roster` so signer keys
+    /// are validated against an enrolled officer roster.
     pub fn verify(
         &self,
         now_millis: u64,
@@ -519,7 +537,8 @@ impl HardwareEamPackage {
         // 1. Two-person rule separation
         verify_two_person_rule(&self.officer1_vk, &self.officer2_vk)?;
 
-        // 2. Validate temporal hardware window (|t1 - t2| <= max_skew_millis)
+        // 2. Validate temporal hardware window AND bind signed `timestamp_secs`
+        // so captured packages cannot rewrite unauthenticated `t1_millis`/`t2_millis`.
         validate_temporal_hardware_window(
             self.t1_millis,
             self.t2_millis,
@@ -527,6 +546,19 @@ impl HardwareEamPackage {
             max_skew_millis,
             max_age_secs,
         )?;
+        let ts_millis = self.timestamp_secs.saturating_mul(1000);
+        let max_age_millis = max_age_secs.saturating_mul(1000);
+        if ts_millis > now_millis.saturating_add(5000)
+            || now_millis.saturating_sub(ts_millis) > max_age_millis
+        {
+            return Err(CoreError::Stale);
+        }
+        let ceremony_window = max_skew_millis.saturating_add(30_000);
+        if self.t1_millis.abs_diff(ts_millis) > ceremony_window
+            || self.t2_millis.abs_diff(ts_millis) > ceremony_window
+        {
+            return Err(CoreError::Stale);
+        }
 
         // 3. Recompute and verify DirectiveHash = SHA3-512(Timestamp || Target || ActionPayload)
         let expected_hash =
@@ -578,37 +610,66 @@ impl HardwareEamPackage {
 
     /// JSON diagnostic summary.
     pub fn to_json(&self) -> String {
-        format!(
-            "{{\"magic\":\"{}\",\"timestamp_secs\":{},\"t1_millis\":{},\"t2_millis\":{},\"temporal_skew_ms\":{},\"target\":\"{}\",\"directive_hash\":\"{}\",\"officer1_vk\":\"{}\",\"officer1_sig\":\"{}\",\"officer2_vk\":\"{}\",\"officer2_sig\":\"{}\",\"action_payload_hex\":\"{}\"}}",
-            std::str::from_utf8(HW_EAM_MAGIC).unwrap_or("ST-EAM-HW2"),
-            self.timestamp_secs,
-            self.t1_millis,
-            self.t2_millis,
-            self.t1_millis.abs_diff(self.t2_millis),
-            self.target,
-            self.directive_hash.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
-            self.officer1_vk.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
-            self.officer1_sig.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
-            self.officer2_vk.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
-            self.officer2_sig.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
-            self.action_payload.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
-        )
+        serde_json::json!({
+            "magic": std::str::from_utf8(HW_EAM_MAGIC).unwrap_or("ST-EAM-HW2"),
+            "timestamp_secs": self.timestamp_secs,
+            "t1_millis": self.t1_millis,
+            "t2_millis": self.t2_millis,
+            "temporal_skew_ms": self.t1_millis.abs_diff(self.t2_millis),
+            "target": self.target,
+            "directive_hash": self.directive_hash.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
+            "officer1_vk": self.officer1_vk.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
+            "officer1_sig": self.officer1_sig.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
+            "officer2_vk": self.officer2_vk.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
+            "officer2_sig": self.officer2_sig.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
+            "action_payload_hex": self.action_payload.iter().map(|b| format!("{:02x}", b)).collect::<String>(),
+        })
+        .to_string()
     }
 }
 
+fn default_callsign() -> String {
+    "OFFICER".to_string()
+}
+
+fn default_role() -> String {
+    "OPERATOR".to_string()
+}
+
+fn default_authorized() -> bool {
+    false
+}
+
 /// Authorized military officer profile in the trusted roster.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OfficerRecord {
+    #[serde(default = "default_callsign")]
     pub callsign: String,
+    #[serde(default = "default_role")]
     pub role: String,
+    #[serde(alias = "vk_hex", alias = "vk")]
     pub verifying_key_hex: String,
+    #[serde(default = "default_authorized")]
     pub authorized: bool,
 }
 
 /// Cryptographically pinned roster of authorized NC3 release officers.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct OfficerRoster {
     pub officers: Vec<OfficerRecord>,
+}
+
+fn decode_hex_fixed(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for i in (0..hex.len()).step_by(2) {
+        let byte = u8::from_str_radix(&hex[i..i + 2], 16).ok()?;
+        out.push(byte);
+    }
+    Some(out)
 }
 
 impl OfficerRoster {
@@ -627,62 +688,36 @@ impl OfficerRoster {
     }
 
     pub fn is_authorized(&self, vk_bytes: &[u8]) -> bool {
-        let hex = vk_bytes.iter().map(|b| format!("{:02x}", b)).collect::<String>();
-        self.officers.iter().any(|o| o.authorized && o.verifying_key_hex.eq_ignore_ascii_case(&hex))
+        self.officers.iter().any(|o| {
+            o.authorized
+                && decode_hex_fixed(&o.verifying_key_hex)
+                    .is_some_and(|pk| pk.len() == MLDSA87_PK && ct_eq(&pk, vk_bytes))
+        })
     }
 
     pub fn from_json(json_str: &str) -> Result<Self, CoreError> {
-        let mut roster = Self::new();
-        let parts: Vec<&str> = json_str.split('{').collect();
-        for part in parts {
-            if !part.contains("verifying_key_hex") && !part.contains("vk") {
-                continue;
+        let mut records: Vec<OfficerRecord> = serde_json::from_str(json_str).or_else(|_| {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct RosterWrapper {
+                officers: Vec<OfficerRecord>,
             }
-            let mut vk_hex = String::new();
-            let mut callsign = "OFFICER".to_string();
-            let mut role = "OPERATOR".to_string();
-            let mut authorized = true;
+            serde_json::from_str::<RosterWrapper>(json_str).map(|w| w.officers)
+        }).map_err(|_| CoreError::Malformed)?;
 
-            for token in part.split(',') {
-                let kv: Vec<&str> = token.split(':').collect();
-                if kv.len() >= 2 {
-                    let k = kv[0].trim().trim_matches(|c| c == '"' || c == '\'' || c == ' ' || c == '\n' || c == '\r');
-                    let v = kv[1].trim().trim_matches(|c| c == '"' || c == '\'' || c == '}' || c == ']' || c == ' ' || c == '\n' || c == '\r');
-                    match k {
-                        "verifying_key_hex" | "vk_hex" | "vk" => vk_hex = v.to_string(),
-                        "callsign" => callsign = v.to_string(),
-                        "role" => role = v.to_string(),
-                        "authorized" => authorized = v == "true" || v == "1",
-                        _ => {}
-                    }
-                }
-            }
-            if !vk_hex.is_empty() {
-                roster.officers.push(OfficerRecord {
-                    callsign,
-                    role,
-                    verifying_key_hex: vk_hex,
-                    authorized,
-                });
-            }
+        for rec in &mut records {
+            let pk = decode_hex_fixed(&rec.verifying_key_hex).ok_or(CoreError::Malformed)?;
+            Mldsa87VerifyingKey::from_bytes(&pk)?;
+            rec.verifying_key_hex = pk.iter().map(|b| format!("{:02x}", b)).collect();
         }
-        if roster.officers.is_empty() {
+        if records.is_empty() {
             return Err(CoreError::Malformed);
         }
-        Ok(roster)
+        Ok(Self { officers: records })
     }
 
     pub fn to_json(&self) -> String {
-        let mut out = String::from("[\n");
-        for (i, o) in self.officers.iter().enumerate() {
-            out.push_str(&format!(
-                "  {{\"callsign\": \"{}\", \"role\": \"{}\", \"verifying_key_hex\": \"{}\", \"authorized\": {}}}{}\n",
-                o.callsign, o.role, o.verifying_key_hex, o.authorized,
-                if i + 1 < self.officers.len() { "," } else { "" }
-            ));
-        }
-        out.push(']');
-        out
+        serde_json::to_string_pretty(&self.officers).unwrap_or_else(|_| "[]".to_string())
     }
 }
 
@@ -714,13 +749,16 @@ pub fn execute_dual_smartcard_ceremony(
         .as_secs();
 
     let directive_hash = compute_directive_hash(now_secs, target, action_payload);
+    let mut domain_hash = Vec::with_capacity(NC3_EAM_DOMAIN.len() + directive_hash.len());
+    domain_hash.extend_from_slice(NC3_EAM_DOMAIN);
+    domain_hash.extend_from_slice(&directive_hash);
 
     let t1_millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| CoreError::OsRandom)?
         .as_millis() as u64;
     let sig1 = session1
-        .sign(key_handle1, &directive_hash)
+        .sign(key_handle1, &domain_hash)
         .map_err(|_| CoreError::AuthRequired)?;
 
     let t2_millis = std::time::SystemTime::now()
@@ -728,7 +766,7 @@ pub fn execute_dual_smartcard_ceremony(
         .map_err(|_| CoreError::OsRandom)?
         .as_millis() as u64;
     let sig2 = session2
-        .sign(key_handle2, &directive_hash)
+        .sign(key_handle2, &domain_hash)
         .map_err(|_| CoreError::AuthRequired)?;
 
     let now_millis = std::time::SystemTime::now()

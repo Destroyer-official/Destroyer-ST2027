@@ -107,12 +107,14 @@ pub struct MpcPartialSignature {
     pub share_commitment: [u8; SHA384_DIGEST_LEN],
 }
 
-/// Certified roster share public point from ceremony certificate.
+/// Certified roster share public point (and optional pinned silo ML-DSA-87 key) from ceremony certificate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CertifiedSiloPoint {
     pub index: u32,
     pub silo_id: String,
     pub q_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silo_mldsa_pk_hex: Option<String>,
 }
 
 /// Cryptographic proof emitted by an individual Operator Silo Node.
@@ -357,11 +359,8 @@ impl MpcThresholdSignature {
 /// Returns `Ok(skew_ms)` if skew <= 2000 ms.
 /// Returns `Err(CoreError::Stale)` if skew exceeds the 2.0-second window.
 pub fn verify_temporal_window(timestamps_ms: &[u64]) -> Result<u64, CoreError> {
-    if timestamps_ms.is_empty() {
-        return Err(CoreError::Malformed);
-    }
-    let min_ts = *timestamps_ms.iter().min().unwrap();
-    let max_ts = *timestamps_ms.iter().max().unwrap();
+    let min_ts = *timestamps_ms.iter().min().ok_or(CoreError::Malformed)?;
+    let max_ts = *timestamps_ms.iter().max().ok_or(CoreError::Malformed)?;
     let skew = max_ts.saturating_sub(min_ts);
 
     if skew > MAX_TEMPORAL_SKEW_MILLIS {
@@ -468,8 +467,20 @@ fn build_ceremony_cert_tbs(sig: &MpcThresholdSignature) -> Result<Vec<u8>, CoreE
     }
     let mut roster = sig.silo_roster.clone();
     roster.sort_by_key(|r| r.index);
-    let mut buf = Vec::with_capacity(256 + roster.len() * 70);
-    buf.extend_from_slice(b"NC3-CEREMONY-COMMIT-CERT-V2:");
+    let all_pinned = !roster.is_empty() && roster.iter().all(|r| r.silo_mldsa_pk_hex.is_some());
+    let any_pinned = roster.iter().any(|r| r.silo_mldsa_pk_hex.is_some());
+    if any_pinned && !all_pinned {
+        return Err(CoreError::Malformed);
+    }
+    if !all_pinned && crate::policy::is_production_env() {
+        return Err(CoreError::AuthRequired);
+    }
+    let mut buf = Vec::with_capacity(256 + roster.len() * if all_pinned { 2700 } else { 70 });
+    buf.extend_from_slice(if all_pinned {
+        b"NC3-CEREMONY-COMMIT-CERT-V3:"
+    } else {
+        b"NC3-CEREMONY-COMMIT-CERT-V2:"
+    });
     buf.extend_from_slice(&sig.threshold.to_be_bytes());
     buf.extend_from_slice(&sig.total_shares.to_be_bytes());
     buf.extend_from_slice(&sig.ceremony_salt);
@@ -486,6 +497,11 @@ fn build_ceremony_cert_tbs(sig: &MpcThresholdSignature) -> Result<Vec<u8>, CoreE
         buf.extend_from_slice(&slen.to_be_bytes());
         buf.extend_from_slice(sb);
         buf.extend_from_slice(&q_bytes);
+        if let Some(ref pk_hex) = r.silo_mldsa_pk_hex {
+            let pk_bytes = hex_decode_bytes(pk_hex)?;
+            Mldsa87VerifyingKey::from_bytes(&pk_bytes)?;
+            buf.extend_from_slice(&pk_bytes);
+        }
     }
     Ok(buf)
 }
@@ -590,14 +606,22 @@ pub fn verify_threshold_mpc(
         return Err(CoreError::BadSignature);
     }
 
-    // Build certified roster lookup map
-    let mut roster_map: HashMap<u32, (&str, Vec<u8>)> =
+    // Build certified roster lookup map (index -> (silo_id, Q_i, pinned ML-DSA-87 pk))
+    let mut roster_map: HashMap<u32, (&str, Vec<u8>, Option<Vec<u8>>)> =
         HashMap::with_capacity(sig.silo_roster.len());
     for r in &sig.silo_roster {
         let qb = hex_decode_bytes(&r.q_hex)?;
         let _ = parse_p384_point(&qb)?;
+        let pk_opt = match &r.silo_mldsa_pk_hex {
+            Some(h) => {
+                let pk_b = hex_decode_bytes(h)?;
+                Mldsa87VerifyingKey::from_bytes(&pk_b)?;
+                Some(pk_b)
+            }
+            None => None,
+        };
         if roster_map
-            .insert(r.index, (r.silo_id.as_str(), qb))
+            .insert(r.index, (r.silo_id.as_str(), qb, pk_opt))
             .is_some()
         {
             return Err(CoreError::Malformed);
@@ -621,6 +645,7 @@ pub fn verify_threshold_mpc(
             return Err(CoreError::BadSignature);
         }
 
+        let mut z_sum = Scalar::ZERO;
         for ((&idx, expected_silo), (&ts_ms, proof)) in sig
             .signer_indices
             .iter()
@@ -633,7 +658,8 @@ pub fn verify_threshold_mpc(
             {
                 return Err(CoreError::Malformed);
             }
-            let (roster_silo, _) = roster_map.get(&idx).ok_or(CoreError::BadSignature)?;
+            let (roster_silo, _, pinned_pk) =
+                roster_map.get(&idx).ok_or(CoreError::BadSignature)?;
             if *roster_silo != *expected_silo {
                 return Err(CoreError::BadSignature);
             }
@@ -641,10 +667,27 @@ pub fn verify_threshold_mpc(
             let r_bytes = hex_decode_bytes(&proof.r_point_hex)?;
             let silo_pk = hex_decode_bytes(&proof.silo_pk_hex)?;
             let silo_sig = hex_decode_bytes(&proof.silo_mldsa_sig_hex)?;
+            if !ct_eq(&r_bytes, &sig.frost_group_r) {
+                return Err(CoreError::BadSignature);
+            }
+            let z_i = parse_p384_scalar_nonzero(&z_bytes)?;
+            z_sum += z_i;
+            match pinned_pk {
+                Some(ref exp_pk) if !ct_eq(&silo_pk, exp_pk) => {
+                    return Err(CoreError::KeyMismatch);
+                }
+                None if crate::policy::is_production_env() => {
+                    return Err(CoreError::AuthRequired);
+                }
+                _ => {}
+            }
             let silo_vk = Mldsa87VerifyingKey::from_bytes(&silo_pk)?;
             let transcript =
                 build_silo_partial_transcript(proof, &expected_digest, &z_bytes, &r_bytes)?;
             silo_vk.verify(&[], &transcript, &silo_sig)?;
+        }
+        if z_sum != z_agg {
+            return Err(CoreError::BadSignature);
         }
         return Ok(());
     }
@@ -677,9 +720,19 @@ pub fn verify_threshold_mpc(
         let silo_pk = hex_decode_bytes(&proof.silo_pk_hex)?;
         let silo_sig = hex_decode_bytes(&proof.silo_mldsa_sig_hex)?;
 
-        let (roster_silo, certified_q) = roster_map.get(&idx).ok_or(CoreError::BadSignature)?;
+        let (roster_silo, certified_q, pinned_pk) =
+            roster_map.get(&idx).ok_or(CoreError::BadSignature)?;
         if *roster_silo != *expected_silo || !ct_eq(&q_bytes, certified_q) {
             return Err(CoreError::BadSignature);
+        }
+        match pinned_pk {
+            Some(ref exp_pk) if !ct_eq(&silo_pk, exp_pk) => {
+                return Err(CoreError::KeyMismatch);
+            }
+            None if crate::policy::is_production_env() => {
+                return Err(CoreError::AuthRequired);
+            }
+            _ => {}
         }
 
         let silo_vk = Mldsa87VerifyingKey::from_bytes(&silo_pk)?;
@@ -792,13 +845,18 @@ mod tests {
             (2, "SILO-02", a0 + a1 * scalar_from_u32(2)),
             (3, "SILO-03", a0 + a1 * scalar_from_u32(3)),
         ];
+        let mut silo_keys = Vec::new();
         let mut roster = Vec::new();
         for &(idx, sid, sc) in &shares {
+            let (s_sk, s_vk) = Mldsa87SigningKey::generate().unwrap();
+            let s_pk_hex = hex_encode_bytes(&s_vk.to_bytes());
+            silo_keys.push((s_sk, s_pk_hex.clone()));
             let q = ProjectivePoint::GENERATOR * sc;
             roster.push(CertifiedSiloPoint {
                 index: idx,
                 silo_id: sid.to_string(),
                 q_hex: hex_encode_bytes(&encode_p384_point(&q).unwrap()),
+                silo_mldsa_pk_hex: Some(s_pk_hex),
             });
         }
 
@@ -829,7 +887,7 @@ mod tests {
         proof_hasher.update(b"NC3-QUORUM-PROOF-V2:");
         proof_hasher.update(digest);
 
-        for ((idx, sid, s_i), ts_ms) in shares[..2].iter().zip([ts1, ts2]) {
+        for ((pos, (idx, sid, s_i)), ts_ms) in shares[..2].iter().enumerate().zip([ts1, ts2]) {
             let mut r_raw = [0u8; 48];
             getrandom::fill(&mut r_raw).unwrap();
             let r_i = hash_to_p384_scalar(r_raw);
@@ -849,7 +907,7 @@ mod tests {
             let z_i = r_i + c_i * *s_i;
             let z_bytes = scalar_to_48(&z_i);
 
-            let (silo_sk, silo_vk) = Mldsa87SigningKey::generate().unwrap();
+            let (ref silo_sk, ref silo_pk_hex) = silo_keys[pos];
             let mut proof = SiloProofEntry {
                 silo_id: (*sid).to_string(),
                 share_index: *idx,
@@ -857,7 +915,7 @@ mod tests {
                 z_scalar_hex: hex_encode_bytes(&z_bytes),
                 r_point_hex: hex_encode_bytes(&r_bytes),
                 q_point_hex: hex_encode_bytes(&q_bytes),
-                silo_pk_hex: hex_encode_bytes(&silo_vk.to_bytes()),
+                silo_pk_hex: silo_pk_hex.clone(),
                 silo_mldsa_sig_hex: String::new(),
             };
             let transcript =
@@ -867,7 +925,7 @@ mod tests {
 
             proof_hasher.update(r_bytes);
             proof_hasher.update(z_bytes);
-            proof_hasher.update(silo_vk.to_bytes());
+            proof_hasher.update(silo_sk.verifying_bytes());
             proof_hasher.update(silo_sig);
             sig.silo_proofs.push(proof);
         }

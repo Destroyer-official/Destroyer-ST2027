@@ -664,8 +664,8 @@ class TripleHybridKEM:
             logger.info(f"Max-Diversity (McEliece) encaps complete: CT={len(ciphertext)}, SS={len(hybrid_ss)}")
             return ciphertext, hybrid_ss
 
-        # Case 3: LEGACY_TRIPLE (ML-KEM + McEliece + Frodo)
-        else:
+        # Case 3: LEGACY_TRIPLE (ML-KEM + McEliece + Frodo) - strict length validation
+        elif len(public_key) == 8 + self._pk_sizes['mlkem'] + self._pk_sizes['mceliece'] + self._pk_sizes['frodo']:
             mlkem_pk = public_key[offset:offset + self._pk_sizes['mlkem']]
             offset += self._pk_sizes['mlkem']
             mceliece_pk = public_key[offset:offset + self._pk_sizes['mceliece']]
@@ -689,6 +689,11 @@ class TripleHybridKEM:
             ciphertext = version_bytes + mlkem_ct + mceliece_ct + frodo_ct
             logger.info(f"Triple-Hybrid encaps complete: CT={len(ciphertext)}, SS={len(hybrid_ss)}")
             return ciphertext, hybrid_ss
+
+        else:
+            raise ValueError(
+                f"Unsupported public_key length/version for TripleHybridKEM.encaps: {len(public_key)} bytes"
+            )
 
     def decaps(self, secret_key: bytes, ciphertext: bytes) -> bytes:
         """
@@ -800,8 +805,8 @@ class TripleHybridKEM:
             logger.info(f"Max-Diversity (McEliece) decaps complete: SS={len(hybrid_ss)}")
             return hybrid_ss
 
-        # Case 3: LEGACY_TRIPLE (ML-KEM + McEliece + Frodo)
-        else:
+        # Case 3: LEGACY_TRIPLE (ML-KEM + McEliece + Frodo) - strict length validation
+        elif len(public_key) == 8 + self._pk_sizes['mlkem'] + self._pk_sizes['mceliece'] + self._pk_sizes['frodo']:
             offset = 8
             mlkem_sk = secret_key[offset:offset + self._sk_sizes['mlkem']]
             offset += self._sk_sizes['mlkem']

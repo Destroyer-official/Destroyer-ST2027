@@ -138,7 +138,8 @@ impl AntiReplayWindow {
         }
     }
 
-    /// Backward compatibility helper for reconstructing from a single word.
+    /// Test-only helper for reconstructing from a single word.
+    #[cfg(test)]
     pub fn from_single_word(last_seq: u64, bitmap_word: u64) -> Self {
         let mut w = AntiReplayWindow {
             last_seq,

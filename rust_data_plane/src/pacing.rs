@@ -273,7 +273,7 @@ fn build_padded_frame_directed(
     if payload.len() > max_payload_len || payload.len() > u16::MAX as usize {
         return Err(aes_gcm::aead::Error);
     }
-    let mut padded = vec![0u8; max_payload_len];
+    let mut padded = zeroize::Zeroizing::new(vec![0u8; max_payload_len]);
     padded[..payload.len()].copy_from_slice(payload);
     if payload.len() < max_payload_len {
         getrandom::fill(&mut padded[payload.len()..]).map_err(|_| aes_gcm::aead::Error)?;

@@ -458,7 +458,7 @@ class LibOQS_MLKEM_1024:
         self.alg_name = b"ML-KEM-1024"
         self.kem = liboqs.OQS_KEM_new(self.alg_name)
         if not self.kem:
-            for alt in (b"ml-kem-1024", b"Kyber1024", b"KYBER1024", b"kyber1024", b"Kyber-1024", b"kyber-1024"):
+            for alt in (b"ml-kem-1024",):
                 self.kem = liboqs.OQS_KEM_new(alt)
                 if self.kem:
                     self.alg_name = alt
@@ -470,7 +470,7 @@ class LibOQS_MLKEM_1024:
                     id_name = liboqs.OQS_KEM_alg_identifier(i)
                     if id_name:
                         id_norm = id_name.lower().replace(b"-", b"").replace(b"_", b"")
-                        if b"mlkem1024" in id_norm or b"kyber1024" in id_norm:
+                        if b"mlkem1024" in id_norm:
                             self.kem = liboqs.OQS_KEM_new(id_name)
                             if self.kem:
                                 self.alg_name = id_name
@@ -672,7 +672,7 @@ class LibOQS_MLDSA_87:
         self.alg_name = b"ML-DSA-87"
         self.sig = liboqs.OQS_SIG_new(self.alg_name)
         if not self.sig:
-            for alt in (b"ml-dsa-87", b"Dilithium5", b"DILITHIUM5", b"dilithium5", b"Dilithium-5", b"dilithium-5"):
+            for alt in (b"ml-dsa-87",):
                 self.sig = liboqs.OQS_SIG_new(alt)
                 if self.sig:
                     self.alg_name = alt
@@ -684,7 +684,7 @@ class LibOQS_MLDSA_87:
                     id_name = liboqs.OQS_SIG_alg_identifier(i)
                     if id_name:
                         id_norm = id_name.lower().replace(b"-", b"").replace(b"_", b"")
-                        if b"mldsa87" in id_norm or b"dilithium5" in id_norm:
+                        if b"mldsa87" in id_norm:
                             self.sig = liboqs.OQS_SIG_new(id_name)
                             if self.sig:
                                 self.alg_name = id_name

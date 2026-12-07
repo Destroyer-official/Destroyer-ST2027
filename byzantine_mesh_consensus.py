@@ -102,6 +102,7 @@ class ByzantineQuorumEngine:
         self.executed_proposals: List[Dict[str, Any]] = []
         # Monotonic proposal execution index (Anti-Replay defense per LTSBFT)
         self.executed_proposal_ids: Set[str] = set()
+        self._actuated_proposal_ids: Set[str] = set()
         # Equivocation ledger (T4-C): vote-key -> {"digest","sig"}; plus
         # forensic records and flagged signers for removal review.
         self._vote_ledger: Dict[str, Dict[str, Any]] = {}
@@ -446,7 +447,7 @@ class ByzantineQuorumEngine:
             # Cross-check: human-readable fields must rebuild to the EXACT
             # signed bytes (binds the readable order to the signatures).
             rebuilt = ByzantineQuorumEngine._canonical_for_qc(qc)
-            if rebuilt != canonical:
+            if not hmac.compare_digest(rebuilt, canonical):
                 return False, "QC fields do not reproduce signed bytes"
             verifier = LibOQS_MLDSA_87()
             good: Set[str] = set()
@@ -675,6 +676,20 @@ class ByzantineQuorumEngine:
                 f"(status={record.get('status')}, quorum_satisfied={record.get('quorum_satisfied')})"
             )
             return False
+
+        proposal_id_chk = record.get("proposal_id")
+        if not proposal_id_chk or proposal_id_chk not in self.executed_proposal_ids:
+            logger.error("[BYZANTINE ACTUATOR] Execution rejected: unverified or fabricated proposal record")
+            return False
+        if proposal_id_chk in self._actuated_proposal_ids:
+            logger.error(f"[BYZANTINE ACTUATOR] Execution rejected: proposal {proposal_id_chk} already actuated")
+            return False
+        if "qc" in record and isinstance(record.get("qc"), dict):
+            qc_ok, qc_msg = self.verify_quorum_certificate(record["qc"])
+            if not qc_ok:
+                logger.error(f"[BYZANTINE ACTUATOR] Execution rejected: invalid QC ({qc_msg})")
+                return False
+        self._actuated_proposal_ids.add(proposal_id_chk)
 
         cmd_type = record.get("command_type")
         target_payload = record.get("target_payload", {})

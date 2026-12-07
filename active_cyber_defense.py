@@ -471,19 +471,6 @@ def verify_acd_report_signature(
         return False
 
 
-_global_acd_engine: Optional[ActiveCyberDefenseEngine] = None
-_global_acd_lock = threading.Lock()
-
-
-def get_active_cyber_defense_engine() -> ActiveCyberDefenseEngine:
-    """Return the singleton instance of ActiveCyberDefenseEngine."""
-    global _global_acd_engine
-    with _global_acd_lock:
-        if _global_acd_engine is None:
-            _global_acd_engine = ActiveCyberDefenseEngine()
-        return _global_acd_engine
-
-
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="DoD cATO Active Cyber Defense (ACD) Engine")

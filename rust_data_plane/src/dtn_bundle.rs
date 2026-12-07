@@ -382,11 +382,24 @@ impl DtnBundle {
         if !ct_eq(&sec.sender_mldsa_pub, expected_sender_mldsa_pk) {
             return Err(CoreError::KeyMismatch);
         }
-        self.open_0rtt(recipient_dk)
+        self.open_0rtt_inner(recipient_dk)
     }
 
     /// Opens an incoming 0-RTT post-quantum bundle using the recipient's ML-KEM-1024 decapsulation key.
+    ///
+    /// In production (`is_production_env()`), callers MUST use `open_0rtt_pinned` so sender
+    /// identity keys cannot be self-asserted.
     pub fn open_0rtt(
+        &self,
+        recipient_dk: &DecapsulationKey<MlKem1024>,
+    ) -> Result<Vec<u8>, CoreError> {
+        if crate::policy::is_production_env() {
+            return Err(CoreError::AuthRequired);
+        }
+        self.open_0rtt_inner(recipient_dk)
+    }
+
+    fn open_0rtt_inner(
         &self,
         recipient_dk: &DecapsulationKey<MlKem1024>,
     ) -> Result<Vec<u8>, CoreError> {
@@ -396,6 +409,9 @@ impl DtnBundle {
             || sec.mldsa_signature.len() != MLDSA87_SIG
         {
             return Err(CoreError::Malformed);
+        }
+        if self.primary.lifetime_ms > 0 && self.bundle_age.age_ms > self.primary.lifetime_ms {
+            return Err(CoreError::Stale);
         }
 
         // 1. Verify ML-DSA-87 signature first (authenticate sender before decapsulation)
@@ -421,24 +437,24 @@ impl DtnBundle {
 
         // 3. HKDF-SHA512 Key Derivation
         let hk = Hkdf::<Sha512>::new(Some(&primary_hash), shared_secret.as_slice());
-        let mut okm = [0u8; 44];
-        hk.expand(DOMAIN_0RTT_KDF, &mut okm)
+        let mut okm = zeroize::Zeroizing::new([0u8; 44]);
+        hk.expand(DOMAIN_0RTT_KDF, &mut okm[..])
             .map_err(|_| CoreError::Malformed)?;
 
-        let mut key_bytes = [0u8; 32];
+        let mut key_bytes = zeroize::Zeroizing::new([0u8; 32]);
         key_bytes.copy_from_slice(&okm[..32]);
         let mut expected_nonce = [0u8; 12];
         expected_nonce.copy_from_slice(&okm[32..44]);
         okm.zeroize();
 
-        // Nonce verification
-        if sec.nonce != expected_nonce {
-            key_bytes.zeroize();
+        // Constant-time Nonce verification
+        if !ct_eq(&sec.nonce, &expected_nonce) {
             return Err(CoreError::NonceMismatch);
         }
 
         // 4. Decrypt payload with AES-256-GCM
-        let cipher = Aes256Gcm::new_from_slice(&key_bytes).map_err(|_| CoreError::Malformed)?;
+        let cipher =
+            Aes256Gcm::new_from_slice(&key_bytes[..]).map_err(|_| CoreError::Malformed)?;
         let nonce = Nonce::from(sec.nonce);
         let plaintext = cipher
             .decrypt(
@@ -449,7 +465,6 @@ impl DtnBundle {
                 },
             )
             .map_err(|_| CoreError::Malformed)?;
-        key_bytes.zeroize();
 
         Ok(plaintext)
     }

@@ -14,6 +14,7 @@ Designed for contested, disrupted space-to-ground, subterranean, and air-gapped 
 
 import os
 import sys
+import hmac
 import time
 import json
 import heapq
@@ -531,6 +532,7 @@ class DtnMeshRouter:
         if dst_eid == self.node_eid or dst_eid.startswith(f"{self.node_eid}/"):
             # Decapsulate 0-RTT envelope
             plaintext = self._open_0rtt_wire(wire_bytes)
+            self.storage._seen_bundle_ids.add(b_id)
 
             log_event(
                 AuditEventType.MESSAGE_RECEIVED,
@@ -708,25 +710,50 @@ class DtnMeshRouter:
         pn_flag = wire_bytes[offset]
         offset += 1
         if pn_flag == 1:
+            if offset + 2 > len(wire_bytes):
+                raise BundleTamperedError("Truncated previous-node extension")
             pn_len = struct.unpack(">H", wire_bytes[offset:offset + 2])[0]
             offset += 2 + pn_len
 
+        if offset >= len(wire_bytes):
+            raise BundleTamperedError("Truncated security block flag")
         sec_flag = wire_bytes[offset]
         offset += 1
         if sec_flag != 1:
             raise BundleTamperedError("Security block missing")
 
+        if offset + 1568 + 12 + 4 > len(wire_bytes):
+            raise BundleTamperedError("Truncated KEM/nonce header")
         kem_ct = wire_bytes[offset:offset + 1568]
         offset += 1568
         nonce_bytes = wire_bytes[offset:offset + 12]
         offset += 12
         ct_len = struct.unpack(">I", wire_bytes[offset:offset + 4])[0]
         offset += 4
+        if offset + ct_len + 2592 + 4627 != len(wire_bytes):
+            raise BundleTamperedError("Truncated ciphertext/ML-DSA-87 trailer or unexpected trailing bytes")
         ciphertext = wire_bytes[offset:offset + ct_len]
         offset += ct_len
         sender_mldsa_pub = wire_bytes[offset:offset + 2592]
         offset += 2592
         signature = wire_bytes[offset:offset + 4627]
+
+        # Enforce sender identity key pinning (fail-closed on unknown peer in production; TOFU in lab only)
+        pinned_map = getattr(self, "_pinned_sender_mldsa", None)
+        if pinned_map is None:
+            pinned_map = {}
+            self._pinned_sender_mldsa = pinned_map
+        existing_pk = pinned_map.get(src_eid)
+        if existing_pk is not None:
+            if not hmac.compare_digest(existing_pk, sender_mldsa_pub):
+                raise BundleTamperedError(f"Sender ML-DSA-87 key mismatch for {src_eid} (pinning violation)")
+        else:
+            from production_gate import is_production
+            if is_production():
+                raise BundleTamperedError(
+                    f"Sender ML-DSA-87 key for {src_eid} is not pre-pinned (TOFU prohibited in production)"
+                )
+            pinned_map[src_eid] = bytes(sender_mldsa_pub)
 
         # 1. Primary block transcript hash (derived from actual wire bytes)
         primary_hasher = hashlib.sha3_256()

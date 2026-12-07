@@ -242,9 +242,12 @@ P2P_ENABLE_EXPERIMENTAL_ENV = "P2P_ENABLE_EXPERIMENTAL"
 def is_custom_zk_enabled() -> bool:
     """Check if experimental unaudited custom ZK arithmetic is explicitly permitted.
 
-    Explicit operator opt-in ONLY. Historical argv-sniffing was removed:
-    tests must set P2P_ENABLE_EXPERIMENTAL=1.
+    Explicit operator opt-in ONLY in non-production environments. Production
+    strictly refuses custom unverified discrete-log arithmetic.
     """
+    from production_gate import is_production
+    if is_production():
+        return False
     exp_val = os.environ.get(P2P_ENABLE_EXPERIMENTAL_ENV, "").strip().lower()
     zk_val = os.environ.get(P2P_ENABLE_CUSTOM_ZK_ENV, "").strip().lower()
     return exp_val in ("1", "true", "yes", "enabled") or zk_val in ("1", "true", "yes", "enabled")
@@ -1048,12 +1051,19 @@ class ZKAuthenticator:
                 self.CREDENTIAL_DOMAIN + sig_input
             ).digest()
             
+            if len(credential.signature) < 64 or len(issuer_public_key) == 0:
+                logger.warning("Invalid credential signature or issuer public key length")
+                return False
+
             # Parse signature
             R = self._bytes_to_int(credential.signature[:32])
             s = self._bytes_to_int(credential.signature[32:64])
-            
-            # Verify Schnorr signature
             issuer_pk_int = self._bytes_to_int(issuer_public_key)
+            if not (1 < R < self.PRIME) or not (1 < issuer_pk_int < self.PRIME):
+                logger.warning("Out-of-range R or issuer public key")
+                return False
+
+            # Verify Schnorr signature
             challenge = self._hash_to_scalar(
                 self._int_to_bytes(R),
                 sig_hash
@@ -1064,7 +1074,7 @@ class ZKAuthenticator:
             pk_c = self._mod_exp(issuer_pk_int, challenge, self.PRIME)
             right = (R * pk_c) % self.PRIME
             
-            if left != right:
+            if not hmac.compare_digest(left.to_bytes(64, "big"), right.to_bytes(64, "big")):
                 logger.warning("Credential signature verification failed")
                 return False
             

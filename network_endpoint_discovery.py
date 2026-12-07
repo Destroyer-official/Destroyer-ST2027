@@ -371,7 +371,14 @@ class NetworkEndpointDiscovery:
         # ---------------------------------------------------------------------
         # TIER 2: STUN Discovery for IPv4 NAT Traversal (if permitted)
         # ---------------------------------------------------------------------
-        can_query_stun = allow_stun and not posture.air_gap_mode
+        # Clearnet STUN leaks local network endpoint presence; disable in air-gap, Tor, or production unless overridden in lab
+        try:
+            from production_gate import is_production
+            _prod_block = is_production()
+        except Exception:
+            _prod_block = False
+        _tor_block = os.environ.get("P2P_TOR_ONLY", "").lower() in ("1", "true", "yes")
+        can_query_stun = allow_stun and not posture.air_gap_mode and not _prod_block and not _tor_block
         if can_query_stun:
             servers = stun_servers or DEFAULT_STUN_SERVERS
             posture.stun_queried = True

@@ -212,9 +212,16 @@ class VisualAirgapDiodeTransceiver:
         return frames
 
     def _py_decode_stream(self, frames: List[bytes], original_len: int, symbol_size: int, k: int) -> Optional[bytes]:
+        # 0. Guard degenerate inputs & cap equations to avoid resource exhaustion
+        if k <= 0 or symbol_size <= 0 or original_len < 0:
+            return None
+        if len(frames) > 65536:
+            frames = frames[:65536]
+
         # Simple Python fallback peeling decoder
         solved = {}
         equations = []
+        seen_seeds = set()
 
         for f in frames:
             if len(f) < len(VISUAL_PREAMBLE) + 2 or f[:4] != VISUAL_PREAMBLE:
@@ -232,12 +239,15 @@ class VisualAirgapDiodeTransceiver:
             if len(raw) < 16:
                 continue
             seed, block_id, k_sym, s_len = struct.unpack(">IIHH", raw[:12])
-            if k_sym == 0 or k_sym != k or s_len == 0 or s_len != symbol_size or 12 + s_len + 4 > len(raw):
+            if k_sym == 0 or k_sym != k or s_len == 0 or s_len != symbol_size or 12 + s_len + 4 != len(raw):
+                continue
+            if (seed, block_id) in seen_seeds:
                 continue
             data = raw[12:12 + s_len]
             crc = struct.unpack(">I", raw[12 + s_len:16 + s_len])[0]
             if (zlib.crc32(data) & 0xFFFFFFFF) != crc:
                 continue
+            seen_seeds.add((seed, block_id))
 
             indices = self._fountain_neighbors(seed, k)
 

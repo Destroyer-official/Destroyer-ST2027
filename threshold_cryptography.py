@@ -462,9 +462,11 @@ class ThresholdKeyManager:
 
         # Cross-verify redundant shares (> k) against primary k-subset interpolation
         if len(unique_list) > k:
+            secret_check_bytes = secret.to_bytes(32, 'big')
             for extra_idx in range(k, len(unique_list)):
                 alt_subset = unique_list[:k - 1] + [unique_list[extra_idx]]
-                if self._reconstruct_from_subset(alt_subset) != secret:
+                alt_bytes = self._reconstruct_from_subset(alt_subset).to_bytes(32, 'big')
+                if not secrets.compare_digest(alt_bytes, secret_check_bytes):
                     raise ReconstructionError(
                         f"Inconsistent share detected at index {unique_list[extra_idx].index}"
                     )

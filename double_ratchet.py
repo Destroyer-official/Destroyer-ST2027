@@ -168,9 +168,11 @@ def _pq_ratchet_production_mode() -> bool:
 def _pq_strict_abort() -> bool:
     """True when PQ freshness failures must abort instead of legacy fallback.
 
-    Governed by P2P_PQ_STRICT_ABORT env (default 0: availability fallback
-    for lab / unupgraded peers).
+    Always True in production posture (fail-closed); in lab mode governed by
+    P2P_PQ_STRICT_ABORT env (default 0 for unupgraded lab peers).
     """
+    if _pq_ratchet_production_mode():
+        return True
     import os as _os2
     return _os2.environ.get("P2P_PQ_STRICT_ABORT", "0").strip().lower() in ("1", "true", "yes", "on")
 
@@ -4623,11 +4625,8 @@ class DoubleRatchet:
         # Deterministically bind header to context
         auth_data = hashlib.sha256(header_bytes).digest()
         bind = getattr(self, "_handshake_binding", None)
-        if bind:
-            try:
-                return context + auth_data + bytes(bind)
-            except Exception:
-                pass
+        if bind is not None:
+            return context + auth_data + bytes(bind)
         return context + auth_data
 
     def set_handshake_binding(self, transcript_hash: Optional[bytes] = None,

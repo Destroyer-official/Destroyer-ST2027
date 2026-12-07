@@ -764,11 +764,13 @@ class CAExchange:
         except Exception as e:
             ca_logger.debug(f"Interface SAN enumeration failed: {e}")
 
-        # Truthfully include loopback endpoints held by this node
-        import ipaddress as _ip2
-        _add(x509.IPAddress(_ip2.ip_address("127.0.0.1")))
-        _add(x509.IPAddress(_ip2.ip_address("::1")))
-        _add(x509.DNSName("localhost"))
+        # Include loopback SANs only when P2P_ALLOW_LOOPBACK is enabled or outside strict production
+        from production_gate import is_production as _ca_is_prod
+        if not _ca_is_prod() or os.environ.get("P2P_ALLOW_LOOPBACK", "").lower() in ("true", "1", "yes"):
+            import ipaddress as _ip2
+            _add(x509.IPAddress(_ip2.ip_address("127.0.0.1")))
+            _add(x509.IPAddress(_ip2.ip_address("::1")))
+            _add(x509.DNSName("localhost"))
 
         for raw in os.environ.get("P2P_CERT_SANS", "").split(","):
             item = raw.strip()
@@ -2451,10 +2453,9 @@ class CAExchange:
                 return False
             if (now - this_update) > _OCSP_MAX_FRESHNESS:
                 return False
-            # Freshness beyond next_update already rejected; also cap lifetime.
+            # Freshness beyond next_update already rejected; also reject long-lived staples.
             if (next_update - this_update) > timedelta(hours=24, minutes=5):
-                # Allow small clock-skew tolerance but reject long-lived staples.
-                pass
+                return False
             return True
         except Exception as e:
             ca_logger.debug(f"OCSP staple validation failed: {e}")

@@ -89,8 +89,15 @@ class HardwareTokenVerifier:
                     "Where-Object { $_.PNPClass -eq 'SmartCardReader' -or $_.Name -match 'YubiKey|Nitrokey|Smart Card|CCID' } | "
                     "Select-Object -Property DeviceID,Name,Manufacturer,Status | ConvertTo-Json -Compress"
                 )
+                ps_exe = os.path.join(
+                    os.environ.get("SystemRoot", r"C:\Windows"),
+                    "System32",
+                    "WindowsPowerShell",
+                    "v1.0",
+                    "powershell.exe",
+                )
                 out = subprocess.check_output(
-                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+                    [ps_exe, "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
                     stderr=subprocess.DEVNULL,
                     timeout=10,
                 ).decode("utf-8", errors="ignore").strip()

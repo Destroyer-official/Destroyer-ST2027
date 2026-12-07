@@ -76,7 +76,9 @@ impl StatelessCookieGate {
     pub fn new(rotation_interval: u64, max_cached_solutions: usize) -> Self {
         let interval = rotation_interval.max(10);
         let mut curr = [0u8; 32];
-        let _ = getrandom::fill(&mut curr);
+        if getrandom::fill(&mut curr).is_err() {
+            panic!("CSPRNG unavailable initializing StatelessCookieGate");
+        }
         let prev = curr;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -129,9 +131,11 @@ impl StatelessCookieGate {
         if now.saturating_sub(self.last_rotation) >= self.rotation_interval {
             self.prev_secret = self.curr_secret;
             let mut next = [0u8; 32];
-            let _ = getrandom::fill(&mut next);
-            self.curr_secret = next;
-            self.last_rotation = now;
+            if getrandom::fill(&mut next).is_ok() {
+                self.curr_secret = next;
+                self.last_rotation = now;
+            }
+            next.zeroize();
 
             // Prune expired seen solutions
             if let Ok(mut seen) = self.seen_solutions.lock() {
@@ -287,11 +291,18 @@ impl StatelessCookieGate {
             }
         }
 
-        // Cache solution to prevent replay
+        // Cache solution to prevent replay with hard eviction cap
         if let Ok(mut seen) = self.seen_solutions.lock() {
             if seen.len() >= self.max_cached_solutions {
                 let cutoff = now.saturating_sub(2 * self.rotation_interval);
                 seen.retain(|_, &mut ts| ts >= cutoff);
+            }
+            while seen.len() >= self.max_cached_solutions {
+                if let Some(oldest_k) = seen.iter().min_by_key(|(_, &ts)| ts).map(|(k, _)| k.clone()) {
+                    seen.remove(&oldest_k);
+                } else {
+                    break;
+                }
             }
             seen.insert(response.to_vec(), now);
         }

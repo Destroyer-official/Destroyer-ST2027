@@ -129,17 +129,31 @@ class TacticalCoTEvent:
         self.signature_hex = sig.hex()
         self.signer_pubkey_hex = signer_pk.hex()
 
-    def verify_event_signature(self) -> bool:
-        """Validates ML-DSA-87 signature against the canonical event payload."""
+    def verify_event_signature(self, expected_signer_pk: Optional[bytes] = None, check_freshness: bool = True) -> bool:
+        """Validates ML-DSA-87 signature, freshness, and pinned key against the canonical event payload."""
         if not self.signature_hex or not self.signer_pubkey_hex:
             logger.warning(f"CoT event {self.uid} lacks cryptographic signature!")
             return False
         try:
+            from production_gate import is_production
+            if is_production() and expected_signer_pk is None:
+                logger.warning(f"CoT event {self.uid} rejected: production requires pinned expected_signer_pk")
+                return False
+            if check_freshness and getattr(self, "stale", None):
+                stale_dt = datetime.datetime.strptime(self.stale, "%Y-%m-%dT%H:%M:%S.%fZ").replace(
+                    tzinfo=datetime.timezone.utc
+                )
+                if datetime.datetime.now(datetime.timezone.utc) > stale_dt:
+                    logger.warning(f"CoT event {self.uid} expired past stale deadline {self.stale}")
+                    return False
             signer = LibOQS_MLDSA_87()
             canonical = self.build_canonical_payload()
             sig = bytes.fromhex(self.signature_hex)
             pk = bytes.fromhex(self.signer_pubkey_hex)
-            return signer.verify(pk, canonical, sig)
+            if expected_signer_pk is not None and not secrets.compare_digest(pk, expected_signer_pk):
+                logger.warning(f"CoT event {self.uid} signer key mismatch vs pinned anchor!")
+                return False
+            return bool(signer.verify(pk, canonical, sig))
         except Exception as e:
             logger.error(f"CoT signature verification exception: {e}")
             return False

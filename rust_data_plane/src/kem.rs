@@ -267,11 +267,8 @@ pub fn compute_sas(session_key: &[u8; 32], transcript_hash: &[u8; 48]) -> String
 
 /// Constant-time 32-byte equality comparison to prevent timing or cache side channels.
 pub fn constant_time_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    let mut diff = 0u8;
-    for i in 0..32 {
-        diff |= a[i] ^ b[i];
-    }
-    diff == 0
+    use subtle::ConstantTimeEq;
+    bool::from(a.ct_eq(b))
 }
 
 #[cfg(test)]

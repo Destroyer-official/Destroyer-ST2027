@@ -358,7 +358,7 @@ impl SecureEngine {
         if let (Some(ref peer), Some(ref zt)) = (&self.peer_id, &self.zt) {
             zt.trust_score(peer).unwrap_or(0)
         } else {
-            100
+            0
         }
     }
 

@@ -184,7 +184,7 @@ class TestMultiDeviceAtomicPersistence(unittest.TestCase):
             devices_file = self.storage_path / "devices.json"
             self.assertTrue(devices_file.exists())
             raw_bytes = devices_file.read_bytes()
-            self.assertTrue(raw_bytes.startswith(b"DEVENC_V1:"), "File must be sealed with DEVENC_V1 envelope")
+            self.assertTrue(raw_bytes.startswith(b"DEVENC_V2:"), "File must be sealed with DEVENC_V2 envelope (per-file salt)")
 
             # Check that no temporary files were left behind
             tmp_files = list(self.storage_path.glob("devices.json.tmp.*"))

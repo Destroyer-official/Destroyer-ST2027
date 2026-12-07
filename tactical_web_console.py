@@ -225,16 +225,30 @@ def parse_and_validate_cac_piv_cert(
         except Exception:
             pass
 
-    # 5. CA Trust Chain verification
+    # 5. Validity window & CA Trust Chain verification
+    now_utc = datetime.now(timezone.utc)
+    if now_utc < cert.not_valid_before_utc or now_utc > cert.not_valid_after_utc:
+        return {"valid": False, "error": "Client certificate expired or not yet valid"}
+
     if trusted_ca_cert is not None:
         try:
-            trusted_ca_cert.public_key().verify(
-                cert.signature,
-                cert.tbs_certificate_bytes,
-                ec.ECDSA(cert.signature_hash_algorithm),
-            )
-        except Exception as e:
-            return {"valid": False, "error": f"CA signature verification failed: {e}"}
+            ca_pub = trusted_ca_cert.public_key()
+            from cryptography.hazmat.primitives.asymmetric import rsa as _rsa, ed25519 as _ed25519, padding as _asym_pad
+            if isinstance(ca_pub, ec.EllipticCurvePublicKey):
+                ca_pub.verify(cert.signature, cert.tbs_certificate_bytes, ec.ECDSA(cert.signature_hash_algorithm))
+            elif isinstance(ca_pub, _rsa.RSAPublicKey):
+                ca_pub.verify(
+                    cert.signature,
+                    cert.tbs_certificate_bytes,
+                    _asym_pad.PKCS1v15(),
+                    cert.signature_hash_algorithm,
+                )
+            elif isinstance(ca_pub, _ed25519.Ed25519PublicKey):
+                ca_pub.verify(cert.signature, cert.tbs_certificate_bytes)
+            else:
+                return {"valid": False, "error": "Unsupported Defense Root CA key type"}
+        except Exception:
+            return {"valid": False, "error": "CA signature verification failed"}
     elif _is_production():
         return {"valid": False, "error": "Missing trusted Defense Root CA for path validation"}
 
@@ -390,32 +404,24 @@ def ensure_cac_piv_mtls_credentials(cert_dir: Optional[Union[str, Path]] = None)
     )
 
     ca_crt_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
-    ca_key_path.write_bytes(
-        ca_key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
-
     srv_crt_path.write_bytes(srv_cert.public_bytes(serialization.Encoding.PEM))
-    srv_key_path.write_bytes(
-        srv_key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
-
     client_crt_path.write_bytes(client_cert.public_bytes(serialization.Encoding.PEM))
-    client_key_path.write_bytes(
-        client_key.private_bytes(
+
+    for priv_path, priv_obj in (
+        (ca_key_path, ca_key),
+        (srv_key_path, srv_key),
+        (client_key_path, client_key),
+    ):
+        priv_bytes = priv_obj.private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
         )
-    )
-    for priv_path in (ca_key_path, srv_key_path, client_key_path):
+        fd = os.open(str(priv_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, priv_bytes)
+        finally:
+            os.close(fd)
         try:
             os.chmod(priv_path, 0o600)
         except OSError:
@@ -704,7 +710,7 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
         """Inject DISA ASD STIG and OWASP compliant defense security headers."""
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "default-src 'self'; object-src 'none'; script-src 'self'; style-src 'self'; "
             "img-src 'self' data:; connect-src 'self' wss: https:; frame-ancestors 'none'; "
             "base-uri 'self'; form-action 'self'",
         )
@@ -884,7 +890,11 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
         try:
             payload = json.loads(post_body)
         except Exception:
-            payload = {}
+            self._send_json({"error": "Malformed JSON request body"}, status=400)
+            return
+        if not isinstance(payload, dict):
+            self._send_json({"error": "JSON object payload required"}, status=400)
+            return
 
         if self.path.startswith("/api/send"):
             self._handle_api_send(payload)
@@ -1183,10 +1193,19 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
             }, status=400)
             return
 
+        import hmac as _hmac
+
+        if _hmac.compare_digest(officer_1_pk, officer_2_pk):
+            self._send_json({
+                "status": "EAM_REJECTED_DUPLICATE_CUSTODIAN_KEY",
+                "error": "two distinct custodian keys are required (duplicate key rejected)",
+                "dual_custody": "REJECTED_DUPLICATE_KEY",
+            }, status=403)
+            return
+
         # HIGH (nc3_consoles L...): bind custodian IDs to provisioned public
         # keys when a registry/sidecar is available. Production requires both
         # officers to resolve; self-asserted keys are not acceptable there.
-        import hmac as _hmac
 
         from nc3_nuclear_command import load_officer_public_key
         expected_1 = load_officer_public_key(officer_1_id)
@@ -1226,10 +1245,10 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
             verifier = LibOQS_MLDSA_87()
             sig1_ok = bool(verifier.verify(officer_1_pk, canonical, officer_1_sig))
             sig2_ok = bool(verifier.verify(officer_2_pk, canonical, officer_2_sig))
-        except Exception as e:
+        except Exception:
             self._send_json({
                 "status": "EAM_REJECTED_VERIFIER_UNAVAILABLE",
-                "error": f"ML-DSA-87 verifier unavailable: {e}",
+                "error": "ML-DSA-87 verifier unavailable",
                 "dual_custody": "REJECTED_NO_VERIFIER",
             }, status=503)
             return
@@ -1318,8 +1337,8 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
                 "decrypted_matches": (opened.decode("utf-8") == message),
                 "msg_type": msg_type
             })
-        except Exception as e:
-            self._send_json({"status": "ZGDP_ERROR", "error": str(e)}, status=500)
+        except Exception:
+            self._send_json({"status": "ZGDP_ERROR", "error": "ZGDP pipeline execution failed"}, status=500)
 
     def _handle_api_cot(self, payload: dict):
         verifier = getattr(self, "_verify_control_action_auth", None)

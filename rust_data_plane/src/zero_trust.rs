@@ -78,10 +78,11 @@ impl SecurityLabel {
 
     /// Constant-time validation of security labels against expected clearance and compartment.
     pub fn constant_time_eq(&self, other: &SecurityLabel) -> bool {
-        let class_match = (self.clearance as u8) == (other.clearance as u8);
-        let caveat_match = (self.caveats & other.caveats) == other.caveats;
-        let tag_match = crate::ct::ct_eq(&self.compartment_tag, &other.compartment_tag);
-        class_match && caveat_match && tag_match
+        use subtle::{Choice, ConstantTimeEq};
+        let c1 = (self.clearance as u8).ct_eq(&(other.clearance as u8));
+        let c2 = (self.caveats & other.caveats).ct_eq(&other.caveats);
+        let c3 = Choice::from(crate::ct::ct_eq(&self.compartment_tag, &other.compartment_tag) as u8);
+        bool::from(c1 & c2 & c3)
     }
 }
 
@@ -107,29 +108,31 @@ pub fn can_write(subject_clearance: ClearanceLevel, target_classification: Clear
 }
 
 /// NSA NCDSMO 'Raise the Bar' (RTB) Dirty-Word / Classified Indicator Filter.
-/// Scans outbound data for unauthorized classified markers in constant-time slice traversal.
+/// Normalizes ASCII case and separator runs before scanning outbound data.
 pub fn inspect_content_rtb(payload: &[u8]) -> Result<(), &'static str> {
-    const DIRTY_WORDS: [&[u8]; 4] = [b"top secret", b"si-tk-g", b"noforn", b"orcon"];
-
-    let len = payload.len();
-    for &marker in &DIRTY_WORDS {
-        let mlen = marker.len();
-        if len >= mlen {
-            for i in 0..=len - mlen {
-                let slice = &payload[i..i + mlen];
-                let matches = slice
-                    .iter()
-                    .zip(marker.iter())
-                    .all(|(&b, &m)| b.to_ascii_lowercase() == m);
-                if matches {
-                    return match marker {
-                        b"top secret" => Err("TOP_SECRET_INDICATOR"),
-                        b"si-tk-g" => Err("SI_TK_G_SCI_INDICATOR"),
-                        b"noforn" => Err("NOFORN_INDICATOR"),
-                        _ => Err("CLASSIFIED_DIRTY_WORD_DETECTED"),
-                    };
-                }
+    let mut norm = Vec::with_capacity(payload.len());
+    let mut last_sep = false;
+    for &b in payload {
+        let low = b.to_ascii_lowercase();
+        if low.is_ascii_alphanumeric() {
+            norm.push(low);
+            last_sep = false;
+        } else if matches!(low, b' ' | b'\t' | b'\r' | b'\n' | b'-' | b'_' | b'/' | b'.') {
+            if !last_sep {
+                norm.push(b' ');
+                last_sep = true;
             }
+        }
+    }
+    const DIRTY_WORDS: [(&[u8], &str); 4] = [
+        (b"top secret", "TOP_SECRET_INDICATOR"),
+        (b"si tk g", "SI_TK_G_SCI_INDICATOR"),
+        (b"noforn", "NOFORN_INDICATOR"),
+        (b"orcon", "CLASSIFIED_DIRTY_WORD_DETECTED"),
+    ];
+    for &(marker, err_code) in &DIRTY_WORDS {
+        if norm.windows(marker.len()).any(|w| w == marker) {
+            return Err(err_code);
         }
     }
     Ok(())
@@ -206,9 +209,14 @@ impl ZeroTrustEngine {
         }
     }
 
-    /// Register or enroll an authenticated peer profile.
+    /// Register or enroll an authenticated peer profile (never un-revokes revoked peers).
     pub fn register_peer(&self, peer_id: &str, role: SecurityRole) {
         if let Ok(mut map) = self.profiles.write() {
+            if let Some(existing) = map.get(peer_id) {
+                if existing.revoked {
+                    return;
+                }
+            }
             map.insert(
                 peer_id.to_string(),
                 PeerTrustProfile::new(peer_id.to_string(), role),
@@ -365,89 +373,99 @@ impl ZeroTrustEngine {
 
     /// Load authorized peer profiles from structured JSON roster.
     pub fn load_profiles_from_json(&self, json_str: &str) -> Result<usize, CoreError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct JsonProfile {
+            peer_id: String,
+            #[serde(default = "default_role_str")]
+            role: String,
+            #[serde(default = "default_trust_score")]
+            trust_score: u32,
+            #[serde(default)]
+            revoked: bool,
+        }
+        fn default_role_str() -> String {
+            "operator".to_string()
+        }
+        fn default_trust_score() -> u32 {
+            DEFAULT_INITIAL_TRUST
+        }
+        #[derive(serde::Deserialize)]
+        struct ProfileEnvelope {
+            profiles: Vec<JsonProfile>,
+        }
+
+        let items: Vec<JsonProfile> = if let Ok(env) = serde_json::from_str::<ProfileEnvelope>(json_str) {
+            env.profiles
+        } else if let Ok(arr) = serde_json::from_str::<Vec<JsonProfile>>(json_str) {
+            arr
+        } else if let Ok(single) = serde_json::from_str::<JsonProfile>(json_str) {
+            vec![single]
+        } else {
+            return Err(CoreError::Malformed);
+        };
+
         let mut count = 0;
-        let parts: Vec<&str> = json_str.split('{').collect();
-        for part in parts {
-            if !part.contains("peer_id") {
-                continue;
+        let mut map = self.profiles.write().map_err(|_| CoreError::ZeroTrustViolation)?;
+        for item in items {
+            if item.peer_id.is_empty() {
+                return Err(CoreError::Malformed);
             }
-            let mut peer_id = String::new();
-            let mut role = SecurityRole::Operator;
-            let mut trust_score = DEFAULT_INITIAL_TRUST;
-
-            for token in part.split(',') {
-                let kv: Vec<&str> = token.split(':').collect();
-                if kv.len() >= 2 {
-                    let k = kv[0].trim().trim_matches(|c| {
-                        c == '"' || c == '\'' || c == ' ' || c == '\n' || c == '\r'
-                    });
-                    let v = kv[1].trim().trim_matches(|c| {
-                        c == '"'
-                            || c == '\''
-                            || c == '}'
-                            || c == ']'
-                            || c == ' '
-                            || c == '\n'
-                            || c == '\r'
-                    });
-                    match k {
-                        "peer_id" => peer_id = v.to_string(),
-                        "role" => {
-                            if v.eq_ignore_ascii_case("admin") {
-                                role = SecurityRole::Admin;
-                            } else if v.eq_ignore_ascii_case("viewer") {
-                                role = SecurityRole::Viewer;
-                            } else {
-                                role = SecurityRole::Operator;
-                            }
-                        }
-                        "trust_score" => {
-                            if let Ok(ts) = v.parse::<u32>() {
-                                trust_score = ts;
-                            }
-                        }
-                        _ => {}
-                    }
+            if let Some(existing) = map.get(&item.peer_id) {
+                if existing.revoked {
+                    return Err(CoreError::ZeroTrustViolation);
                 }
             }
-
-            if !peer_id.is_empty() {
-                if let Ok(mut map) = self.profiles.write() {
-                    let mut prof = PeerTrustProfile::new(peer_id.clone(), role);
-                    prof.trust_score = trust_score;
-                    map.insert(peer_id, prof);
-                    count += 1;
-                }
-            }
+            let role = if item.role.eq_ignore_ascii_case("admin") {
+                SecurityRole::Admin
+            } else if item.role.eq_ignore_ascii_case("viewer") {
+                SecurityRole::Viewer
+            } else if item.role.eq_ignore_ascii_case("operator") {
+                SecurityRole::Operator
+            } else {
+                return Err(CoreError::Malformed);
+            };
+            let mut prof = PeerTrustProfile::new(item.peer_id.clone(), role);
+            prof.trust_score = item.trust_score.min(MAX_TRUST_SCORE);
+            prof.revoked = item.revoked || prof.trust_score < MIN_TRUST_THRESHOLD;
+            map.insert(item.peer_id, prof);
+            count += 1;
         }
         Ok(count)
     }
 
     /// Export active profiles to JSON.
     pub fn to_json(&self) -> Result<String, CoreError> {
+        #[derive(serde::Serialize)]
+        struct JsonProfileOut<'a> {
+            peer_id: &'a str,
+            role: &'static str,
+            trust_score: u32,
+            revoked: bool,
+        }
+        #[derive(serde::Serialize)]
+        struct Envelope<'a> {
+            profiles: Vec<JsonProfileOut<'a>>,
+        }
         let guard = self
             .profiles
             .read()
             .map_err(|_| CoreError::ZeroTrustViolation)?;
-        let mut out = String::from("{\"profiles\": [");
-        let mut first = true;
-        for (id, prof) in guard.iter() {
-            if !first {
-                out.push_str(", ");
-            }
-            first = false;
-            let role_str = match prof.role {
-                SecurityRole::Admin => "admin",
-                SecurityRole::Operator => "operator",
-                SecurityRole::Viewer => "viewer",
-            };
-            out.push_str(&format!(
-                "{{\"peer_id\": \"{}\", \"role\": \"{}\", \"trust_score\": {}, \"revoked\": {}}}",
-                id, role_str, prof.trust_score, prof.revoked
-            ));
-        }
-        out.push_str("]}");
-        Ok(out)
+        let entries: Vec<JsonProfileOut<'_>> = guard
+            .iter()
+            .map(|(id, prof)| JsonProfileOut {
+                peer_id: id.as_str(),
+                role: match prof.role {
+                    SecurityRole::Admin => "admin",
+                    SecurityRole::Operator => "operator",
+                    SecurityRole::Viewer => "viewer",
+                },
+                trust_score: prof.trust_score,
+                revoked: prof.revoked,
+            })
+            .collect();
+        serde_json::to_string(&Envelope { profiles: entries })
+            .map_err(|_| CoreError::ZeroTrustViolation)
     }
 }
 

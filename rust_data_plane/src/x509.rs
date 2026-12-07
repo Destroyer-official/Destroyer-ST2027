@@ -14,6 +14,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::auth::{Mldsa87SigningKey, Mldsa87VerifyingKey};
+use crate::ct::ct_eq;
 use crate::pki::{norm_ident, tbs_bytes, Custodian, MAX_LIFETIME, MAX_SKEW_FUTURE, QUORUM, TOTAL};
 use crate::policy::{CoreError, MLDSA87_PK};
 
@@ -273,7 +274,14 @@ pub fn parse_tlv(input: &[u8]) -> Result<(DerElement<'_>, &[u8]), CoreError> {
         first_len as usize
     } else {
         let num_octets = (first_len & 0x7F) as usize;
-        if num_octets == 0 || num_octets > 4 || idx + num_octets > input.len() {
+        if num_octets == 0
+            || num_octets > 4
+            || idx.checked_add(num_octets).is_none_or(|n| n > input.len())
+        {
+            return Err(CoreError::Malformed);
+        }
+        // Strict DER: no leading 0x00 octet in multi-byte length encoding.
+        if input[idx] == 0x00 {
             return Err(CoreError::Malformed);
         }
         let mut l = 0usize;
@@ -288,12 +296,13 @@ pub fn parse_tlv(input: &[u8]) -> Result<(DerElement<'_>, &[u8]), CoreError> {
         l
     };
 
-    if idx + len > input.len() {
+    let end = idx.checked_add(len).ok_or(CoreError::Malformed)?;
+    if end > input.len() {
         return Err(CoreError::Malformed);
     }
-    let raw = &input[..idx + len];
-    let value = &input[idx..idx + len];
-    let remainder = &input[idx + len..];
+    let raw = &input[..end];
+    let value = &input[idx..end];
+    let remainder = &input[end..];
 
     Ok((DerElement { tag, value, raw }, remainder))
 }
@@ -331,6 +340,15 @@ pub fn parse_integer_u64(el: &DerElement<'_>) -> Result<u64, CoreError> {
     if el.tag != TAG_INTEGER || el.value.is_empty() || el.value.len() > 9 {
         return Err(CoreError::Malformed);
     }
+    if (el.value[0] & 0x80) != 0 {
+        return Err(CoreError::Malformed);
+    }
+    if el.value.len() == 9 && (el.value[0] != 0x00 || (el.value[1] & 0x80) == 0) {
+        return Err(CoreError::Malformed);
+    }
+    if el.value.len() > 1 && el.value[0] == 0x00 && (el.value[1] & 0x80) == 0 {
+        return Err(CoreError::Malformed);
+    }
     let mut val = 0u64;
     for &b in el.value {
         val = (val << 8) | (b as u64);
@@ -339,7 +357,7 @@ pub fn parse_integer_u64(el: &DerElement<'_>) -> Result<u64, CoreError> {
 }
 
 pub fn parse_integer_bytes(el: &DerElement<'_>) -> Result<Vec<u8>, CoreError> {
-    if el.tag != TAG_INTEGER || el.value.is_empty() {
+    if el.tag != TAG_INTEGER || el.value.is_empty() || (el.value[0] & 0x80) != 0 {
         return Err(CoreError::Malformed);
     }
     let mut slice = el.value;
@@ -366,14 +384,31 @@ pub fn parse_oid(el: &DerElement<'_>) -> Result<String, CoreError> {
         return Err(CoreError::Malformed);
     }
     let body = el.value;
-    let mut parts = vec![(body[0] / 40) as u64, (body[0] % 40) as u64];
+    let first = body[0];
+    let c0 = (first / 40).min(2) as u64;
+    let c1 = (first as u64) - c0 * 40;
+    let mut parts = vec![c0, c1];
     let mut val = 0u64;
+    let mut in_subid = false;
     for &b in &body[1..] {
-        val = (val << 7) | ((b & 0x7F) as u64);
+        if !in_subid && b == 0x80 {
+            // Non-canonical leading 0x80 subidentifier padding.
+            return Err(CoreError::Malformed);
+        }
+        in_subid = true;
+        val = val
+            .checked_shl(7)
+            .map_or(Err(CoreError::Malformed), |shifted| {
+                Ok(shifted | ((b & 0x7F) as u64))
+            })?;
         if (b & 0x80) == 0 {
             parts.push(val);
             val = 0;
+            in_subid = false;
         }
+    }
+    if in_subid {
+        return Err(CoreError::Malformed);
     }
     let s = parts
         .into_iter()
@@ -413,49 +448,68 @@ pub fn parse_time_secs(el: &DerElement<'_>) -> Result<u64, CoreError> {
         return Err(CoreError::Malformed);
     }
     let s = std::str::from_utf8(el.value).map_err(|_| CoreError::Malformed)?;
-    if el.tag == TAG_GENERALIZED_TIME && s.len() >= 15 && s.ends_with('Z') {
-        let y: u64 = s[0..4].parse().map_err(|_| CoreError::Malformed)?;
-        let m: u64 = s[4..6].parse().map_err(|_| CoreError::Malformed)?;
-        let d: u64 = s[6..8].parse().map_err(|_| CoreError::Malformed)?;
-        let h: u64 = s[8..10].parse().map_err(|_| CoreError::Malformed)?;
-        let min: u64 = s[10..12].parse().map_err(|_| CoreError::Malformed)?;
-        let sec: u64 = s[12..14].parse().map_err(|_| CoreError::Malformed)?;
+    if !s.is_ascii() || !s.ends_with('Z') {
+        return Err(CoreError::Malformed);
+    }
+    let (y, m, d, h, min, sec): (u64, u64, u64, u64, u64, u64) =
+        if el.tag == TAG_GENERALIZED_TIME && s.len() == 15 {
+            (
+                s[0..4].parse().map_err(|_| CoreError::Malformed)?,
+                s[4..6].parse().map_err(|_| CoreError::Malformed)?,
+                s[6..8].parse().map_err(|_| CoreError::Malformed)?,
+                s[8..10].parse().map_err(|_| CoreError::Malformed)?,
+                s[10..12].parse().map_err(|_| CoreError::Malformed)?,
+                s[12..14].parse().map_err(|_| CoreError::Malformed)?,
+            )
+        } else if el.tag == TAG_UTC_TIME && s.len() == 13 {
+            let yy: u64 = s[0..2].parse().map_err(|_| CoreError::Malformed)?;
+            let full_y = if yy >= 50 { 1900 + yy } else { 2000 + yy };
+            (
+                full_y,
+                s[2..4].parse().map_err(|_| CoreError::Malformed)?,
+                s[4..6].parse().map_err(|_| CoreError::Malformed)?,
+                s[6..8].parse().map_err(|_| CoreError::Malformed)?,
+                s[8..10].parse().map_err(|_| CoreError::Malformed)?,
+                s[10..12].parse().map_err(|_| CoreError::Malformed)?,
+            )
+        } else {
+            return Err(CoreError::Malformed);
+        };
 
-        // Simple days calculation from 1970
-        let mut days = 0u64;
-        for year in 1970..y {
-            let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-            days += if leap { 366 } else { 365 };
-        }
-        let leap = (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400);
-        let mdays = [
-            31,
-            if leap { 29 } else { 28 },
-            31,
-            30,
-            31,
-            30,
-            31,
-            31,
-            30,
-            31,
-            30,
-            31,
-        ];
-        for (i, &md) in mdays.iter().enumerate() {
-            if (i as u64) + 1 < m {
-                days += md;
-            }
-        }
-        days += d.saturating_sub(1);
-        let total_secs = days * 86400 + h * 3600 + min * 60 + sec;
-        return Ok(total_secs);
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || h >= 24 || min >= 60 || sec > 60 {
+        return Err(CoreError::Malformed);
     }
-    // Default fallback: parse timestamp as raw integer if embedded
-    if let Ok(ts) = s.parse::<u64>() {
-        return Ok(ts);
+    let leap = (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400);
+    let mdays = [
+        31u64,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let max_d = mdays[(m - 1) as usize];
+    if d == 0 || d > max_d {
+        return Err(CoreError::Malformed);
     }
-    Err(CoreError::Malformed)
+
+    let mut days = 0u64;
+    for year in 1970..y {
+        let yl = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+        days += if yl { 366 } else { 365 };
+    }
+    for &md in mdays.iter().take((m - 1) as usize) {
+        days += md;
+    }
+    days += d - 1;
+    let total_secs = days * 86400 + h * 3600 + min * 60 + sec;
+    Ok(total_secs)
 }
 
 // --- Threshold Custodian Signature Structure ---
@@ -500,9 +554,9 @@ impl PqX509Certificate {
 
         let raw_tbs = tbs_el.raw.to_vec();
 
-        // 1. Signature Algorithm
+        // 1. Signature Algorithm (RFC 9881: parameters MUST be absent)
         let sig_alg_seq = parse_sequence_from_el(sig_alg_el)?;
-        if sig_alg_seq.is_empty() {
+        if sig_alg_seq.len() != 1 {
             return Err(CoreError::Malformed);
         }
         let sig_alg_oid = parse_oid(&sig_alg_seq[0])?;
@@ -534,9 +588,9 @@ impl PqX509Certificate {
         serial[16 - serial_raw.len()..].copy_from_slice(&serial_raw);
         idx += 1;
 
-        // TBS Signature Alg (must match outer Certificate.signatureAlgorithm)
+        // TBS Signature Alg (must match outer Certificate.signatureAlgorithm, params absent per RFC 9881)
         let tbs_sig_alg_seq = parse_sequence_from_el(&tbs_items[idx])?;
-        if tbs_sig_alg_seq.is_empty() {
+        if tbs_sig_alg_seq.len() != 1 {
             return Err(CoreError::Malformed);
         }
         let tbs_sig_alg_oid = parse_oid(&tbs_sig_alg_seq[0])?;
@@ -546,10 +600,7 @@ impl PqX509Certificate {
         idx += 1;
 
         // Issuer Name
-        let issuer = parse_common_name(&tbs_items[idx])?;
-        if issuer.is_empty() {
-            return Err(CoreError::Malformed);
-        }
+        let issuer = norm_ident(&parse_common_name(&tbs_items[idx])?)?;
         idx += 1;
 
         // Validity: SEQUENCE { notBefore, notAfter }
@@ -562,10 +613,7 @@ impl PqX509Certificate {
         idx += 1;
 
         // Subject Name
-        let subject = parse_common_name(&tbs_items[idx])?;
-        if subject.is_empty() {
-            return Err(CoreError::Malformed);
-        }
+        let subject = norm_ident(&parse_common_name(&tbs_items[idx])?)?;
         idx += 1;
 
         // SubjectPublicKeyInfo: SEQUENCE { AlgorithmIdentifier, BIT STRING }
@@ -574,7 +622,7 @@ impl PqX509Certificate {
             return Err(CoreError::Malformed);
         }
         let spki_alg_seq = parse_sequence_from_el(&spki_items[0])?;
-        if spki_alg_seq.is_empty() {
+        if spki_alg_seq.len() != 1 {
             return Err(CoreError::Malformed);
         }
         let spki_oid = parse_oid(&spki_alg_seq[0])?;
@@ -768,6 +816,9 @@ impl PqX509Certificate {
             return Err(CoreError::AuthRequired);
         }
 
+        if norm_ident(&self.issuer)? != "OFFLINE-ROOT-3OF5" {
+            return Err(CoreError::AuthRequired);
+        }
         for entry in &self.custodian_sigs {
             if !seen.insert(entry.custodian.as_str()) {
                 return Err(CoreError::Malformed); // duplicate signer
@@ -783,7 +834,7 @@ impl PqX509Certificate {
 
             if ok_raw || ok_canon {
                 valid += 1;
-                if entry.sig == self.primary_sig {
+                if ct_eq(&entry.sig, &self.primary_sig) {
                     primary_matched = true;
                 }
             } else {
@@ -848,9 +899,9 @@ impl PqX509Crl {
 
         let raw_tbs = tbs_el.raw.to_vec();
 
-        // 1. Signature Algorithm
+        // 1. Signature Algorithm (RFC 9881: parameters MUST be absent)
         let sig_alg_seq = parse_sequence_from_el(sig_alg_el)?;
-        if sig_alg_seq.is_empty() {
+        if sig_alg_seq.len() != 1 {
             return Err(CoreError::Malformed);
         }
         let sig_alg_oid = parse_oid(&sig_alg_seq[0])?;
@@ -873,9 +924,9 @@ impl PqX509Crl {
             idx += 1;
         }
 
-        // Signature AlgorithmIdentifier (must match outer CRL signatureAlgorithm)
+        // Signature AlgorithmIdentifier (must match outer CRL signatureAlgorithm, params absent)
         let tbs_sig_alg_seq = parse_sequence_from_el(&tbs_items[idx])?;
-        if tbs_sig_alg_seq.is_empty() {
+        if tbs_sig_alg_seq.len() != 1 {
             return Err(CoreError::Malformed);
         }
         let tbs_sig_alg_oid = parse_oid(&tbs_sig_alg_seq[0])?;
@@ -885,10 +936,7 @@ impl PqX509Crl {
         idx += 1;
 
         // Issuer Name
-        let issuer = parse_common_name(&tbs_items[idx])?;
-        if issuer.is_empty() {
-            return Err(CoreError::Malformed);
-        }
+        let issuer = norm_ident(&parse_common_name(&tbs_items[idx])?)?;
         idx += 1;
 
         // thisUpdate
@@ -896,7 +944,7 @@ impl PqX509Crl {
         idx += 1;
 
         // Optional nextUpdate
-        let mut next_update = this_update + 86400;
+        let mut next_update = this_update.saturating_add(86400);
         if idx < tbs_items.len()
             && (tbs_items[idx].tag == TAG_GENERALIZED_TIME || tbs_items[idx].tag == TAG_UTC_TIME)
         {
@@ -909,22 +957,23 @@ impl PqX509Crl {
         if idx < tbs_items.len() && tbs_items[idx].tag == TAG_SEQUENCE {
             let rev_items = parse_sequence_from_el(&tbs_items[idx])?;
             for rev_entry in rev_items {
-                if let Ok(fields) = parse_sequence_from_el(&rev_entry) {
-                    if !fields.is_empty() {
-                        let s_raw = parse_integer_bytes(&fields[0])?;
-                        if !s_raw.is_empty() && s_raw.len() <= 16 {
-                            let mut arr = [0u8; 16];
-                            arr[16 - s_raw.len()..].copy_from_slice(&s_raw);
-                            revoked_serials.push(arr);
-                        }
-                    }
+                let fields = parse_sequence_from_el(&rev_entry)?;
+                if fields.len() < 2 {
+                    return Err(CoreError::Malformed);
                 }
+                let s_raw = parse_integer_bytes(&fields[0])?;
+                if s_raw.is_empty() || s_raw.len() > 16 {
+                    return Err(CoreError::Malformed);
+                }
+                let mut arr = [0u8; 16];
+                arr[16 - s_raw.len()..].copy_from_slice(&s_raw);
+                revoked_serials.push(arr);
             }
             idx += 1;
         }
 
         // Optional crlExtensions: [0] EXPLICIT Extensions
-        let mut crl_number = 0u64;
+        let mut crl_number: Option<u64> = None;
         let mut custodian_sigs = Vec::new();
 
         while idx < tbs_items.len() {
@@ -955,7 +1004,7 @@ impl PqX509Crl {
                     if !rem.is_empty() {
                         return Err(CoreError::Malformed);
                     }
-                    crl_number = parse_integer_u64(&int_el)?;
+                    crl_number = Some(parse_integer_u64(&int_el)?);
                 } else if ext_oid == OID_THRESHOLD_SIGS {
                     if val_el.tag != TAG_OCTET_STRING {
                         return Err(CoreError::Malformed);
@@ -980,6 +1029,7 @@ impl PqX509Crl {
             }
             idx += 1;
         }
+        let crl_number = crl_number.ok_or(CoreError::Malformed)?;
 
         Ok(Self {
             issuer,
@@ -1095,6 +1145,9 @@ impl PqX509Crl {
             return Err(CoreError::AuthRequired);
         }
 
+        if norm_ident(&self.issuer)? != "OFFLINE-ROOT-3OF5" {
+            return Err(CoreError::AuthRequired);
+        }
         let canonical_crl = crl_tbs_bytes(
             self.crl_number,
             self.this_update,
@@ -1116,7 +1169,7 @@ impl PqX509Crl {
 
             if ok_canon || ok_raw {
                 valid += 1;
-                if entry.sig == self.primary_sig {
+                if ct_eq(&entry.sig, &self.primary_sig) {
                     primary_matched = true;
                 }
             } else {

@@ -120,12 +120,19 @@ impl EpochAuthToken {
         roster_hash: [u8; 32],
         fresh_entropy: &[u8; 48],
     ) -> Result<Self, GroupError> {
-        if officer1_id == officer2_id {
+        if officer1_id == officer2_id
+            || officer1_key.len() == officer2_key.len()
+                && officer1_key.ct_eq(officer2_key).unwrap_u8() == 1
+        {
             return Err(GroupError::TpiInsufficientOfficers);
         }
         let entropy_commitment: [u8; 32] = sha384_32(fresh_entropy);
         let mut tbs = Vec::new();
         tbs.extend_from_slice(EPOCH_AUTH_DOMAIN);
+        tbs.extend_from_slice(&(officer1_id.len() as u32).to_be_bytes());
+        tbs.extend_from_slice(officer1_id.as_bytes());
+        tbs.extend_from_slice(&(officer2_id.len() as u32).to_be_bytes());
+        tbs.extend_from_slice(officer2_id.as_bytes());
         tbs.extend_from_slice(&(group_id.len() as u32).to_be_bytes());
         tbs.extend_from_slice(group_id.as_bytes());
         tbs.extend_from_slice(&target_epoch.to_be_bytes());
@@ -157,7 +164,10 @@ impl EpochAuthToken {
         officer1_key: &[u8],
         officer2_key: &[u8],
     ) -> Result<(), GroupError> {
-        if self.officer1_id == self.officer2_id {
+        if self.officer1_id == self.officer2_id
+            || officer1_key.len() == officer2_key.len()
+                && officer1_key.ct_eq(officer2_key).unwrap_u8() == 1
+        {
             return Err(GroupError::TpiInsufficientOfficers);
         }
         if self.group_id != group_id {
@@ -169,16 +179,20 @@ impl EpochAuthToken {
         if self.target_epoch != expected_epoch {
             return Err(GroupError::InvalidEpoch);
         }
-        if &self.roster_hash != roster_hash {
+        if self.roster_hash.ct_eq(roster_hash).unwrap_u8() != 1 {
             return Err(GroupError::AuthenticationFailed);
         }
         let expected_entropy_comm: [u8; 32] = sha384_32(fresh_entropy);
-        if self.entropy_commitment != expected_entropy_comm {
+        if self.entropy_commitment.ct_eq(&expected_entropy_comm).unwrap_u8() != 1 {
             return Err(GroupError::AuthenticationFailed);
         }
 
         let mut tbs = Vec::new();
         tbs.extend_from_slice(EPOCH_AUTH_DOMAIN);
+        tbs.extend_from_slice(&(self.officer1_id.len() as u32).to_be_bytes());
+        tbs.extend_from_slice(self.officer1_id.as_bytes());
+        tbs.extend_from_slice(&(self.officer2_id.len() as u32).to_be_bytes());
+        tbs.extend_from_slice(self.officer2_id.as_bytes());
         tbs.extend_from_slice(&(group_id.len() as u32).to_be_bytes());
         tbs.extend_from_slice(group_id.as_bytes());
         tbs.extend_from_slice(&self.target_epoch.to_be_bytes());
@@ -398,6 +412,13 @@ impl SovereignGroupRatchet {
         );
         let nonce_bytes = &wire_frame[16..28];
         let ciphertext = &wire_frame[28..];
+        let epoch_suffix = (epoch & 0xFFFF_FFFF) as u32;
+        let mut expected_nonce = [0u8; 12];
+        expected_nonce[..8].copy_from_slice(&seq.to_be_bytes());
+        expected_nonce[8..12].copy_from_slice(&epoch_suffix.to_be_bytes());
+        if nonce_bytes.ct_eq(&expected_nonce).unwrap_u8() != 1 {
+            return Err(GroupError::AuthenticationFailed);
+        }
 
         // 1. Check if frame matches a previously skipped message key
         let lookup_key = (sender_id.to_string(), epoch, seq);
@@ -491,14 +512,13 @@ impl SovereignGroupRatchet {
         if next_epoch > u32::MAX as u64 {
             return Err(GroupError::InvalidEpoch);
         }
-        let mut ikm = Vec::with_capacity(48 + 48);
-        ikm.extend_from_slice(self.epoch_secret.as_slice());
-        ikm.extend_from_slice(fresh_entropy);
-        let hk = Hkdf::<Sha384>::new(Some(EPOCH_KDF_INFO), &ikm);
-        let mut new_secret = [0u8; 48];
-        hk.expand(&next_epoch.to_be_bytes(), &mut new_secret)
+        let mut ikm = Zeroizing::new([0u8; 96]);
+        ikm[..48].copy_from_slice(self.epoch_secret.as_slice());
+        ikm[48..].copy_from_slice(fresh_entropy);
+        let hk = Hkdf::<Sha384>::new(Some(EPOCH_KDF_INFO), &ikm[..]);
+        let mut new_secret = Zeroizing::new([0u8; 48]);
+        hk.expand(&next_epoch.to_be_bytes(), &mut new_secret[..])
             .map_err(|_| GroupError::KdfError)?;
-        ikm.zeroize();
 
         let mut new_members = HashMap::with_capacity(self.roster.len());
         for member_id in &self.roster {
@@ -509,7 +529,7 @@ impl SovereignGroupRatchet {
             );
         }
         self.epoch_secret.zeroize();
-        self.epoch_secret = Zeroizing::new(new_secret);
+        self.epoch_secret = new_secret;
         self.epoch = next_epoch;
         self.members = new_members;
 

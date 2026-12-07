@@ -272,10 +272,10 @@ pub fn parse_telegram(
     let caveats = parse_caveats(parts[2])?;
 
     // Body starts after "] " (bracket + space).
-    let body_start = open_end + 2; // ']' + ' '
-    if body_start > telegram.len() {
+    if telegram.get(open_end + 1) != Some(&b' ') {
         return Err(CoreError::Malformed);
     }
+    let body_start = open_end + 2; // ']' + ' '
     let body = telegram[body_start..].to_vec();
 
     Ok((precedence, clearance, caveats, body))

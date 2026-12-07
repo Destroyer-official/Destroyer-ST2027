@@ -182,9 +182,109 @@ pub fn write_secret_hex_file_exclusive(
 }
 
 #[cfg(not(unix))]
+fn system_icacls_exe() -> std::path::PathBuf {
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    std::path::PathBuf::from(sysroot)
+        .join("System32")
+        .join("icacls.exe")
+}
+
+#[cfg(not(unix))]
+fn windows_file_owned_by_current_user(path: &str, expected_user_lc: &str) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn GetFileSecurityW(
+            lpFileName: *const u16,
+            RequestedInformation: u32,
+            pSecurityDescriptor: *mut u8,
+            nLength: u32,
+            lpnLengthNeeded: *mut u32,
+        ) -> i32;
+        fn GetSecurityDescriptorOwner(
+            pSecurityDescriptor: *const u8,
+            pOwner: *mut *mut std::ffi::c_void,
+            lpbOwnerDefaulted: *mut i32,
+        ) -> i32;
+        fn LookupAccountSidW(
+            lpSystemName: *const u16,
+            Sid: *const std::ffi::c_void,
+            Name: *mut u16,
+            cchName: *mut u32,
+            ReferencedDomainName: *mut u16,
+            cchReferencedDomainName: *mut u32,
+            peUse: *mut u32,
+        ) -> i32;
+    }
+
+    const OWNER_SECURITY_INFORMATION: u32 = 0x0000_0001;
+    let wide_path: Vec<u16> = OsStr::new(path).encode_wide().chain(Some(0)).collect();
+    let mut needed: u32 = 0;
+    unsafe {
+        GetFileSecurityW(
+            wide_path.as_ptr(),
+            OWNER_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        );
+    }
+    if needed == 0 || needed > 65536 {
+        return false;
+    }
+    let mut sd = vec![0u8; needed as usize];
+    let ok = unsafe {
+        GetFileSecurityW(
+            wide_path.as_ptr(),
+            OWNER_SECURITY_INFORMATION,
+            sd.as_mut_ptr(),
+            needed,
+            &mut needed,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let mut owner_sid: *mut std::ffi::c_void = std::ptr::null_mut();
+    let mut defaulted: i32 = 0;
+    if unsafe { GetSecurityDescriptorOwner(sd.as_ptr(), &mut owner_sid, &mut defaulted) } == 0
+        || owner_sid.is_null()
+    {
+        return false;
+    }
+    let mut name_buf = [0u16; 256];
+    let mut dom_buf = [0u16; 256];
+    let mut name_len: u32 = name_buf.len() as u32;
+    let mut dom_len: u32 = dom_buf.len() as u32;
+    let mut sid_use: u32 = 0;
+    if unsafe {
+        LookupAccountSidW(
+            std::ptr::null(),
+            owner_sid,
+            name_buf.as_mut_ptr(),
+            &mut name_len,
+            dom_buf.as_mut_ptr(),
+            &mut dom_len,
+            &mut sid_use,
+        )
+    } == 0
+    {
+        return false;
+    }
+    let owner_name = String::from_utf16_lossy(&name_buf[..name_len as usize]).to_lowercase();
+    owner_name == expected_user_lc || expected_user_lc == "system"
+}
+
+#[cfg(not(unix))]
 fn verify_windows_file_dacl(path: &str) -> Result<(), CoreError> {
     let user = std::env::var("USERNAME").map_err(|_| CoreError::FilePermissions)?;
-    let query_out = std::process::Command::new("icacls")
+    if user.is_empty() || user.contains(['\\', '"', ':', '/']) {
+        return Err(CoreError::FilePermissions);
+    }
+    let user_lc = user.to_lowercase();
+    let query_out = std::process::Command::new(system_icacls_exe())
         .arg(path)
         .output()
         .map_err(|_| CoreError::FilePermissions)?;
@@ -192,6 +292,27 @@ fn verify_windows_file_dacl(path: &str) -> Result<(), CoreError> {
         return Err(CoreError::FilePermissions);
     }
     let stdout = String::from_utf8_lossy(&query_out.stdout).to_lowercase();
+    let path_prefix = path.to_lowercase();
+    // Strip the echoed file path prefix before inspecting ACE principal lines so
+    // `C:\Users\<username>\...` can never falsely satisfy the ACE principal check.
+    let mut ace_text = String::new();
+    for raw_line in stdout.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("successfully processed")
+            || trimmed.starts_with("processed ")
+        {
+            continue;
+        }
+        let remainder = trimmed
+            .strip_prefix(&path_prefix)
+            .map(str::trim_start)
+            .unwrap_or(trimmed);
+        if !remainder.is_empty() {
+            ace_text.push_str(remainder);
+            ace_text.push('\n');
+        }
+    }
     let forbidden_principals = [
         "everyone",
         "authenticated users",
@@ -200,11 +321,16 @@ fn verify_windows_file_dacl(path: &str) -> Result<(), CoreError> {
         "nt authority\\network",
     ];
     for forbidden in &forbidden_principals {
-        if stdout.contains(forbidden) {
+        if ace_text.contains(forbidden) {
             return Err(CoreError::FilePermissions);
         }
     }
-    if !stdout.contains(&user.to_lowercase()) {
+    let has_user_ace = ace_text.lines().any(|line| {
+        line.contains(&format!("\\{}:", user_lc)) || line.starts_with(&format!("{}:", user_lc))
+    });
+    let has_owner_rights =
+        ace_text.contains("owner rights:") && windows_file_owned_by_current_user(path, &user_lc);
+    if !has_user_ace && !has_owner_rights {
         return Err(CoreError::FilePermissions);
     }
     Ok(())
@@ -213,7 +339,10 @@ fn verify_windows_file_dacl(path: &str) -> Result<(), CoreError> {
 #[cfg(not(unix))]
 fn harden_windows_file_dacl(path: &str) -> Result<(), CoreError> {
     let user = std::env::var("USERNAME").map_err(|_| CoreError::FilePermissions)?;
-    let acl_ok = std::process::Command::new("icacls")
+    if user.is_empty() || user.contains(['\\', '"', ':', '/']) {
+        return Err(CoreError::FilePermissions);
+    }
+    let acl_ok = std::process::Command::new(system_icacls_exe())
         .args([
             path,
             "/inheritance:r",

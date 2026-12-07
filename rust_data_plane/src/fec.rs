@@ -184,7 +184,7 @@ impl CauchyReedSolomon {
     /// Returns all K+M chunks (0..K data chunks, K..K+M parity chunks) of uniform `chunk_size`.
     pub fn encode_payload(&self, payload: &[u8], chunk_size: usize) -> Result<Vec<Vec<u8>>, FecError> {
         let total_len = payload.len();
-        let expected_capacity = self.k * chunk_size;
+        let expected_capacity = self.k.checked_mul(chunk_size).ok_or(FecError::ChunkSizeMismatch)?;
         if total_len > expected_capacity {
             return Err(FecError::ChunkSizeMismatch);
         }
@@ -211,7 +211,11 @@ impl CauchyReedSolomon {
     /// Reconstructs original unpadded payload from any K received chunks.
     pub fn decode_payload(&self, received: &[(usize, &[u8])], total_len: usize) -> Result<Vec<u8>, FecError> {
         let recovered_chunks = self.decode(received)?;
-        let mut full = Vec::with_capacity(self.k * (recovered_chunks.first().map_or(0, |c| c.len())));
+        let cap = self
+            .k
+            .checked_mul(recovered_chunks.first().map_or(0, |c| c.len()))
+            .ok_or(FecError::ChunkSizeMismatch)?;
+        let mut full = Vec::with_capacity(cap);
         for chunk in recovered_chunks {
             full.extend_from_slice(&chunk);
         }

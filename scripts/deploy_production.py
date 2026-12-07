@@ -154,6 +154,7 @@ class ProductionDeployer:
     def check_dll_signatures(self) -> bool:
         """Verify DLL Ed25519 signatures + multi-hash integrity (fail-closed, 2028)."""
         import hashlib
+        import hmac
         import json
         from cryptography.hazmat.primitives import serialization
         from cryptography.exceptions import InvalidSignature
@@ -166,13 +167,13 @@ class ProductionDeployer:
         for dll, sig_file, hash_file, pub_file in dlls:
             dll_p = Path(dll)
             if not dll_p.exists():
-                self.log_warn(f"DLL missing: {dll}")
+                self.log_error(f"DLL missing: {dll}")
                 all_verified = False
                 continue
             try:
                 dll_bytes = dll_p.read_bytes()
             except Exception as e:
-                self.log_warn(f"DLL unreadable {dll}: {e}")
+                self.log_error(f"DLL unreadable {dll}: {e}")
                 all_verified = False
                 continue
             # Hashes
@@ -180,33 +181,40 @@ class ProductionDeployer:
             if hp.exists():
                 try:
                     expected = json.loads(hp.read_text(encoding='utf-8'))
-                    if hashlib.sha512(dll_bytes).hexdigest() != expected.get("sha512") or hashlib.sha3_512(dll_bytes).hexdigest() != expected.get("sha3_512"):
-                        self.log_warn(f"Hash mismatch (tamper?): {dll}")
+                    if (
+                        not hmac.compare_digest(hashlib.sha512(dll_bytes).hexdigest(), str(expected.get("sha512", "")))
+                        or not hmac.compare_digest(hashlib.sha3_512(dll_bytes).hexdigest(), str(expected.get("sha3_512", "")))
+                    ):
+                        self.log_error(f"Hash mismatch (tamper?): {dll}")
                         all_verified = False
                         continue
                 except Exception as e:
-                    self.log_warn(f"Hash verify error {dll}: {e}")
+                    self.log_error(f"Hash verify error {dll}: {e}")
                     all_verified = False
                     continue
             else:
-                self.log_warn(f"Hash metadata missing: {hash_file}")
+                self.log_error(f"Hash metadata missing: {hash_file}")
                 all_verified = False
                 continue
             # Ed25519
             sp, pp = Path(sig_file), Path(pub_file)
             if not sp.exists() or not pp.exists():
-                self.log_warn(f"Signature/pubkey missing: {sig_file} / {pub_file}")
+                self.log_error(f"Signature/pubkey missing: {sig_file} / {pub_file}")
                 all_verified = False
                 continue
             try:
-                pub_key = serialization.load_pem_public_key(pp.read_bytes())
+                pub_bytes = pp.read_bytes()
+                pinned_dll_fp = os.environ.get("P2P_DLL_SIGNER_SHA384", "").strip().lower()
+                if pinned_dll_fp and not hmac.compare_digest(hashlib.sha3_384(pub_bytes).hexdigest(), pinned_dll_fp):
+                    raise ValueError("DLL signer public key does not match P2P_DLL_SIGNER_SHA384 pin")
+                pub_key = serialization.load_pem_public_key(pub_bytes)
                 pub_key.verify(sp.read_bytes(), dll_bytes)
                 self.log_pass(f"Verified signature+hashes: {dll}")
             except InvalidSignature:
-                self.log_warn(f"INVALID signature (tamper?): {dll}")
+                self.log_error(f"INVALID signature (tamper?): {dll}")
                 all_verified = False
             except Exception as e:
-                self.log_warn(f"Signature verify error {dll}: {e}")
+                self.log_error(f"Signature verify error {dll}: {e}")
                 all_verified = False
 
         return all_verified
@@ -302,9 +310,15 @@ class ProductionDeployer:
             return False
 
         try:
+            import hashlib
+            import hmac
             from cryptography.hazmat.primitives.asymmetric import ed25519
             from cryptography.hazmat.primitives import serialization
-            pub_key = serialization.load_pem_public_key(pub_p.read_bytes())
+            pub_bytes = pub_p.read_bytes()
+            pinned_cfg_fp = os.environ.get("P2P_CONFIG_SIGNER_SHA384", "").strip().lower()
+            if pinned_cfg_fp and not hmac.compare_digest(hashlib.sha3_384(pub_bytes).hexdigest(), pinned_cfg_fp):
+                raise ValueError("config_signer.pub does not match P2P_CONFIG_SIGNER_SHA384 pin")
+            pub_key = serialization.load_pem_public_key(pub_bytes)
             pub_key.verify(sig_p.read_bytes(), cfg_p.read_bytes())
             self.log_pass("Verified cryptographic signature of config_production.json")
         except Exception as e:

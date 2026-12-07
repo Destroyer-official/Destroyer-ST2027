@@ -56,6 +56,9 @@ class ConfigManager:
                 self.logger.info(f"Loaded configuration from {config_file}")
         except Exception as e:
             self.logger.error(f"Failed to load configuration from {config_file}: {e}")
+            from production_gate import is_production
+            if is_production():
+                raise RuntimeError(f"Cannot load production configuration from {config_file}: {e}") from e
     
     def _load_from_environment(self) -> None:
         """Load configuration from environment variables."""

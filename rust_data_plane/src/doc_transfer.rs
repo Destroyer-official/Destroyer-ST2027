@@ -68,39 +68,48 @@ fn base64_val(c: u8) -> Result<u32, ()> {
 }
 
 fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
-    let trimmed = input.trim_end_matches('=');
-    let bytes = trimmed.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b0 = base64_val(bytes[i])?;
-        let b1 = if i + 1 < bytes.len() {
-            base64_val(bytes[i + 1])?
-        } else {
-            0
-        };
-        let b2 = if i + 2 < bytes.len() {
-            base64_val(bytes[i + 2])?
-        } else {
-            0
-        };
-        let b3 = if i + 3 < bytes.len() {
-            base64_val(bytes[i + 3])?
-        } else {
-            0
-        };
-
-        let n = (b0 << 18) | (b1 << 12) | (b2 << 6) | b3;
-
-        out.push(((n >> 16) & 0xFF) as u8);
-        if i + 2 < bytes.len() {
+    let raw = input.as_bytes();
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !raw.len().is_multiple_of(4) {
+        return Err(());
+    }
+    let pad_count = raw.iter().rev().take_while(|&&b| b == b'=').count();
+    if pad_count > 2 {
+        return Err(());
+    }
+    let data = &raw[..raw.len() - pad_count];
+    if data.contains(&b'=') {
+        return Err(());
+    }
+    let mut out = Vec::with_capacity((raw.len() / 4) * 3 - pad_count);
+    for (chunk_idx, chunk) in raw.chunks_exact(4).enumerate() {
+        let is_last = (chunk_idx + 1) * 4 == raw.len();
+        let b0 = base64_val(chunk[0])?;
+        let b1 = base64_val(chunk[1])?;
+        if is_last && pad_count == 2 {
+            if chunk[2] != b'=' || chunk[3] != b'=' || (b1 & 0x0F) != 0 {
+                return Err(());
+            }
+            let n = (b0 << 18) | (b1 << 12);
+            out.push(((n >> 16) & 0xFF) as u8);
+        } else if is_last && pad_count == 1 {
+            let b2 = base64_val(chunk[2])?;
+            if chunk[3] != b'=' || (b2 & 0x03) != 0 {
+                return Err(());
+            }
+            let n = (b0 << 18) | (b1 << 12) | (b2 << 6);
+            out.push(((n >> 16) & 0xFF) as u8);
             out.push(((n >> 8) & 0xFF) as u8);
-        }
-        if i + 3 < bytes.len() {
+        } else {
+            let b2 = base64_val(chunk[2])?;
+            let b3 = base64_val(chunk[3])?;
+            let n = (b0 << 18) | (b1 << 12) | (b2 << 6) | b3;
+            out.push(((n >> 16) & 0xFF) as u8);
+            out.push(((n >> 8) & 0xFF) as u8);
             out.push((n & 0xFF) as u8);
         }
-
-        i += 4;
     }
     Ok(out)
 }
@@ -125,12 +134,28 @@ pub fn compute_sha384_hex(content: &[u8]) -> String {
 /// Package a file into a wire document transfer payload:
 /// `DOC:<filename>:<sha384_hex>:<base64_content>`
 pub fn package_document(filename: &str, content: &[u8]) -> (DocTransferMeta, Vec<u8>) {
+    let sanitized: String = filename
+        .bytes()
+        .take(128)
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') {
+                b as char
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_filename = if is_safe_doc_filename(&sanitized) {
+        sanitized
+    } else {
+        "document.bin".to_string()
+    };
     let sha384_hex = compute_sha384_hex(content);
     let b64_content = base64_encode(content);
-    let payload = format!("DOC:{}:{}:{}", filename, sha384_hex, b64_content).into_bytes();
+    let payload = format!("DOC:{}:{}:{}", safe_filename, sha384_hex, b64_content).into_bytes();
 
     let meta = DocTransferMeta {
-        filename: filename.to_string(),
+        filename: safe_filename,
         size_bytes: content.len(),
         sha384_hex,
     };

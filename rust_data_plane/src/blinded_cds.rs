@@ -270,11 +270,13 @@ impl BlindedCdsGuard {
         let payload_sha256: [u8; 32] = hasher.finalize().into();
 
         // 4. Generate Guard HMAC Attestation under domain-separated attestation subkey
-        let mut mac =
-            HmacSha256::new_from_slice(&self.attestation_key).expect("HMAC-SHA256 valid key");
-        mac.update(b"CDS_EGRESS_ATTESTATION_V1");
+        let mut mac = HmacSha256::new_from_slice(&self.attestation_key)
+            .map_err(|_| BlindedCdsError::AttestationVerificationFailed)?;
+        mac.update(b"CDS_EGRESS_ATTESTATION_V2");
         mac.update(&payload_sha256);
+        mac.update(&(source_enclave.len() as u32).to_be_bytes());
         mac.update(source_enclave.as_bytes());
+        mac.update(&(target_enclave.len() as u32).to_be_bytes());
         mac.update(target_enclave.as_bytes());
         mac.update(&[target_token.declared_level]);
         mac.update(&timestamp_epoch_secs.to_be_bytes());
@@ -307,11 +309,13 @@ impl BlindedCdsGuard {
             return Err(BlindedCdsError::AttestationVerificationFailed);
         }
 
-        let mut mac =
-            HmacSha256::new_from_slice(&self.attestation_key).expect("HMAC-SHA256 valid key");
-        mac.update(b"CDS_EGRESS_ATTESTATION_V1");
+        let mut mac = HmacSha256::new_from_slice(&self.attestation_key)
+            .map_err(|_| BlindedCdsError::AttestationVerificationFailed)?;
+        mac.update(b"CDS_EGRESS_ATTESTATION_V2");
         mac.update(&attestation.payload_sha256);
+        mac.update(&(attestation.source_enclave_id.len() as u32).to_be_bytes());
         mac.update(attestation.source_enclave_id.as_bytes());
+        mac.update(&(attestation.target_enclave_id.len() as u32).to_be_bytes());
         mac.update(attestation.target_enclave_id.as_bytes());
         mac.update(&[attestation.clearance_level]);
         mac.update(&attestation.timestamp_epoch_secs.to_be_bytes());

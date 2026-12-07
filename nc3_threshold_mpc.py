@@ -20,6 +20,7 @@ SECURITY INVARIANTS:
 import os
 import sys
 import json
+import math
 import time
 import struct
 import secrets
@@ -369,9 +370,11 @@ def _ceremony_cert_tbs(
     master_commitment: bytes,
     master_p0_bytes: bytes,
     silo_roster_points: List[Tuple[int, str, bytes]],
+    silo_mldsa_pks: Optional[Dict[str, bytes]] = None,
 ) -> bytes:
     """Canonical TBS transcript signed by the genesis master ML-DSA-87 key during ceremony."""
-    buf = bytearray(b"NC3-CEREMONY-COMMIT-CERT-V2:")
+    domain = b"NC3-CEREMONY-COMMIT-CERT-V3:" if silo_mldsa_pks else b"NC3-CEREMONY-COMMIT-CERT-V2:"
+    buf = bytearray(domain)
     buf.extend(threshold.to_bytes(2, "big"))
     buf.extend(total_shares.to_bytes(2, "big"))
     buf.extend(salt)
@@ -383,6 +386,10 @@ def _ceremony_cert_tbs(
         buf.extend(len(silo_b).to_bytes(4, "big"))
         buf.extend(silo_b)
         buf.extend(q_bytes)
+        if silo_mldsa_pks:
+            pk = bytes(silo_mldsa_pks.get(silo_id, b""))
+            buf.extend(len(pk).to_bytes(4, "big"))
+            buf.extend(pk)
     return bytes(buf)
 
 
@@ -463,6 +470,7 @@ class FeldmanCommitments:
     field_order: int = _P384_N
     ceremony_cert_sig: bytes = b""
     silo_roster_points: List[Tuple[int, str, bytes]] = field(default_factory=list)
+    silo_mldsa_pks: Dict[str, bytes] = field(default_factory=dict)
 
     def verify_ceremony_cert(self, master_public_key: bytes) -> bool:
         """Verify ceremony genesis signature binding Feldman commitments to master_public_key."""
@@ -473,6 +481,11 @@ class FeldmanCommitments:
         p0_bytes = _point_to_bytes(self.coeff_points[0])
         if len(p0_bytes) != 49 or len(self.silo_roster_points) != self.total_shares:
             return False
+        if self.silo_mldsa_pks:
+            for _, silo_id, _ in self.silo_roster_points:
+                pk = self.silo_mldsa_pks.get(silo_id)
+                if not pk:
+                    return False
         tbs = _ceremony_cert_tbs(
             self.threshold,
             self.total_shares,
@@ -480,6 +493,7 @@ class FeldmanCommitments:
             self.master_commitment,
             p0_bytes,
             self.silo_roster_points,
+            silo_mldsa_pks=self.silo_mldsa_pks or None,
         )
         return EnhancedMLDSA_87().verify(master_public_key, tbs, self.ceremony_cert_sig)
 
@@ -1053,15 +1067,27 @@ class OperatorSiloNode:
         if classification != EAM_CLASSIFICATION:
             raise DualCustodyViolation(f"Unauthorized classification banner: {classification}")
 
-        # 3. Temporal freshness check
+        # 3. Temporal freshness check (bounded finite [0, 120s] window, <= 5s future clock skew)
         ts = data.get("timestamp_utc")
-        if ts is None or not isinstance(ts, (int, float)):
+        if ts is None or isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(float(ts)):
             raise NC3SecurityError("Missing or invalid timestamp_utc in EAM payload")
-        validity = float(data.get("validity_window_seconds", DEFAULT_EAM_VALIDITY_WINDOW))
+        raw_validity = data.get("validity_window_seconds", DEFAULT_EAM_VALIDITY_WINDOW)
+        if isinstance(raw_validity, bool) or not isinstance(raw_validity, (int, float)) or not math.isfinite(float(raw_validity)):
+            raise NC3SecurityError("Invalid validity_window_seconds in EAM payload")
+        validity = float(raw_validity)
+        if validity <= 0.0 or validity > 120.0:
+            raise NC3SecurityError(
+                f"EAM validity window {validity}s violates strict (0, 120s] ceiling"
+            )
         now = time.time()
-        if abs(now - ts) > validity:
+        ts_val = float(ts)
+        if ts_val - now > 5.0:
             raise EAMExpiredError(
-                f"EAM expired: skew {abs(now - ts):.2f}s exceeds validity window {validity}s"
+                f"EAM clock skew rejected: timestamp leads current clock by {ts_val - now:.2f}s"
+            )
+        if now - ts_val > validity:
+            raise EAMExpiredError(
+                f"EAM expired: age {now - ts_val:.2f}s exceeds validity window {validity}s"
             )
 
         # 4. Directive code and target command check
@@ -1634,6 +1660,10 @@ class NC3ThresholdAggregator:
 
         roster_map = {idx: (sid, q_b) for idx, sid, q_b in self.commitments.silo_roster_points}
         lambdas = _lagrange_zero(sig_obj.signer_indices, self.field_order)
+        if expected_silo_pks is None and self.commitments.silo_mldsa_pks:
+            expected_silo_pks = self.commitments.silo_mldsa_pks
+        if is_production() and not expected_silo_pks:
+            return False
 
         if sig_obj.protocol_mode == "FROST_P384_V2":
             r_group_pt = _bytes_to_point(sig_obj.frost_group_r)
@@ -1724,18 +1754,39 @@ class NC3ThresholdAggregator:
         else:
             return False
 
-        # In FROST_P384_V2, also verify each silo's ML-DSA-87 wrapper signature
+        # In FROST_P384_V2, also verify each silo's ML-DSA-87 wrapper, R binding, Q binding, and z_sum == z_agg
         if sig_obj.protocol_mode == "FROST_P384_V2":
-            for idx, silo_name, proof in zip(sig_obj.signer_indices, sig_obj.signer_silos, sig_obj.silo_proofs):
+            z_agg = int.from_bytes(sig_obj.aggregated_signature, "big")
+            z_sum = 0
+            for idx, silo_name, expected_ts, proof in zip(
+                sig_obj.signer_indices, sig_obj.signer_silos, sig_obj.timestamps, sig_obj.silo_proofs
+            ):
                 if int(proof.get("share_index", -1)) != idx or str(proof.get("silo_id", "")) != silo_name:
                     return False
                 try:
                     ts_ms = int(proof["timestamp_ms"])
                     z_bytes = bytes.fromhex(proof["z_scalar_hex"])
                     r_bytes = bytes.fromhex(proof["r_point_hex"])
+                    q_bytes = bytes.fromhex(proof["q_point_hex"])
                     silo_pk = bytes.fromhex(proof["silo_pk_hex"])
                     silo_sig = bytes.fromhex(proof["silo_mldsa_sig_hex"])
                 except Exception:
+                    return False
+                if abs(ts_ms - int(round(expected_ts * 1000))) > 2:
+                    return False
+                if len(z_bytes) != 48 or not secrets.compare_digest(r_bytes, sig_obj.frost_group_r):
+                    return False
+                z_i = int.from_bytes(z_bytes, "big")
+                if not (0 < z_i < self.field_order):
+                    return False
+                z_sum = (z_sum + z_i) % self.field_order
+                roster_entry = roster_map.get(idx)
+                q_expected_pt = self.commitments.share_points.get(idx)
+                if roster_entry is None or q_expected_pt is None or roster_entry[0] != silo_name:
+                    return False
+                if not secrets.compare_digest(q_bytes, _point_to_bytes(q_expected_pt)) or not secrets.compare_digest(
+                    q_bytes, roster_entry[1]
+                ):
                     return False
                 if expected_silo_pks is not None:
                     pinned_pk = expected_silo_pks.get(silo_name)
@@ -1746,6 +1797,8 @@ class NC3ThresholdAggregator:
                 )
                 if not self.mldsa.verify(silo_pk, sig_transcript, silo_sig):
                     return False
+            if z_sum != z_agg:
+                return False
 
         return True
 

@@ -303,29 +303,37 @@ class HardwareRNGSource(EntropySource):
                 0xc3,                    # ret
                 0xc3                     # ok: ret
             ])
-            addr = kernel32.VirtualAlloc(None, len(code), 0x3000, 0x40)
+            # Allocate RW first, write machine code, then flip to RX (W^X; never RWX).
+            kernel32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+            kernel32.VirtualAlloc.restype = ctypes.c_void_p
+            kernel32.VirtualProtect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ulong)]
+            kernel32.VirtualProtect.restype = ctypes.c_int
+            kernel32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+            kernel32.VirtualFree.restype = ctypes.c_int
+
+            addr = kernel32.VirtualAlloc(None, len(code), 0x3000, 0x04)  # PAGE_READWRITE
             if not addr:
                 return None
             ctypes.memmove(addr, code, len(code))
             old_protect = ctypes.c_ulong()
-            kernel32.VirtualProtect(addr, len(code), 0x20, ctypes.byref(old_protect))
-            
+            if not kernel32.VirtualProtect(addr, len(code), 0x20, ctypes.byref(old_protect)):  # PAGE_EXECUTE_READ
+                kernel32.VirtualFree(addr, 0, 0x8000)
+                return None
+
             fn = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_uint64)(addr)
             test_val = fn(50)
             if test_val != 0:
+                self._native_addr = addr
                 return fn
+            kernel32.VirtualFree(addr, 0, 0x8000)
             return None
         except Exception:
             return None
-    
+
     def _check_availability(self) -> bool:
-        """Check if hardware RNG is available."""
+        """Check if hardware RDRAND is genuinely available via native probe."""
         try:
-            # Check for RDRAND/RDSEED on x86
-            if platform.machine() in ('x86_64', 'AMD64', 'i386', 'i686'):
-                test_data = secrets.token_bytes(32)
-                return len(test_data) == 32
-            return False
+            return self._native_fn is not None
         except Exception:
             return False
     

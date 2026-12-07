@@ -280,9 +280,12 @@ class AlliedCoalitionGateway:
 
             # Strip script tags, shell metacharacters, and potential injection tokens
             cleaned_text = re.sub(r"<(script|embed|object|iframe)[^>]*>.*?</\1>", "", text, flags=re.IGNORECASE | re.DOTALL)
-            cleaned_text = re.sub(r"(javascript:|data:text/html|cmd\.exe|/bin/sh)", "[FILTERED_BY_CDR]", cleaned_text, flags=re.IGNORECASE)
+            cleaned_text = re.sub(r"(javascript:|data:text/html|vbscript:|cmd\.exe|/bin/sh)", "[FILTERED_BY_CDR]", cleaned_text, flags=re.IGNORECASE)
+            cleaned_text = re.sub(r"(eval\s*\(|exec\s*\(|<macro[\s>])", "[FILTERED_BY_CDR_CODE]", cleaned_text, flags=re.IGNORECASE)
             cleaned_text = re.sub(r"<!DOCTYPE[^>]*SYSTEM[^>]*>", "[FILTERED_BY_CDR_XXE]", cleaned_text, flags=re.IGNORECASE)
             cleaned_text = re.sub(r"<!ENTITY[^>]*SYSTEM[^>]*>", "[FILTERED_BY_CDR_XXE]", cleaned_text, flags=re.IGNORECASE)
+            cleaned_text = re.sub(r"(\.\./|\.\.\\)", "[FILTERED_TRAVERSAL]", cleaned_text)
+            cleaned_text = re.sub(r"(\{\{.*?\}\}|\$\{.*?\})", "[FILTERED_TEMPLATE]", cleaned_text, flags=re.DOTALL)
             cleaned_text = cleaned_text.replace("\x00", "")
 
             # Reconstruct JSON if applicable
