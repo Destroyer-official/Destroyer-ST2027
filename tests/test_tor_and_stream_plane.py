@@ -3009,3 +3009,77 @@ def test_phase1_and_2_production_readiness_edge_cases(tmp_path: Path):
         if st_r.poll() is None:
             st_r.kill()
             st_r.wait(timeout=5)
+
+
+@pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
+@pytest.mark.parametrize("mismatch_kind", ["wrong_psk", "wrong_identity_sk"])
+def test_stream_initiator_rejects_unconfirmed_kex_fail_closed(tmp_path: Path, mismatch_kind: str):
+    """Fail-closed key-confirmation regression: when Responder rejects M3 due to PSK
+    mismatch or wrong ML-DSA-87 initiator identity key, Initiator must exit non-zero
+    and must NOT print `stream: ACTIVE`.
+    """
+    import socket
+
+    env = _clean_lab_env()
+    psk_path, i_sk, i_pk, r_sk, r_pk = _provision_identity_and_psk(tmp_path, env)
+    bad_psk = tmp_path / "bad.psk"
+    bad_psk.write_text(("cd" * 32) + "\n", encoding="ascii")
+    rogue_sk = tmp_path / "rogue.sk"
+    rogue_pk = tmp_path / "rogue.pk"
+    subprocess.run(
+        [str(RUST_BIN), "auth-keygen", "--out-sk", str(rogue_sk), "--out-pk", str(rogue_pk)],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    if os.name == "nt":
+        subprocess.run(
+            ["icacls", str(bad_psk), "/inheritance:r", "/grant:r", f"{os.getlogin()}:(F)"],
+            check=False, capture_output=True,
+        )
+        subprocess.run(
+            ["icacls", str(rogue_sk), "/inheritance:r", "/grant:r", f"{os.getlogin()}:(F)"],
+            check=False, capture_output=True,
+        )
+
+    sock_tmp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock_tmp.bind(("127.0.0.1", 0))
+    port = sock_tmp.getsockname()[1]
+    sock_tmp.close()
+
+    resp = subprocess.Popen(
+        [
+            str(RUST_BIN), "node",
+            "--role", "responder", "--transport", "stream", "--zero-footprint", "--headless",
+            "--bind", f"127.0.0.1:{port}",
+            "--psk-file", str(psk_path),
+            "--auth-sk-file", str(r_sk),
+            "--peer-auth-pk-file", str(i_pk),
+            "--quantum", "496", "--interval-ms", "20", "--tamaraw-l", "4",
+            "--kex-timeout-ms", "10000", "--timeout-ms", "10000",
+        ],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        time.sleep(0.25)
+        init_res = subprocess.run(
+            [
+                str(RUST_BIN), "node",
+                "--role", "initiator", "--transport", "stream", "--zero-footprint", "--headless",
+                "--to", f"127.0.0.1:{port}",
+                "--psk-file", str(bad_psk if mismatch_kind == "wrong_psk" else psk_path),
+                "--auth-sk-file", str(rogue_sk if mismatch_kind == "wrong_identity_sk" else i_sk),
+                "--peer-auth-pk-file", str(r_pk),
+                "--quantum", "496", "--interval-ms", "20", "--tamaraw-l", "4",
+                "--msg", "MUST-NOT-SEND-ON-UNCONFIRMED-KEX",
+                "--kex-timeout-ms", "10000", "--timeout-ms", "10000",
+            ],
+            env=env, capture_output=True, text=True, timeout=15,
+        )
+        resp_out, _ = resp.communicate(timeout=10)
+        assert resp.returncode != 0, f"Responder unexpectedly succeeded: {resp_out}"
+        assert init_res.returncode != 0, f"Initiator unexpectedly exited 0: {init_res.stdout}\n{init_res.stderr}"
+        assert "stream: ACTIVE" not in init_res.stdout
+        assert "stream: ZEROIZE_AND_TERMINATED" not in init_res.stdout
+    finally:
+        if resp.poll() is None:
+            resp.kill()
+            resp.wait(timeout=5)

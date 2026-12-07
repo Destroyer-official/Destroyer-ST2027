@@ -4786,6 +4786,10 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         let mut pending_frame_key: Option<FrameKey> = None;
         let mut prev_frame_key: Option<FrameKey> = None;
         let mut prev_key_remaining_ticks: u64 = 0;
+        let rekey_grace_ticks: u64 = get_flag(args, "--rekey-grace-ticks")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(if is_tor { 80 } else { 40 })
+            .clamp(10, 400);
 
         let mut next_send_seq: u64 = 1;
         let mut window = AntiReplayWindow::from_parts(0, [0u64; 32]);
@@ -4819,13 +4823,23 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
 
         let mode_name = if is_tor { "TOR-ONION-STREAM" } else { "DIRECT-STREAM" };
         let mode_suffix = if use_poisson { " (poisson pacing)" } else { "" };
-        println!(
+        let mut peer_confirmed = role != "initiator";
+        let confirm_deadline = if !peer_confirmed && kex_timeout_ms > 0 {
+            Some(Instant::now() + Duration::from_millis(kex_timeout_ms))
+        } else {
+            None
+        };
+        let mut confirm_failure: Option<String> = None;
+        let active_banner = format!(
             "stream: ACTIVE mode={mode_name} role={role} callsign={callsign} peer={peer_label} quantum={quantum}B interval={interval_ms}ms tamaraw_l={tamaraw_l} burst_only={burst_only} zero_footprint={zero_footprint} dumps_suppressed={} acg={} sas={}{mode_suffix}",
             report.dumps_suppressed,
             report.dynamic_code_prohibited,
             keys.sas
         );
-        let _ = std::io::stdout().flush();
+        if peer_confirmed {
+            println!("{active_banner}");
+            let _ = std::io::stdout().flush();
+        }
 
         let mut ticks_emitted = 0u64;
         let mut wire_cells_emitted = 0u64;
@@ -4875,7 +4889,20 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         });
 
         loop {
+            if !peer_confirmed {
+                if let Some(deadline) = confirm_deadline {
+                    if Instant::now() >= deadline {
+                        confirm_failure = Some(
+                            "timed out awaiting peer key-confirmation frame (possible PSK or ML-DSA-87 mismatch)".to_string(),
+                        );
+                        break;
+                    }
+                }
+            }
             if session_timeout_ms > 0 && start_time.elapsed() >= Duration::from_millis(session_timeout_ms) {
+                if !peer_confirmed {
+                    confirm_failure = Some("session timeout before peer key-confirmation frame".to_string());
+                }
                 break;
             }
             if let Some(0) = post_cover_remaining {
@@ -4885,8 +4912,8 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                 if recv_count > 0 && msgs_received >= recv_count && draining.is_none() {
                     draining = Some(drain_ticks);
                 }
-                let stop_requested = (count > 0 && ticks_emitted >= count)
-                    || matches!(draining, Some(0));
+                let stop_requested = peer_confirmed
+                    && ((count > 0 && ticks_emitted >= count) || matches!(draining, Some(0)));
                 if stop_requested {
                     let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
                     let trailing = post_cover_ticks.max(need_window);
@@ -4904,7 +4931,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     zeroized = true;
                     break;
                 }
-                line_opt = stdin_rx.recv(), if stdin_open && post_cover_remaining.is_none() => {
+                line_opt = stdin_rx.recv(), if peer_confirmed && stdin_open && post_cover_remaining.is_none() => {
                     if let Some(line) = line_opt {
                         let trimmed = line.trim();
                         if trimmed == "/zeroize" || trimmed == "ZEROIZE" {
@@ -5000,43 +5027,47 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         continue;
                     }
 
-                    let auto_rekey_due = rekey_interval > 0
-                        && ticks_emitted > 0
-                        && ticks_emitted.is_multiple_of(rekey_interval)
-                        && role == "initiator";
-                    if (manual_rekey_queued || auto_rekey_due)
-                        && pcs_ratchet.peer_bundle().is_some()
-                        && pending_frame_key.is_none()
-                        && outbound_rekeys.is_empty()
-                    {
-                        manual_rekey_queued = false;
-                        maybe_queue_cer_or_step(
-                            &mut pcs_ratchet,
-                            &mut pending_frame_key,
-                            &mut outbound_rekeys,
-                            rekey_chunk_size,
-                            true,
-                            "[POST-QUANTUM RATCHET]",
-                        );
-                    } else if role == "initiator" {
-                        maybe_queue_cer_or_step(
-                            &mut pcs_ratchet,
-                            &mut pending_frame_key,
-                            &mut outbound_rekeys,
-                            rekey_chunk_size,
-                            false,
-                            "[POST-QUANTUM RATCHET]",
-                        );
+                    if peer_confirmed {
+                        let auto_rekey_due = rekey_interval > 0
+                            && ticks_emitted > 0
+                            && ticks_emitted.is_multiple_of(rekey_interval)
+                            && role == "initiator";
+                        if (manual_rekey_queued || auto_rekey_due)
+                            && pcs_ratchet.peer_bundle().is_some()
+                            && pending_frame_key.is_none()
+                            && outbound_rekeys.is_empty()
+                        {
+                            manual_rekey_queued = false;
+                            maybe_queue_cer_or_step(
+                                &mut pcs_ratchet,
+                                &mut pending_frame_key,
+                                &mut outbound_rekeys,
+                                rekey_chunk_size,
+                                true,
+                                "[POST-QUANTUM RATCHET]",
+                            );
+                        } else if role == "initiator" {
+                            maybe_queue_cer_or_step(
+                                &mut pcs_ratchet,
+                                &mut pending_frame_key,
+                                &mut outbound_rekeys,
+                                rekey_chunk_size,
+                                false,
+                                "[POST-QUANTUM RATCHET]",
+                            );
+                        }
                     }
 
-                    let allow_app_data = ticks_emitted >= pre_cover_ticks;
+                    let allow_app_data = peer_confirmed && ticks_emitted >= pre_cover_ticks;
                     let has_app_data = allow_app_data && (!outbound_msgs.is_empty() || !outbound_docs.is_empty());
-                    let action = shaper.next_action(!outbound_rekeys.is_empty(), has_app_data);
+                    let action = shaper.next_action(peer_confirmed && !outbound_rekeys.is_empty(), has_app_data);
                     if action == TamarawAction::Idle {
-                        ticks_emitted += 1;
-                        if let Some(ref mut rem) = draining {
-                            if *rem > 0 {
-                                *rem -= 1;
+                        if peer_confirmed {
+                            ticks_emitted += 1;
+                            if let Some(ref mut rem) = draining {
+                                if *rem > 0 {
+                                    *rem -= 1;
+                                }
                             }
                         }
                         continue;
@@ -5046,12 +5077,12 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     next_send_seq += 1;
                     let mut emitted_msg_len: Option<usize> = None;
                     let frame = match action {
-                        TamarawAction::EmitControlOrRekey => {
+                        TamarawAction::EmitControlOrRekey if peer_confirmed => {
                             let p = outbound_rekeys.pop_front().unwrap_or_default();
                             pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, &p)
                                 .unwrap_or_else(|_| fail("build rekey frame failed"))
                         }
-                        TamarawAction::EmitData => {
+                        TamarawAction::EmitData if peer_confirmed => {
                             if let Some(p) = outbound_msgs.pop_front() {
                                 pcs_ratchet.note_transmission(p.len());
                                 msgs_sent += 1;
@@ -5065,30 +5096,43 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                     .unwrap_or_else(|_| fail("build doc frame failed"))
                             }
                         }
-                        TamarawAction::EmitChaff | TamarawAction::Idle => {
+                        _ => {
                             pcs_ratchet.note_transmission(0);
                             pacing::build_chaff_frame_directed(&current_frame_key, seq, tx_dir, quantum)
                                 .unwrap_or_else(|_| fail("build chaff frame failed"))
                         }
                     };
                     if stream_transport::write_stream_frame(&mut tx_half, &frame, max_frame_read).await.is_err() {
+                        if !peer_confirmed {
+                            confirm_failure = Some(
+                                "stream write failed before peer key confirmation (PSK or ML-DSA-87 rejected)".to_string(),
+                            );
+                        }
                         break;
                     }
                     if let Some(msg_len) = emitted_msg_len {
                         println!("stream: EMIT_MSG seq={seq} bytes={msg_len}");
                     }
-                    ticks_emitted += 1;
-                    wire_cells_emitted += 1;
-                    if let Some(ref mut rem) = draining {
-                        if *rem > 0 {
-                            *rem -= 1;
+                    if peer_confirmed {
+                        ticks_emitted += 1;
+                        if let Some(ref mut rem) = draining {
+                            if *rem > 0 {
+                                *rem -= 1;
+                            }
                         }
                     }
+                    wire_cells_emitted += 1;
                 }
                 recv_opt = rx_rx.recv(), if !rx_eof => {
                     let bytes = match recv_opt {
                         Some(Some(b)) => b,
                         Some(None) | None => {
+                            if !peer_confirmed {
+                                confirm_failure = Some(
+                                    "peer closed stream before confirming session keys (PSK or ML-DSA-87 identity rejected)".to_string(),
+                                );
+                                break;
+                            }
                             rx_eof = true;
                             let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
                             if need_window > 0 && post_cover_remaining.is_none() {
@@ -5103,6 +5147,12 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         }
                     };
                     if bytes.len() != quantum {
+                        if !peer_confirmed {
+                            confirm_failure = Some(
+                                "peer sent malformed frame before key confirmation".to_string(),
+                            );
+                            break;
+                        }
                         auth_drops += 1;
                         continue;
                     }
@@ -5116,15 +5166,26 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     ) {
                         Ok(res) => res,
                         Err(_) => {
+                            if !peer_confirmed {
+                                confirm_failure = Some(
+                                    "peer sent unauthenticated frame before key confirmation (PSK or key mismatch)".to_string(),
+                                );
+                                break;
+                            }
                             auth_drops += 1;
                             continue;
                         }
                     };
+                    if !peer_confirmed {
+                        peer_confirmed = true;
+                        println!("{active_banner}");
+                        let _ = std::io::stdout().flush();
+                    }
                     if matched_pending {
                         if let Some(pfk) = pending_frame_key.take() {
                             let epoch = pcs_ratchet.epoch();
                             prev_frame_key = Some(std::mem::replace(&mut current_frame_key, pfk));
-                            prev_key_remaining_ticks = 20;
+                            prev_key_remaining_ticks = rekey_grace_ticks;
                             println!("[POST-QUANTUM RATCHET] Stream epoch advanced to {epoch}");
                         }
                     }
@@ -5190,7 +5251,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                     &mut pending_frame_key,
                                     &mut prev_frame_key,
                                     &mut prev_key_remaining_ticks,
-                                    20,
+                                    rekey_grace_ticks,
                                     "[POST-QUANTUM RATCHET]",
                                 )
                                 .is_err()
@@ -5228,6 +5289,10 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         drop(pending_frame_key.take());
         drop(prev_frame_key.take());
         drop(keys);
+
+        if let Some(err_msg) = confirm_failure {
+            fail(&err_msg);
+        }
 
         if zeroized || zero_footprint {
             print!("\x1b[2J\x1b[3J\x1b[H");
