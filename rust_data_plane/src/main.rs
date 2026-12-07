@@ -120,7 +120,9 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
     let lab_lines = "\
          threat-eval --peer ID [--trigger TYPE] [--count N] [--threshold N]           simulate and evaluate DoD cATO ACD playbook\n\
          zero-trust-eval --peer ID [--role ROLE] [--penalty N] [--reward N]           evaluate NIST SP 800-207 continuous trust score\n\
-         cot-beacon [--callsign CALL] [--lat LAT] [--lon LON] [--type TYPE] [--sk-file PATH] [--out PATH]  emit MIL-STD-6090 Cursor-on-Target event (demo formatter)\n";
+         cot-beacon [--callsign CALL] [--lat LAT] [--lon LON] [--type TYPE] [--sk-file PATH] [--out PATH]  emit MIL-STD-6090 Cursor-on-Target event (demo formatter)\n\
+         tactical-msg [--precedence (Y|Z|O|P|R)] [--clearance LEVEL] [--caveats CAVEAT] --msg TEXT  format classified military telegram (RTB scan always ON; --scan-rtb accepted as no-op)\n\
+         eam-auth --directive TEXT --officer1-pk PATH --officer1-sig PATH --officer2-pk PATH --officer2-sig PATH [--officers-manifest PATH]  verify NC3 dual-officer EAM (optional roster manifest)\n";
     #[cfg(not(feature = "lab-surfaces"))]
     let lab_lines = "";
     eprintln!(
@@ -130,6 +132,9 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          auth-keygen --out-sk PATH --out-pk PATH       generate ML-DSA-87 (FIPS 204) keypair\n\
          auth-sign   --sk-file PATH [--domain TEXT] --in PATH --out PATH  sign file with ML-DSA-87\n\
          auth-verify --pk-file PATH [--domain TEXT] --in PATH --sig-file PATH verify ML-DSA-87 signature\n\
+         auth-tpm-seal   --out-priv PATH --out-pub PATH [--pcrs 0,1,2,7] seal ML-DSA-87 seed to TPM 2.0\n\
+         auth-tpm-unseal --in-priv PATH --in-pub PATH                    unseal TPM 2.0 key in locked RAM\n\
+         hsm-probe                                                       probe configured PKCS#11 HSM slot\n\
          kex-listen  --bind ADDR --out-key PATH --psk-file PATH --auth-sk-file PATH --peer-auth-pk-file PATH [--timeout-ms MS]  negotiate SecP384r1MLKEM1024 key (listen)\n\
          kex-connect --to ADDR --out-key PATH --psk-file PATH --auth-sk-file PATH --peer-auth-pk-file PATH [--timeout-ms MS]    negotiate SecP384r1MLKEM1024 key (connect)\n\
          \n\
@@ -142,6 +147,8 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          recv-file --key-file PATH|--key-stdin --state PATH --bind ADDR --out PATH --count K [--timeout-ms MS]\n\
          diode-send --key-file PATH|--key-stdin --state PATH --to ADDR --file PATH [--parity-ratio FLOAT]\n\
          diode-recv --key-file PATH|--key-stdin --state PATH --bind ADDR --out PATH [--timeout-ms MS]\n\
+         doc-seal   --key-file PATH --in PATH --out PATH [--meta TEXT]   encrypt static document envelope\n\
+         doc-open   --key-file PATH --in PATH [--out PATH]               verify & decrypt document envelope\n\
          stream-chaff --key-file PATH|--key-stdin --state PATH --to ADDR [--interval-ms MS] [--count N] [--quantum 256|512|1232] [--tactical-profile high-throughput|satellite|covert] [--poisson]\n\
          channel --key-file PATH|--key-stdin --state PATH --bind ADDR --to ADDR [--role initiator|responder] [--interval-ms MS] [--quantum 256|512|1232] [--tactical-profile high-throughput|satellite|covert] [--poisson] [--msg TEXT] [--count N] [--recv-count N] [--timeout-ms MS]\n\
          terminal --key-file PATH|--key-stdin --state PATH --bind ADDR --to ADDR [--role initiator|responder] [--interval-ms MS] [--quantum 256|512|1232] [--tactical-profile high-throughput|satellite|covert] [--poisson] [--sas TEXT] [--callsign TEXT] [--count N] [--recv-count N] [--timeout-ms MS]\n\
@@ -150,8 +157,9 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          cookie-solve --challenge HEX [--max-iters N]                                solve anti-amplification PoW challenge\n\
          cookie-verify --solution HEX [--ip IP] [--port PORT] [--payload TEXT]        verify solved PoW cookie challenge\n\
          {lab_lines}\
-         tactical-msg [--precedence (Y|Z|O|P|R)] [--clearance LEVEL] [--caveats CAVEAT] --msg TEXT  format classified military telegram (RTB scan always ON; --scan-rtb accepted as no-op)\n\
-         eam-auth --directive TEXT --officer1-pk PATH --officer1-sig PATH --officer2-pk PATH --officer2-sig PATH [--officers-manifest PATH]  verify NC3 dual-officer EAM (optional roster manifest)\n\
+         eam-auth-hw --directive TEXT --target TEXT (--slot1 N --pin1-file P --slot2 N --pin2-file P | --mock-dual-smartcard)  dual-smartcard NC3 EAM co-signing\n\
+         eam-verify-hw --wire-hex HEX [--officer-roster PATH] [--max-skew-ms MS]     verify ST-EAM-HW2 hardware package\n\
+         nc3-safety-gate --text TEXT                                     check outbound NC3 single-officer safety gate\n\
          dtn-keygen --out-dk PATH --out-ek PATH                                         generate 0-RTT DTN ML-KEM-1024 identity keypair (0600 DK custody)\n\
          dtn-seal   --src-eid EID --dst-eid EID --recipient-ek-file PATH --out PATH (--msg TEXT | --in PATH) [--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL] [--lifetime-ms MS] [--hop-limit N] [--anonymous [--bucket-bytes BYTES|mix]]\n\
          dtn-open   --dk-file PATH --sender-auth-pk-file PATH --in PATH [--out PATH] [--replay-db PATH] [--anonymous]  verify pinned sender ML-DSA-87, check lifetime/replay, and decapsulate 0-RTT DTN bundle\n\
@@ -181,8 +189,8 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          \n\
           channel: Full-duplex hardware-paced enclave link with continuous CSPRNG chaff\n\
           and directional nonce separation. Flat wire timing and fixed-size cells\n\
-          defeat Signals Intelligence (SIGINT) flow correlation and timing analysis;\n\
-          chaff uniformity (Shannon H) is a sanity check, not the security argument.\n\
+          mitigate localized flow correlation and packet-size/timing analysis\n\
+          (bounded against an omniscient GPA; chaff uniformity is a sanity check).\n\
          \n\
           terminal: Production tactical interactive terminal interface with constant-rate\n\
           keystroke decoupling (Song et al. defense), ANSI anti-forensics screen wipe\n\
@@ -8696,10 +8704,185 @@ fn cmd_eam_verify_hw(args: &[String]) {
     println!("temporal_skew_ms: {}", skew_ms);
 }
 
+fn resolve_explorer_keys_dir(exe: &std::path::Path) -> std::path::PathBuf {
+    for anc in exe.ancestors().take(6) {
+        if anc.join("tor_transport").is_dir() && anc.join("rust_data_plane").is_dir() {
+            return anc.join("keys");
+        }
+    }
+    exe.parent()
+        .map(|p| p.join("keys"))
+        .unwrap_or_else(|| std::path::PathBuf::from("keys"))
+}
+
+fn ensure_dev_tor_chat_keys(exe: &std::path::Path, keys_dir: &std::path::Path) -> Result<(), String> {
+    if policy::is_production_env() {
+        return Err(
+            "P2P_PRODUCTION=1 refuses automatic local key generation; supply hardware custody flags via option [4]."
+                .to_string(),
+        );
+    }
+    std::fs::create_dir_all(keys_dir).map_err(|e| format!("failed to create keys dir: {e}"))?;
+    let psk = keys_dir.join("tor_chat_psk.key");
+    let a_sk = keys_dir.join("tor_alpha.sk");
+    let a_pk = keys_dir.join("tor_alpha.pk");
+    let b_sk = keys_dir.join("tor_bravo.sk");
+    let b_pk = keys_dir.join("tor_bravo.pk");
+    if !psk.is_file() {
+        let st = std::process::Command::new(exe)
+            .args(["keygen", "--out"])
+            .arg(&psk)
+            .status()
+            .map_err(|e| format!("failed to run keygen: {e}"))?;
+        if !st.success() {
+            return Err("keygen failed".to_string());
+        }
+    }
+    if !a_sk.is_file() || !a_pk.is_file() {
+        let st = std::process::Command::new(exe)
+            .args(["auth-keygen", "--out-sk"])
+            .arg(&a_sk)
+            .arg("--out-pk")
+            .arg(&a_pk)
+            .status()
+            .map_err(|e| format!("failed to generate alpha ML-DSA-87 keys: {e}"))?;
+        if !st.success() {
+            return Err("alpha auth-keygen failed".to_string());
+        }
+    }
+    if !b_sk.is_file() || !b_pk.is_file() {
+        let st = std::process::Command::new(exe)
+            .args(["auth-keygen", "--out-sk"])
+            .arg(&b_sk)
+            .arg("--out-pk")
+            .arg(&b_pk)
+            .status()
+            .map_err(|e| format!("failed to generate bravo ML-DSA-87 keys: {e}"))?;
+        if !st.success() {
+            return Err("bravo auth-keygen failed".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn explorer_interactive_launcher() -> ! {
+    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("secure-transmit"));
+    let keys_dir = resolve_explorer_keys_dir(&exe);
+    loop {
+        println!("==============================================================================");
+        println!("secure-transmit {VERSION} — Post-Quantum Data Plane (Interactive Launcher)");
+        println!("Mode: {} | Keys dir: {}", if policy::is_production_env() { "PRODUCTION (P2P_PRODUCTION=1)" } else { "LAB / WORKSTATION" }, keys_dir.display());
+        println!("==============================================================================");
+        println!("  [1] Default (Press Enter): Run Cryptographic Self-Test + Readiness Check");
+        println!("  [2] Host Tor .onion Chat Responder  (Non-prod dev keys; prints .onion:443)");
+        println!("  [3] Connect Tor .onion Chat Initiator (Connect to responder <addr>.onion:443)");
+        println!("  [4] Run Custom Subcommand / Arguments (e.g. production node/eam/dtn flags)");
+        println!("  [5] View Full CLI Command Reference");
+        println!("  [0] Exit");
+        print!("\nSelect option [1]: ");
+        let _ = std::io::stdout().flush();
+
+        let mut choice = String::new();
+        if std::io::stdin().read_line(&mut choice).is_err() {
+            std::process::exit(0);
+        }
+        let sel = choice.trim();
+        match sel {
+            "" | "1" => {
+                println!("\n[*] Running `selftest` and `production-check`...\n");
+                let _ = std::process::Command::new(&exe).arg("selftest").status();
+                let st = std::process::Command::new(&exe).arg("production-check").status();
+                println!("\n[Done: exit code {:?}] Press Enter to return to menu...", st.and_then(|s| Ok(s.code().unwrap_or(0))));
+                let mut pause = String::new();
+                let _ = std::io::stdin().read_line(&mut pause);
+            }
+            "2" => {
+                if let Err(e) = ensure_dev_tor_chat_keys(&exe, &keys_dir) {
+                    eprintln!("\nsecure-transmit: FAIL: {e}");
+                } else {
+                    println!("\n[*] Starting Tor .onion Chat Responder using dev keys in {}", keys_dir.display());
+                    println!("[*] Wait for `<56-char>.onion:443`, then run Option [3] in a second window to chat.\n");
+                    let _ = std::process::Command::new(&exe)
+                        .args(["node", "--role", "responder", "--tor", "--psk-file"])
+                        .arg(keys_dir.join("tor_chat_psk.key"))
+                        .arg("--auth-sk-file")
+                        .arg(keys_dir.join("tor_alpha.sk"))
+                        .arg("--peer-auth-pk-file")
+                        .arg(keys_dir.join("tor_bravo.pk"))
+                        .args(["--require-mutual-auth", "--quantum", "496", "--interval-ms", "50"])
+                        .status();
+                }
+                println!("\nPress Enter to return to menu...");
+                let mut pause = String::new();
+                let _ = std::io::stdin().read_line(&mut pause);
+            }
+            "3" => {
+                if let Err(e) = ensure_dev_tor_chat_keys(&exe, &keys_dir) {
+                    eprintln!("\nsecure-transmit: FAIL: {e}");
+                } else {
+                    print!("Enter target .onion address (e.g. abc...xyz.onion or abc...xyz.onion:443): ");
+                    let _ = std::io::stdout().flush();
+                    let mut addr = String::new();
+                    let _ = std::io::stdin().read_line(&mut addr);
+                    let mut target = addr.trim().to_string();
+                    if !target.is_empty() && !target.contains(':') {
+                        target.push_str(":443");
+                    }
+                    if target.is_empty() {
+                        eprintln!("Aborted: no .onion address entered.");
+                    } else {
+                        println!("\n[*] Connecting over Tor v3 to {target}...\n");
+                        let _ = std::process::Command::new(&exe)
+                            .args(["node", "--role", "initiator", "--tor", "--to", &target, "--psk-file"])
+                            .arg(keys_dir.join("tor_chat_psk.key"))
+                            .arg("--auth-sk-file")
+                            .arg(keys_dir.join("tor_bravo.sk"))
+                            .arg("--peer-auth-pk-file")
+                            .arg(keys_dir.join("tor_alpha.pk"))
+                            .args(["--require-mutual-auth", "--quantum", "496", "--interval-ms", "50"])
+                            .status();
+                    }
+                }
+                println!("\nPress Enter to return to menu...");
+                let mut pause = String::new();
+                let _ = std::io::stdin().read_line(&mut pause);
+            }
+            "4" => {
+                print!("Enter subcommand + arguments (e.g. node --help): ");
+                let _ = std::io::stdout().flush();
+                let mut line = String::new();
+                let _ = std::io::stdin().read_line(&mut line);
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.is_empty() {
+                    println!("No command entered.");
+                } else {
+                    let _ = std::process::Command::new(&exe).args(&parts).status();
+                }
+                println!("\nPress Enter to return to menu...");
+                let mut pause = String::new();
+                let _ = std::io::stdin().read_line(&mut pause);
+            }
+            "5" => {
+                let _ = std::process::Command::new(&exe).arg("--help").status();
+                println!("\nPress Enter to return to menu...");
+                let mut pause = String::new();
+                let _ = std::io::stdin().read_line(&mut pause);
+            }
+            "0" | "q" | "quit" | "exit" => std::process::exit(0),
+            other => {
+                eprintln!("\nUnrecognized option: {other}\n");
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        usage_with_pause(true);
+        if launched_from_standalone_explorer() {
+            explorer_interactive_launcher();
+        }
+        usage_with_pause(false);
     }
     match args[1].as_str() {
         "keygen" => cmd_keygen(&args[2..]),
