@@ -177,10 +177,11 @@ In the event of physical breach, hostile boarding, or detected bus-interposition
 To confirm gate passage of a deployed station, run the complete verification sweep:
 
 ```bash
-# 1. High-Assurance Rust Data Plane (358 Windows / 357 Linux tests), Tor Transport Bridge (9 tests) & Runtime (3 tests)
+# 1. High-Assurance Rust Data Plane (359 tests on Windows --no-default-features), Tor Transport Bridge (9 tests), Runtime (3 tests), & seL4 MILS (21 tests)
 cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features
 cargo test --manifest-path tor_transport/Cargo.toml --locked
 cargo test --manifest-path ts_rt/Cargo.toml --locked
+cargo test --manifest-path sel4_mils_appliance/Cargo.toml --locked
 
 # 2. Machine-Checked Formal ProVerif 2.05 Proofs
 pytest tests/test_proverif_st2027.py -v

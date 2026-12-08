@@ -25,6 +25,7 @@ Evaluation Status     : CONTROLLED PRE-EVALUATION ENGINEERING BASELINE (Software
 
 | Baseline | Scope & Engineering Changes | Control Authority |
 | :--- | :--- | :--- |
+| `Baseline 2027.2+` (`607b792`) | Enforced universal `--production` CLI promotion & `reject_forbidden_cli` at dispatch (`main.rs`), fail-closed `dumps_suppressed` checks across 16+ secret-handling commands, Verify-Before-Decapsulate ordering in `kex-listen`, bounded non-symlink file I/O & `ct::ct_eq` root digest verification; added `cnsa2_policy_engine.py` 2027–2031 phase milestones & SP 800-208 firmware rules, `crypto_agility_2027.py` `AEADProvider`, `AES-256-GCM` across CJADC2/Onion/Multi-Device/TLS, `ENC_SHARE\x03` SHA-384 & audit HMAC-SHA384 upgrades, `Hkdf::<Sha384>`, web mTLS `do_GET()`, and `cargo deny check` across all 4 crates. | Pre-Evaluation Engineering Control Board |
 | `Baseline 2027.2` | Added `BP7AN1` anonymous DTN dead-drops, `STMIX1` 1..4-hop PQ mixnet, `PIRQ1`/`PIRR1` IT-XOR-PIR (`pir-pack`), Conflux `--tor-circuits 2..4` bridge, Windows OpenSSL 3.5.9 FIPS / `libykcs11.dll` / `SoftHSM2` lab boundary docs, and MIL-STD-961E VCRM, Order of Precedence & Acronyms appendix. | Pre-Evaluation Engineering Control Board |
 
 ## Table of Contents
@@ -1340,7 +1341,7 @@ cargo build --manifest-path rust_data_plane/Cargo.toml --features lab-surfaces -
 
 ### 11.2 Native Data-Plane Command Catalog (`secure-transmit`, `verify-binaries`, `secure-transmit-tor`, `secure_transmit_2027.py`)
 
-In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmit` dispatches **50 subcommands** (`zeroize` also aliases `purge`, plus `help`/`-h`/`--help`), while standalone binary `verify-binaries` ([`rust_data_plane/src/bin/verify_binaries.rs`](rust_data_plane/src/bin/verify_binaries.rs)) performs out-of-process SHA-384 and SHA3-512 verification of `oqs.dll` and `libsodium.dll`. Only `cot-beacon`, `tactical-msg`, and `eam-auth` are marked `[lab-surfaces only]` (`#[cfg(feature = "lab-surfaces")]`) and compiled out in release `--no-default-features` builds; `threat-eval` and `zero-trust-eval` are diagnostic subcommands compiled into release binaries that **fail closed at runtime under `P2P_PRODUCTION=1`** (`main.rs`):
+In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmit` dispatches **50 subcommands** (`zeroize` also aliases `purge`, plus `help`/`-h`/`--help`), while standalone binary `verify-binaries` ([`rust_data_plane/src/bin/verify_binaries.rs`](rust_data_plane/src/bin/verify_binaries.rs)) performs out-of-process SHA-384 and SHA3-512 verification of `oqs.dll` and `libsodium.dll`. Passing `--production` on any non-help subcommand promotes `P2P_PRODUCTION=1` and runs `reject_forbidden_cli` immediately at CLI dispatch, while `harden_process_checked` fails closed whenever `dumps_suppressed` is false under production posture and sensitive file I/O rejects symlinks/oversized inputs before reading. Only `cot-beacon`, `tactical-msg`, and `eam-auth` are marked `[lab-surfaces only]` (`#[cfg(feature = "lab-surfaces")]`) and compiled out in release `--no-default-features` builds; `threat-eval` and `zero-trust-eval` are diagnostic subcommands compiled into release binaries that **fail closed at runtime under `P2P_PRODUCTION=1`** (`main.rs`):
 
 | Command | Category | Purpose & Security Enforcement |
 | --- | --- | --- |
@@ -1351,7 +1352,7 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | `auth-tpm-seal` | Hardware Custody | Seals ML-DSA-87 signing seed to TPM 2.0 PCR measurements via `tpm2-tools`. |
 | `auth-tpm-unseal` | Hardware Custody | Unseals TPM-bound signing seed in volatile locked memory (`LockedKey32`). |
 | `hsm-probe` | Hardware Custody | Probes configured PKCS#11 v2.40 library/slot availability via `cryptoki`. |
-| `kex-listen` | Handshake | Listens for inbound `SecP384r1MLKEM1024` KEX; enforces mutual ML-DSA-87 outside `--lab`. |
+| `kex-listen` | Handshake | Listens for inbound `SecP384r1MLKEM1024` KEX; enforces Verify-Before-Decapsulate (ML-DSA-87 / PKI / CRL auth before KEM decapsulation) outside `--lab`. |
 | `kex-connect` | Handshake | Connects to remote peer; negotiates `SecP384r1MLKEM1024` hybrid session key. |
 | `node` | Production Loop | Integrated native KEX + paced/headless operational node (`--psk-file` + mutual auth / PKCS#11 / TPM). |
 | `send` | Transit | Transmits single authenticated datagram with monotonic sequence counter. |
@@ -1987,11 +1988,15 @@ The platform includes automated verification suites across Python, native Rust (
 python -m pytest tests/ -q -m "not live"
 python -m pytest tests/ -q -m live
 
-# 2. Native Rust Data-Plane & Tor Transport Bridge Suites (358 pure-Rust --no-default-features tests on Windows / 357 on Linux; 360/359 with --features python-ffi; 9 tor_transport tests):
+# 2. Native Rust Data-Plane & Tor Transport Bridge Suites (359 pure-Rust --no-default-features tests on Windows: 295 lib + 12 dudect_ct + 49 kani_harness + 2 MTU + 1 doctest; 9 tor_transport tests; plus cargo-deny advisory/license gates):
 cargo clippy --all-targets --manifest-path rust_data_plane/Cargo.toml -- -D warnings
 cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features
 cargo clippy --all-targets --manifest-path tor_transport/Cargo.toml -- -D warnings
 cargo test --manifest-path tor_transport/Cargo.toml --locked
+cargo deny --manifest-path rust_data_plane/Cargo.toml check
+cargo deny --manifest-path tor_transport/Cargo.toml check
+cargo deny --manifest-path ts_rt/Cargo.toml check
+cargo deny --manifest-path sel4_mils_appliance/Cargo.toml check
 
 # 3. Stream, Embedded Tor Bridge Gates & Encrypted /doc Delivery Suite (plus 6-file tactical suite = 83 tests):
 pytest tests/test_tor_and_stream_plane.py -v
@@ -2026,8 +2031,9 @@ python scripts/verify_hardware_security.py
 python scripts/verify_reproducible_build.py
 python scripts/audit_pins.py --offline --require-signature
 
-# 11. Pre-Flight Deployment Advisory Gate:
+# 11. Pre-Flight Deployment Advisory Gate (and strict production posture check):
 python verify_deployment.py
+P2P_PRODUCTION=1 python verify_deployment.py --production   # Expect FAIL on absent CCID smartcards / TEMPEST & Diode registries / tpm2-tools on dev workstations
 
 # 12. FIPS 140-3 CMT Laboratory & AO Submittal Packet Verification (14/14 Artifacts):
 python scripts/package_cmt_laboratory_submittal.py --verify

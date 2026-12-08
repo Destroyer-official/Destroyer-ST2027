@@ -204,8 +204,7 @@ Remediation F-08 addresses the receipt of Emergency Action Messages (EAM) and cr
 | ML-DSA-87 | NIST FIPS 204 | `oqs.dll` (liboqs version 0.16.0) via `liboqs_wrapper.py` | Keygen (pk=2,592 B, sk=4,896 B), Sign (sig=4,627 B) |
 | ML-KEM-1024 | NIST FIPS 203 | `oqs.dll` (liboqs version 0.16.0) via `liboqs_wrapper.py` | Keygen (pk=1,568 B, sk=3,168 B), Encaps (ct=1,568 B, ss=32 B) |
 | HKDF-SHA3-512 | RFC 5869 / NIST SP 800-56C | `cryptography.hazmat.primitives.kdf.hkdf` | Subkey derivation in `CrossDomainGuard.derive_compartment_key` |
-| ChaCha20-Poly1305 | RFC 8439 / NIST SP 800-38D | `cryptography.hazmat.primitives.ciphers.aead.ChaCha20Poly1305` | Compartment envelope encryption in `CrossDomainGuard` |
-| AES-256-GCM | NIST SP 800-38D | `cryptography.hazmat.primitives.ciphers.aead.AESGCM` | DDIL bundle payload encryption in `TacticalCoTEvent.to_ddil_bundle` |
+| AES-256-GCM | NIST SP 800-38D | `cryptography.hazmat.primitives.ciphers.aead.AESGCM` | Compartment envelope encryption in `CrossDomainGuard` (`366ed7b`; legacy ChaCha20-Poly1305 envelopes refused in CNSA 2.0/production mode) and DDIL bundle payload encryption in `TacticalCoTEvent.to_ddil_bundle` |
 | PBKDF2-HMAC-SHA512 | RFC 8018 / NIST SP 800-132 | `hashlib.pbkdf2_hmac` | 220,000 iterations in `CriticalReleaseAuthority` |
 | SHA3-256 / SHA3-512 | NIST FIPS 202 | Python standard library `hashlib` | Payload integrity hashing and replay tracking |
 | Cursor-on-Target 2.0 | MIL-STD-6090 | `cjadc2_tactical_cot.py` & `rust_data_plane/src/cot.rs` | XML formatting and coordinate parsing |

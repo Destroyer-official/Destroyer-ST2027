@@ -29,7 +29,7 @@ The Destroyer-ST2027 codebase enforces a strict separation of concerns between t
 |                                                                         |
 |  - Native Engine: rust_data_plane / destroyer_core (maturin FFI)       |
 |  - Wire Framing & Monotonic Anti-Replay Sliding Window                  |
-|  - Constant-Time AEAD (AES-256-GCM, ChaCha20-Poly1305)                 |
+|  - Constant-Time AEAD (AES-256-GCM exclusively; CNSA 2.0 strict)          |
 |  - Double Ratchet & Group Ratchet State (group_ratchet.rs)              |
 |  - DOD 5220.22-M Zeroization & VirtualLock / mlock Memory Pools         |
 +-------------------------------------------------------------------------+
@@ -47,7 +47,7 @@ The Destroyer-ST2027 codebase enforces a strict separation of concerns between t
 | **Wire Packet Framing & AEAD Encryption** | Inactive in production. | Authoritative: Packs, tags, encrypts, and sends/receives raw UDP frames. | Rust (`rust_data_plane/src/packet.rs`) |
 | **Replay Protection** | Inactive in production. | Authoritative: Sliding window monotonic sequence validator (`rust_data_plane/src/replay.rs`). | Rust (`rust_data_plane`) |
 | **Group Ratchet State & Skipped Keys** | Inactive in production. | Authoritative: Enforces authenticated tag verification before state mutation (`group_ratchet.rs`). | Rust (`rust_data_plane/src/group_ratchet.rs`) |
-| **Audit Journaling & Forwarding** | Authoritative: Appends HMAC-SHA256 authenticated event chains to SIEM ledger. | Emits low-latency audit records over IPC pipe. | Python (`remote_siem_forwarder.py`) |
+| **Audit Journaling & Forwarding** | Authoritative: Appends HMAC-SHA384 (`audit_logging_system.py` / `enhanced_audit_logging.py`) authenticated event chains to SIEM ledger. | Emits low-latency audit records over IPC pipe. | Python (`remote_siem_forwarder.py`) |
 
 ---
 

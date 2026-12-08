@@ -45,7 +45,7 @@
     - `zero_trust.rs` (450 lines)
 
 - **Primary Technical Purpose:**
-  The `rust_data_plane` module provides a native, memory-safe, and constant-time implementation of the transport pipeline in Rust (`destroyer_core`). It executes post-quantum `Noise_XXhfs` handshakes, Double Ratchet state transitions, AEAD frame sealing and unsealing (AES-256-GCM / ChaCha20-Poly1305), RFC 6479 anti-replay sliding window checking, Cauchy Reed-Solomon forward error correction, page-locked memory management (`VirtualLock` / `mlock`), and compiler-barrier zeroization (`zeroize::ZeroizeOnDrop`). It exposes both PyO3 native Python modules and a C FFI interface (`ffi.rs`) consumed by `rust_backend.py`.
+  The `rust_data_plane` module provides a native, memory-safe, and constant-time implementation of the transport pipeline in Rust (`destroyer_core`). It executes post-quantum `Noise_XXhfs` handshakes, Double Ratchet state transitions, CNSA 2.0 **AES-256-GCM** AEAD frame sealing and unsealing exclusively (ChaCha20-Poly1305 is structurally absent), RFC 6479 anti-replay sliding window checking, Cauchy Reed-Solomon forward error correction, Verify-Before-Decapsulate `kex-listen` authentication, universal `--production` CLI dispatch gating, fail-closed crash-dump suppression (`harden_process_checked`), bounded non-symlink file I/O, page-locked memory management (`VirtualLock` / `mlock`), and compiler-barrier zeroization (`zeroize::ZeroizeOnDrop`). It exposes both PyO3 native Python modules and a C FFI interface (`ffi.rs`) consumed by `rust_backend.py`.
 
 ---
 

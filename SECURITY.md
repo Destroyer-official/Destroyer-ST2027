@@ -50,10 +50,11 @@ We welcome coordinated vulnerability disclosures, cryptographic cryptanalysis, a
 
 ## 4. Cryptographic Posture & Policy
 
-- **Primary Baseline:** Strict NSA CNSA Suite 2.0 algorithms:
+- **Primary Baseline:** Strict NSA CNSA Suite 2.0 algorithms with explicit 2027–2031 phase milestones (`cnsa2_policy_engine.py`, `2027_ACQUISITION` / `2030_COMPLIANCE` / `2031_FULL_MANDATE`, plus SP 800-208 firmware signing rules allowing `LMS-SHA256` / `XMSS-SHA256` only):
   - FIPS 203 ML-KEM-1024
   - FIPS 204 ML-DSA-87
-  - AES-256-GCM (NIST SP 800-38D)
-  - SHA-384 / SHA-512 (FIPS 180-4) and SHA-3 / SHA3-512 (FIPS 202 for integrity Merkle pins & compartment KDFs)
-- **Classical Hybrid Leg:** NIST P-384 ECDH strictly as an auxiliary defense-in-depth hedge per IETF RFC 10024.
-- **Memory & Process Safety:** Key custody, handshake, and framing logic run in native Rust (`rust_data_plane` and the privilege-separated embedded Arti bridge `tor_transport`) using `zeroize`/`ZeroizeOnDrop`, `mlock`/`VirtualLock`, `subtle` constant-time verification, owner-SID + DACL custody verification (`keystore.rs`), OS dump/ACG/`PR_SET_NO_NEW_PRIVS` hardening, and per-file 32-byte salted sealed envelopes (`DEVENC_V2`, `ENC_QUEUE_V2`) on Python orchestration layers.
+  - AES-256-GCM (NIST SP 800-38D — unified across `rust_data_plane`, `crypto_agility_2027.py`, `cjadc2_cross_domain_guard.py`, `OnionEncryption`, `multi_device_manager.py`, and strict TLS 1.3 profiles)
+  - SHA-384 / SHA-512 (FIPS 180-4 — including `HMAC-SHA384` audit log anchors, `ENC_SHARE\x03` `SHA-384` threshold share salts, and `Hkdf::<Sha384>` enclave wrap) and SHA-3 / SHA3-512 (FIPS 202 for integrity Merkle pins & compartment KDFs)
+- **Classical Hybrid Leg:** NIST P-384 ECDH strictly as an auxiliary defense-in-depth hedge per IETF RFC 10024 (`kex-listen` enforces Verify-Before-Decapsulate prior to hybrid KEM decapsulation).
+- **Memory, Process & CLI Safety:** Key custody, handshake, and framing logic run in native Rust (`rust_data_plane` and the privilege-separated embedded Arti bridge `tor_transport`) using `zeroize`/`ZeroizeOnDrop`/`Zeroizing`, `mlock`/`VirtualLock`, `subtle` / `ct::ct_eq` constant-time verification, owner-SID + DACL custody verification (`keystore.rs`), bounded non-symlink regular file I/O (`read_bounded_regular_input`/`write_non_symlink_output`), universal `--production` -> `P2P_PRODUCTION=1` promotion + `reject_forbidden_cli` at CLI dispatch, fail-closed OS crash-dump suppression (`harden_process_checked`), and per-file 32-byte salted sealed envelopes (`DEVENC_V2`, `ENC_QUEUE_V2`) plus mTLS `do_GET()` enforcement in Python orchestration/lab web surfaces.
+- **Supply-Chain Assurance:** `cargo deny check` across all 4 Rust workspaces (`rust_data_plane`, `tor_transport`, `ts_rt`, `sel4_mils_appliance`), signed `oqs.dll`/`libsodium.dll` pins, and `scripts/verify_reproducible_build.py` manifest verification (`critical_modules.hashes`). Under `P2P_PRODUCTION=1` on a development workstation without physical CCID tokens, hardware facility TEMPEST/Diode registries, or `tpm2-tools`, deployment checks intentionally fail closed (`verify_deployment.py --production` reports `101 PASS, 3 FAIL`).

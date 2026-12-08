@@ -23,10 +23,10 @@ Per NSA CNSA 2.0 requirements for National Security Systems (NSS) operating past
 | **Digital Signatures** | **ML-DSA-87** | NIST FIPS 204 | Falcon-1024 / SLH-DSA-256f (quarantined from 2027 TS wire) |
 | **Symmetric Bulk AEAD**| **AES-256-GCM** | FIPS 197 / NIST SP 800-38D | ChaCha20-Poly1305 (quarantined Python `--lab` / historical reference only; absent from native Rust `--no-default-features` data plane) |
 | **Key Derivation (KDF)**| **HKDF-SHA384** | RFC 5869 / SP 800-56C Rev 2 | HKDF-SHA3-512 |
-| **Cryptographic Hash** | **SHA-384** | FIPS 180-4 | SHA3-512 / SHAKE-256 |
-| **Audit Chaining** | **HMAC-SHA384** | FIPS 198-1 | HMAC-SHA512 |
+| **Cryptographic Hash** | **SHA-384** (`ENC_SHARE\x03` threshold salt, `Hkdf::<Sha384>` enclave wrap) | FIPS 180-4 | SHA3-512 / SHAKE-256 |
+| **Audit Chaining** | **HMAC-SHA384** (`audit_logging_system.py` & `enhanced_audit_logging.py`) | FIPS 198-1 | HMAC-SHA512 |
 
-> **CNSA 2.0 Purity Rule (`cnsa_purity.py`):** Any attempt to negotiate Falcon-1024, Classic-McEliece, X25519, or ChaCha20-Poly1305 in the 2027 Top-Secret session path raises `CNSAPurityViolation` and immediately aborts the handshake fail-closed.
+> **CNSA 2.0 Purity Rule (`cnsa_purity.py` & `cnsa2_policy_engine.py`):** Any attempt to negotiate Falcon-1024, Classic-McEliece, X25519, or ChaCha20-Poly1305 in the 2027 Top-Secret session path raises `CNSAPurityViolation` and immediately aborts the handshake fail-closed. `cnsa2_policy_engine.py` additionally enforces phase milestones (`2027_ACQUISITION`, `2030_COMPLIANCE`, `2031_FULL_MANDATE`) and SP 800-208 firmware rules (`LMS-SHA256` / `XMSS-SHA256`), while `secure_key_manager.py` enforces ML-KEM-1024 and ML-DSA-87 under strict CNSA 2.0 allowlists.
 
 ---
 

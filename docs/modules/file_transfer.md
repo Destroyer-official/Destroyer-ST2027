@@ -7,8 +7,8 @@ key needed; chunk HMACs + whole-file hash provide integrity).
 
 ## Native Rust Document Transfer (`doc_transfer.rs` + `/doc` in `cmd_stream_node`)
 
-- Wire envelope: `DOC:<filename>:<sha384_hex>:<base64_content>` verified with constant-time SHA-384 (`unpack_and_verify_document`) and strict ASCII `[A-Za-z0-9._-]+` filename checks (`doc_seal` / `doc_open`).
-- Stream & Tor carriage: `--doc <path>` / stdin `/doc <path>` chunks payloads into `FTYPE_DOC` (`0x08`) frames quantized inside `496B`/`994B`/`1232B` cells (`MAX_STREAM_DOC_BYTES = 256 KiB`), verifies Zero-Trust ingress, and writes to `--recv-dir <dir>` exclusively via non-overwriting `create_new(true)` into non-symlink directories (`memory-only` under `--zero-footprint` when omitted).
+- CLI document envelopes (`doc-seal` / `doc-open`): Mandate `DOCV2:` AES-256-GCM authenticated sealing/opening with HKDF-SHA384 domain-separated subkeys and bounded non-symlink regular file I/O (`read_bounded_regular_input`, `write_exclusive_regular_file`); unkeyed `DOC:` envelopes are refused on CLI.
+- In-stream / Tor envelope: `DOC:<filename>:<sha384_hex>:<base64_content>` verified inside already AES-256-GCM encrypted P2P streams (`FTYPE_DOC` `0x08`) quantized inside `496B`/`994B`/`1232B` cells (`MAX_STREAM_DOC_BYTES = 256 KiB`) with constant-time SHA-384 (`unpack_and_verify_document`) and strict ASCII `[A-Za-z0-9._-]+` filename checks, writing to `--recv-dir <dir>` via non-overwriting `create_new(true)` (`memory-only` under `--zero-footprint`).
 
 ## `FileTransferManager` (verified)
 

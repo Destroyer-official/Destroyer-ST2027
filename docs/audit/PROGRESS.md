@@ -17,6 +17,7 @@
 | **Phase 3** | Prohibited terminology inventory | COMPLETE | [`docs/audit/terminology_findings.md`](terminology_findings.md) (2,575 occurrences cataloged, classified a/b/c, marked KEEP) |
 | **Self-Check** | Verification against rules of evidence | COMPLETE | 0 prohibited terms in audit docs; byte layout sums verified; DEF-05 logged |
 | **Stage B** | Terminology normalization on `terminology-normalization` branch | COMPLETE | 33 atomic commits; 0 behavior regressions; 188/188 Rust data-plane tests; 92/92 deployment verification |
+| **CNSA 2.0 & Rust Hardening** | 2027–2031 CNSA 2.0 phases, SHA-384/AES-256-GCM upgrades, `cargo deny` 4-crate audit, universal `--production` CLI dispatch, Verify-Before-Decapsulate (`607b792`) | COMPLETE | `359/359` `rust_data_plane --no-default-features`; `9/9` Tor; `3/3` `ts_rt`; `21/21` seL4; `101 PASS` (`verify_deployment.py`); `78/78` targeted pytests |
 
 ---
 

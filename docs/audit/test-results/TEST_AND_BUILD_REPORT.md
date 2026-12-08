@@ -1,5 +1,7 @@
 # Full Test and Build Verification Report
 
+> **Superseded Baseline Notice:** The current authoritative test and live release verification report at commit `607b792` (`2026-12-08`: **359** `rust_data_plane --no-default-features`, **9** `tor_transport`, **3** `ts_rt`, **21** `sel4_mils_appliance`, **78/78** targeted hardening pytests, **101 PASS / 3 FAIL** hardware-facility gates under `verify_deployment.py --production`, `verify_reproducible_build.py` PASSED) is maintained in [`test-results/TEST_AND_BUILD_REPORT.md`](../../../test-results/TEST_AND_BUILD_REPORT.md). The record below preserves the historical `RUN-20261025-01` audit execution snapshot.
+
 **Audit Run ID:** `RUN-20261025-01`
 **Date:** 2026-10-25
 **Protocol:** Production Engineering and Forensic Verification v4.0

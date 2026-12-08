@@ -193,7 +193,7 @@ pillar mapping, phase acceptance criteria). Status deltas below.
 
 1. Release build of `secure-transmit` — DONE (`rust_data_plane/target/release/secure-transmit.exe`, LTO, `panic=abort`, dynamic OS CRT).
 2. OS page-locking for Iron Core secret buffers — DONE (`rust_data_plane/src/memlock.rs`, `LockedKey32` + live `memlock-probe locked`).
-3. Native Rust `Noise_XXhfs`, PKI, NC3/MPC, and privilege-separated `tor_transport` (`ClientAuthV3`) — DONE (`rust_data_plane` now runs **358** Windows / **357** Linux `--no-default-features` tests + **9** `tor_transport` tests).
+3. Native Rust `Noise_XXhfs`, Verify-Before-Decapsulate `kex-listen`, universal `--production` CLI dispatch, PKI, NC3/MPC, and privilege-separated `tor_transport` (`ClientAuthV3`) — DONE (`rust_data_plane` runs **359** `--no-default-features` tests on Windows + **9** `tor_transport` + **3** `ts_rt` + **21** `sel4_mils_appliance` tests).
 4. Kani CBMC harnesses in Linux CI (`.github/workflows/kani-proofs.yml`) — ACTIVE.
 5. CMVP/FIPS module path, Common Criteria engagement, ATO sponsorship.
 6. Standards tracking (monitor-only, never drafts in the session path):

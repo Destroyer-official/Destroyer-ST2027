@@ -23,7 +23,7 @@ interpreter copies, `panic="abort"` + LTO release profile.
 |---|---|---|
 | Fail-closed policy | `cnsa_purity.py`, `nist_level5_policy_engine.py`, env gates | `policy.rs` — always strict, no env opt-outs exist |
 | ML-DSA-87 auth | `liboqs_wrapper.py` (`oqs.dll`, ctypes) | `auth.rs` — pure-Rust `ml-dsa` 0.1.1 (FIPS 204; floor covers CVE-2026-22705 + hint-dup, see `policy.rs`) |
-| Hybrid KEX | `noise_pq.py` XXhfs, `hybrid_kex.py`, `triple_hybrid_kem.py` | `kex_auth.rs` over `kem.rs` — **SecP384r1 (P-384) + ML-KEM-1024** (no X25519 path; classical-only unrepresentable), SHA-384 transcript of both bundles, HKDF-SHA384 PSK/ML-DSA binding, SAS OOB |
+| Hybrid KEX | `noise_pq.py` XXhfs, `hybrid_kex.py`, `triple_hybrid_kem.py` | `kex_auth.rs` over `kem.rs` — **SecP384r1 (P-384) + ML-KEM-1024** (no X25519 path; classical-only unrepresentable), SHA-384 transcript of both bundles, HKDF-SHA384 PSK/ML-DSA binding, SAS OOB; `cmd_kex_listen_core` enforces Verify-Before-Decapsulate (ML-DSA-87 / PKI / CRL auth before KEM decapsulation) |
 | Full handshake | `noise_pq.py` (P-384 + ML-KEM + ML-DSA, M1/M2/M3) | `handshake.rs` — byte-identical profile (CNSA L5 `SecP384r1MLKEM1024` leg), mandatory pinning, quarantine latch, single-use M1/M2/M3 latches (double-emit refused); UNPROVEN sig-substitution stated as in the reference |
 | Transport | `noise_pq.transport_send/recv` (seqBE dir NPQ1) | `session.rs` — wire-identical framing + `EstablishedSession` pipeline (frame key, ratchet root, `Zeroizing` key material). Residual documented in-code: seq prefix + length observable here by design (interop); bulk transit belongs on whitened data-plane frames (`aead.rs`) |
 | Data-plane framing | `transport_anonymity.py` (header inside AES-GCM) | `aead.rs` — quanta padding + tag-derived header masking (`SHA384("ST2027-HEADER-MASK-v2" \|\| hp_key \|\| tag)[..11]`, tag authenticates unmasked AAD; `hp_key` derived via HKDF-SHA384 `"destroyer/header-protection/v2"`); `peek_seq` key-gated; `FrameKey` fields private |
@@ -35,7 +35,7 @@ interpreter copies, `panic="abort"` + LTO release profile.
 | Attestation | `ts_attest.py` (`trusted_keys` bound, lab TOFU path) | `attest.rs` — enrollment-bound only (RATS RFC 9334), no TOFU path exists, clock-skew failure fail-closed |
 | Threshold PKI | `trust_anchor.py` (3-of-5 ML-DSA quorum) | `pki.rs` — byte-identical TBS/revocation encodings; revocation requires the full 5-ceremony set (intentionally stricter, documented) |
 | Key custody | `main.rs` key-file/stdin, `trust_anchor.py` ephemeral doctrine | `keystore.rs` — exclusive create, Unix `0600` enforced, Windows DACL + Win32 owner SID verification (`GetFileSecurityW` / `GetSecurityDescriptorOwner` / `LookupAccountSidW`), `read_secret_text_file`, hex→`LockedKey32` |
-| Hardware Silicon Enclave | `hardware_enclave_manager.py` | `hardware_enclave.rs` / `tpm_nv.rs` — TPM 2.0 PCR sealing (`DEFAULT_MEASURED_BOOT_PCRS` `[0..7]` in `hardware_enclave.rs`; production CLI `auth-tpm-seal`/`unseal` defaults to `[0, 1, 2, 7]`), PKCS#11 v2.40 HSM, Windows CNG Platform Crypto Provider, NVRAM counter `0x01800001` |
+| Hardware Silicon Enclave | `hardware_enclave_manager.py` | `hardware_enclave.rs` / `tpm_nv.rs` — TPM 2.0 PCR sealing (`Hkdf::<Sha384>`, `DEFAULT_MEASURED_BOOT_PCRS` `[0..7]` in `hardware_enclave.rs`; production CLI `auth-tpm-seal`/`unseal` defaults to `[0, 1, 2, 7]`), PKCS#11 v2.40 HSM, Windows CNG Platform Crypto Provider, NVRAM counter `0x01800001` |
 | Multi-Assumption Combiner | `pqc_multi_assumption.py` | `kex_combiner.rs` — 3-way hybrid KEX (ML-KEM-1024 + Classic McEliece 8192128 + SecP384r1) |
 | Threshold MPC NC3 | `nc3_threshold_mpc.py` | `nc3_mpc.rs` / `nc3.rs` — 2-round blinded `FROST_P384_V2` P-384 threshold Schnorr validation, Feldman VSS (`NC3-CEREMONY-COMMIT-CERT-V3` pinned silo ML-DSA-87 keys), per-silo ML-DSA-87 quorum signatures, and length-framed `NC3-DIRECTIVE-HASH-V2` under DoD S-5210.41M |
 | Simplex Optical Diode | `optical_diode_controller.py` | `diode.rs` — Cauchy-Reed-Solomon erasure coding ($K=8, M=4$), pre-signature sender pinning check, 33% packet loss immunity, unidirectional simplex |
@@ -108,10 +108,13 @@ interpreter copies, `panic="abort"` + LTO release profile.
 ## Verification
 
 ```bash
-# 1. Native Rust Core & Tor Transport Bridge Cargo Tests
+# 1. Native Rust Core & Sibling Crate Cargo Tests + Supply-Chain Gates
 cargo check --manifest-path rust_data_plane/Cargo.toml --no-default-features
-cargo test  --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 358 passed on Windows / 357 on Linux (360 / 359 with python-ffi)
+cargo test  --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 359 passed on Windows (295 lib + 12 dudect_ct + 49 kani_harness + 2 MTU + 1 doctest)
 cargo test  --manifest-path tor_transport/Cargo.toml --locked                         # 9 passed, 0 failed
+cargo test  --manifest-path ts_rt/Cargo.toml --locked                                 # 3 passed, 0 failed
+cargo test  --manifest-path sel4_mils_appliance/Cargo.toml --locked                   # 21 passed, 0 failed (8+7+6)
+cargo deny  --manifest-path rust_data_plane/Cargo.toml check                          # clean across all 4 crates
 
 # 2. Phase G-L Tactical Integration Battery
 pytest tests/test_dtn_zero_rtt_mesh.py \
@@ -180,7 +183,8 @@ posture policy ok (all assertions passed).
    - `zero_trust.rs`: NIST SP 800-207 continuous per-packet risk assessment engine, Bell-LaPadula Multilevel Security (MLS), dynamic trust score progression (0–100), constant-time RBAC permissions, and NSA RTB dirty word content inspection.
    - `memory_guard.rs`: 64-bit CSPRNG stack canaries framing buffers, OS page-locking (`VirtualLock`/`mlock`), and NIST SP 800-88 / DoD 5220.22-M multi-pass volatile memory sanitization.
    - `SecureEngine`: Active defense hooks for peer binding, quarantine enforcement, and automatic threat event recording on replay / tamper detection.
-8. OPEN — rebuild liboqs at official 0.16.0 + Sigstore/Rekor anchoring for
+8. DONE — Universal `--production` -> `P2P_PRODUCTION=1` promotion + `reject_forbidden_cli` at dispatch in `main.rs`, fail-closed `harden_process_checked` (`dumps_suppressed`) across sensitive CLI handlers, Verify-Before-Decapsulate ordering in `cmd_kex_listen_core`, bounded non-symlink regular file I/O (`read_bounded_regular_input`/`write_non_symlink_output`), and `ct::ct_eq` for `diode-recv` root digest comparison.
+9. OPEN — rebuild liboqs at official 0.16.0 + Sigstore/Rekor anchoring for
    the Python backup path; independent cryptographic audit before any
    production-secret claim.
 

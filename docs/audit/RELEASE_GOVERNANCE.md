@@ -20,7 +20,7 @@ To ensure that the published repository reflects only verified, tamper-proof, an
 ### 1.2 Mandatory Status Checks (Blocking CI Gates)
 Every pull request must successfully pass all of the following blocking gates prior to merge:
 1. `Cargo Clippy Strict` (`cargo clippy --all-targets -- -D warnings`) — 0 compiler warnings permitted.
-2. `Rust Test Suite` (`cargo test`) — 251/251 tests passing across unit, statistical constant-time (`dudect`), and symbolic formal (`kani`) test batteries.
+2. `Rust Test Suite` (`cargo test --locked --no-default-features`) — `359/359` tests passing across `destroyer_core` unit, `dudect_ct`, `kani_harness` property doubles, MTU framing, and doc-tests (plus `9` `tor_transport`, `3` `ts_rt`, `21` `sel4_mils_appliance`), alongside clean `cargo deny check` across all 4 crates.
 3. `Pytest Suite` (Windows & Ubuntu runners) — 100% test collection and pass rate across all operational modules.
 4. `Signed Reproducible Build Verification` (`python scripts/verify_reproducible_build.py`) — SLSA Level 3+ cryptographic receipts verified with ML-DSA-87 anchor.
 5. `ProVerif 2.05 Verification` — Formal handshake secrecy and injective correspondence verified.

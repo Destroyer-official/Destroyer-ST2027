@@ -29,7 +29,13 @@
    Media and volatile memory zeroization protocols conform to NIST SP 800-88 Revision 2 (September 2025: Guidelines for Media Sanitization) and DoD 5220.22-M multi-pass overwrite sequences. Fixed-pass cryptographic overwrites apply to unmanaged magnetic and volatile structures; flash and wear-leveled SSD media require cryptographic erase (CE) via drive firmware or physical destruction per SP 800-88 Rev 2 Section 4.
 
 4. **Stateful Hash-Based Signatures (XMSS/LMS):**
-   Custom Python state-advancement implementations of XMSS and LMS are quarantined as unaudited. Production deployments are restricted to stateless SLH-DSA-256f and ML-DSA-87.
+   Custom Python state-advancement implementations of XMSS and LMS are quarantined as unaudited for runtime messaging/key-exchange operations (which restrict to FIPS 204 `ML-DSA-87` and FIPS 205 `SLH-DSA-256f`). Separately, `cnsa2_policy_engine.py` (`validate_firmware_signing_algorithm`) enforces NSA CNSA 2.0 / NIST SP 800-208 firmware-signing policy rules permitting `LMS-SHA256` and `XMSS-SHA256` while rejecting `SLH-DSA-256f`, `HSS`, and `XMSS-MT` for firmware images.
+
+5. **Workstation Fail-Closed Gates in `P2P_PRODUCTION=1` (`verify_deployment.py --production`):**
+   On a developer workstation without attached physical hardware, `P2P_PRODUCTION=1` deployment checks intentionally fail closed on **3** physical/facility requirements while all **101** software/policy checks pass:
+   - Missing physical USB CCID smartcard readers (`Found 0 CCID reader(s)`; 2 distinct tokens required for DoD 5210.41M TPI and non-SoftHSM2 PKCS#11 custody).
+   - Missing operator-provisioned facility/device registries (`P2P_TEMPEST_REGISTRY`, `P2P_DIODE_REGISTRY`, and hardware-custody diode manifest signing).
+   - Missing `tpm2-tools` (`tpm2_nvread`, `tpm2_createprimary`) and unprovisioned hardware NV monotonic counter `0x01800001`.
 
 ---
 

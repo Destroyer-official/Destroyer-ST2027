@@ -583,14 +583,14 @@ combiners, `CEREMONY-APPROVAL-v1`, `STSTATE3` (328B atomic counter),
 
 ## 9. Verification Evidence
 
-### 9.1 Gate inventory (verified at baseline `929ad68`)
+### 9.1 Gate inventory (current engineering baseline `607b792`, `2026-12-08`)
 
 | Area | Gate file(s) | What is proven |
 |------|--------------|----------------|
-| Security pytest sweep | `63` security test files | `1008 passed, 6 skipped` (full repo: `174` test files / `1,908` `test_*` functions) |
-| Native Rust & Tor | `rust_data_plane` + `tor_transport` | `358` Win / `357` Linux (`--no-default-features`) + `9` Tor Cargo tests pass |
+| Security pytest sweep | Targeted suites at `607b792` (`4` files) + full `63`-file sweep at `929ad68` | `78 passed, 0 failed` (`cnsa2030`, `hardware_tpi`, `tor_and_stream`, `production_readiness`); prior 63-file sweep `1008 passed, 6 skipped` |
+| Native Rust & sibling crates | `rust_data_plane` + `tor_transport` + `ts_rt` + `sel4_mils_appliance` | `359` Windows `--no-default-features` (`295+12+49+2+1`) + `9` Tor + `3` `ts_rt` + `21` seL4 MILS + `cargo deny check` clean |
 | Static analysis | Bandit full-tree scan (`defense_ci.yml`) | 0 HIGH / 0 MEDIUM (`bandit_low_triage.md`) |
-| Deployment | `verify_deployment.py` | `101 PASS, 0 FAIL, 2 WARN` (absent local CCID smartcards / `tpm2_nvread`) |
+| Deployment | `verify_deployment.py` / `--production` | `101 PASS, 0 FAIL, 2 WARN` (advisory); `101 PASS, 3 FAIL` under `P2P_PRODUCTION=1` (absent CCID smartcards, `P2P_TEMPEST_REGISTRY`/`P2P_DIODE_REGISTRY`, `tpm2-tools`) |
 | Live NC3 & Tor | `test_nc3_two_terminal_live_transfer.py` + `tor_live_two_terminal_test.py` | Two-terminal EAM & live `.onion` `ClientAuthV3` + `/doc` + `/rekey` (0 drops) |
 | PQ combiner | `test_pqxdh_combiner_v2_kat.py` | Known-answer vectors + roundtrip |
 | Ratchet DSS | `test_ratchet_dss_mldsa87.py` | ML-DSA-87 session signatures |

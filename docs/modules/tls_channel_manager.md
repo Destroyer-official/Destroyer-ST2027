@@ -23,14 +23,9 @@ Auth flows (`authenticate_user`, `send/accept_authentication`).
 
 ## 3. `TLSRecordLayer` (`:5074`) — encrypt/decrypt/rotate records.
 
-## 4. Dead code note (verified: zero references outside definitions)
+## 4. Non-CNSA Legacy Guard & Strict TLS Constraints (`37fd8a7`)
 
-`DirectX25519KeyExchange` (`:5232`) and `Ed25519Signer` (`:5262`) exist but
-are never instantiated or imported anywhere (whole-repo grep: 2 hits, both
-the class lines). Standalone classical primitives MUST NOT be wired without
-hybrid binding — scheduled for deletion, not a live vulnerability.
-Hybrid groups (`X25519MLKEM768`, `SecP384r1MLKEM1024`, `:1738`) are the
-enforced path per RFC 10024 (L5 = SecP384r1MLKEM1024).
+`DirectX25519KeyExchange` (`:5364`) and `Ed25519Signer` (`:5393`) raise `SecurityError` fail-closed in production (requiring P-384 + ML-KEM-1024 and ML-DSA-87), and classical TLS KEX / ChaCha20 fallback paths are removed from strict CNSA 2.0 session negotiation. `XChaCha20Poly1305` (`:923`) is non-CNSA fallback code rejected under CNSA 2.0 strict policy. Hybrid groups (`SecP384r1MLKEM1024` Level 5 / `X25519MLKEM768`) and `TLS_AES_256_GCM_SHA384` are the enforced TLS 1.3 profile per RFC 10024.
 
 ## Verified properties
 

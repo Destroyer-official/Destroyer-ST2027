@@ -1,5 +1,7 @@
 # Baseline and Environment Inspection Record
 
+> **Current Engineering Baseline (`607b792`, `2026-12-08`):** `rust_data_plane --no-default-features` (**359** passed), `tor_transport` (**9** passed), `ts_rt` (**3** passed), `sel4_mils_appliance` (**21** passed), `verify_deployment.py` (**101 PASS, 0 FAIL, 2 WARN** advisory; **101 PASS, 3 FAIL** absent physical/facility hardware gates in `P2P_PRODUCTION=1`), `scripts/verify_reproducible_build.py` (**PASSED**). See [`test-results/TEST_AND_BUILD_REPORT.md`](../../test-results/TEST_AND_BUILD_REPORT.md) for current verification details. The remainder of this file records the historical `RUN-20261104-01` inspection snapshot.
+
 **Audit Run ID:** `RUN-20261104-01`  
 **Date:** 2026-11-04  
 **Protocol:** Production Engineering and Forensic Verification v5.0  

@@ -119,7 +119,7 @@ The modern 2027 production target is orchestrated by [`secure_transmit_2027.py`]
 
 ### A. Automated Verification Gates
 
-The codebase is validated by the automated verification battery: Python suites plus **358** pure-Rust `--no-default-features` tests on Windows / **357** on Linux (**360** / **359** including 2 PyO3 FFI `SecureEngine` tests under `--features python-ffi`), **9** tests in `tor_transport`, **3** tests in `ts_rt`, and **21** tests in `sel4_mils_appliance`; 8 `#[kani::proof]` harnesses execute under CBMC in Linux CI via `kani-proofs.yml` (out of 10 `#[kani::proof]` functions defined across crate + tests):
+The codebase is validated by the automated verification battery: Python suites plus **359** pure-Rust `--no-default-features` tests on Windows (`295` lib + `12` `dudect_ct` + `49` `kani_harness` + `2` MTU + `1` doctest), **9** tests in `tor_transport`, **3** tests in `ts_rt`, and **21** tests in `sel4_mils_appliance`, plus `cargo deny check` across all 4 crates; 8 `#[kani::proof]` harnesses execute under CBMC in Linux CI via `kani-proofs.yml` (out of 10 `#[kani::proof]` functions defined across crate + tests):
 
 ```bash
 # Execute the unified 2027 Top-Secret + Tor/stream test battery

@@ -166,9 +166,10 @@ To enforce comprehensive security controls across electronic warfare (EW), signa
 
 ```bash
 # Unified Rust Data Plane & Tor Transport Bridge Verification:
-cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 358 passed on Windows / 357 on Linux
-cargo test --manifest-path rust_data_plane/Cargo.toml --locked --features python-ffi      # 360 passed on Windows / 359 on Linux (includes PyO3 FFI)
+cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 359 passed on Windows (295 lib + 12 dudect_ct + 49 kani_harness + 2 MTU + 1 doctest)
 cargo test --manifest-path tor_transport/Cargo.toml --locked                         # 9 passed, 0 failed
+cargo test --manifest-path ts_rt/Cargo.toml --locked                                 # 3 passed, 0 failed
+cargo test --manifest-path sel4_mils_appliance/Cargo.toml --locked                   # 21 passed, 0 failed (8+7+6)
 
 # Phase G-L Tactical Verification Battery (DTN, PQ-ZKP, SDR-DSSS, Blinded CDS, Formal Contracts, Visual Airgap):
 pytest tests/test_dtn_zero_rtt_mesh.py \
