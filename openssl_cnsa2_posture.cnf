@@ -28,8 +28,8 @@ MaxProtocol = TLSv1.3
 CipherSuites = TLS_AES_256_GCM_SHA384
 
 # Named Groups ladder: NIST Level 5 Hybrid (SecP384r1MLKEM1024) preferred,
-# followed by Level 3 Hybrid (X25519MLKEM768) and classical P-384 fallback.
-Groups = SecP384r1MLKEM1024:X25519MLKEM768:secp384r1
+# followed by Level 3 Hybrid (X25519MLKEM768) with zero classical-only fallback.
+Groups = SecP384r1MLKEM1024:X25519MLKEM768
 
 # Signature Algorithms: ML-DSA-87 (FIPS 204 Level 5) and P-384
 SignatureAlgorithms = mldsa87:ecdsa_secp384r1_sha384

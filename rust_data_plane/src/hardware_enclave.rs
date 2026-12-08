@@ -29,7 +29,7 @@ use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 use zeroize::Zeroize;
 
 /// TPM 2.0 return code for policy authorization failure.
@@ -538,9 +538,9 @@ impl TpmPcrSealAnchor {
         let mut ikm = zeroize::Zeroizing::new([0u8; 64]);
         ikm[..32].copy_from_slice(&self.seal_root_secret[..]);
         ikm[32..].copy_from_slice(composite_policy);
-        let hk = Hkdf::<Sha256>::new(Some(salt), &ikm[..]);
+        let hk = Hkdf::<Sha384>::new(Some(salt), &ikm[..]);
         let mut okm = [0u8; 32];
-        hk.expand(b"DESTROYER-TPM2-PCR-0-7-SEAL-KEK-v2", &mut okm)
+        hk.expand(b"DESTROYER-TPM2-PCR-0-7-SEAL-KEK-v3-SHA384", &mut okm)
             .map_err(|e| HardwareEnclaveError::CryptoFailure(format!("HKDF KEK derivation failed: {e}")))?;
         Ok(okm)
     }

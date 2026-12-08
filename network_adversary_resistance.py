@@ -32,7 +32,7 @@ from typing import Callable, Optional, List, Tuple, Any, Dict
 
 # Try to import cryptographic libraries
 try:
-    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.kdf.hkdf import HKDF
     HAS_CRYPTOGRAPHY = True
@@ -51,7 +51,7 @@ DEFAULT_CONSTANT_RATE = 1.0  # 1 message per second
 UNIFORM_PACKET_SIZE = 1024
 MAX_HOPS = 5
 DEFAULT_HOPS = 3
-ONION_LAYER_OVERHEAD = 12 + 16  # ChaCha20-Poly1305 nonce + tag
+ONION_LAYER_OVERHEAD = 12 + 16  # AES-256-GCM 96-bit nonce + 128-bit auth tag
 TRAFFIC_SHAPE_INTERVAL_MS = 100
 
 
@@ -324,27 +324,29 @@ class OnionEncryption:
             raise OnionEncryptionError("cryptography library required")
     
     def encrypt_layer(self, plaintext: bytes, key: bytes) -> bytes:
+        """Encrypt a single onion hop layer using CNSA 2.0 AES-256-GCM."""
         if len(key) != 32:
             raise OnionEncryptionError("Key must be 32 bytes")
-        
+
         nonce = secrets.token_bytes(self.NONCE_SIZE)
-        cipher = ChaCha20Poly1305(key)
-        ciphertext = cipher.encrypt(nonce, plaintext, None)
+        cipher = AESGCM(key)
+        ciphertext = cipher.encrypt(nonce, plaintext, b"ST2027-ONION-LAYER-V2")
         return nonce + ciphertext
-    
+
     def decrypt_layer(self, ciphertext: bytes, key: bytes) -> bytes:
+        """Decrypt a single onion hop layer using CNSA 2.0 AES-256-GCM."""
         if len(key) != 32:
             raise OnionEncryptionError("Key must be 32 bytes")
-        
+
         if len(ciphertext) < self.NONCE_SIZE + self.TAG_SIZE:
             raise OnionEncryptionError("Ciphertext too short")
-        
+
         nonce = ciphertext[:self.NONCE_SIZE]
         encrypted = ciphertext[self.NONCE_SIZE:]
-        
+
         try:
-            cipher = ChaCha20Poly1305(key)
-            return cipher.decrypt(nonce, encrypted, None)
+            cipher = AESGCM(key)
+            return cipher.decrypt(nonce, encrypted, b"ST2027-ONION-LAYER-V2")
         except Exception as e:
             raise OnionEncryptionError(f"Decryption failed: {e}")
     

@@ -981,7 +981,7 @@ class MultiDeviceManager:
                     if spec and os.path.isfile(spec):
                         sk = Path(spec).read_bytes() or None
                         if sk:
-                            kid = "mldsa87:" + hashlib.sha256(
+                            kid = "mldsa87:" + hashlib.sha384(
                                 (Path(spec).with_suffix(".pub").read_bytes()
                                  if Path(spec).with_suffix(".pub").is_file() else sk)
                             ).hexdigest()[:16]
@@ -1430,6 +1430,8 @@ class MultiDeviceManager:
                 "Install with: pip install cryptography"
             )
     
+    _SYNC_GCM_PREFIX = b"ST27-AESGCM\x00"
+
     def _encrypt_sync_message(
         self,
         key: bytes,
@@ -1437,20 +1439,18 @@ class MultiDeviceManager:
         message_index: int,
         session_id: str = ""
     ) -> bytes:
-        """Encrypt message using ChaCha20-Poly1305 with random nonce + AAD."""
+        """Encrypt device sync message using CNSA 2.0 AES-256-GCM with random nonce + AAD."""
         try:
-            from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-            cipher = ChaCha20Poly1305(key)
-            # 96-bit cryptographically random nonce (never counter-derived:
-            # counters repeat across restarts; randomness does not).
+            cipher = AESGCM(key)
             nonce = secrets.token_bytes(12)
-            aad = f"device_sync_v2:{session_id}:{message_index}".encode('utf-8')
+            aad = f"device_sync_v3_aes256gcm:{session_id}:{message_index}".encode('utf-8')
             ciphertext = cipher.encrypt(nonce, plaintext, aad)
-            return nonce + ciphertext
+            return self._SYNC_GCM_PREFIX + nonce + ciphertext
         except ImportError:
             raise RuntimeError(
-                "FAIL-CLOSED: cryptography library is required for ChaCha20-Poly1305 encryption. "
+                "FAIL-CLOSED: cryptography library is required for AES-256-GCM encryption. "
                 "Install with: pip install cryptography"
             )
 
@@ -1461,10 +1461,26 @@ class MultiDeviceManager:
         message_index: int,
         session_id: str = ""
     ) -> bytes:
-        """Decrypt message using ChaCha20-Poly1305 (AAD-bound)."""
+        """Decrypt device sync message using CNSA 2.0 AES-256-GCM (refusing legacy ChaCha20 in prod)."""
         try:
-            from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 
+            if ciphertext.startswith(self._SYNC_GCM_PREFIX):
+                body = ciphertext[len(self._SYNC_GCM_PREFIX):]
+                if len(body) < 12 + 16:
+                    raise ValueError("Sync ciphertext too short")
+                cipher = AESGCM(key)
+                nonce = body[:12]
+                encrypted = body[12:]
+                aad = f"device_sync_v3_aes256gcm:{session_id}:{message_index}".encode('utf-8')
+                return cipher.decrypt(nonce, encrypted, aad)
+
+            from production_gate import is_production
+            strict_cnsa = os.environ.get("CNSA_2027_STRICT", "").strip().lower() in ("1", "true", "yes", "on")
+            if is_production() or strict_cnsa:
+                raise RuntimeError(
+                    "Legacy non-CNSA ChaCha20-Poly1305 device sync envelope refused under production / CNSA 2.0 strict policy"
+                )
             if len(ciphertext) < 12 + 16:
                 raise ValueError("Sync ciphertext too short")
             cipher = ChaCha20Poly1305(key)
@@ -1474,7 +1490,7 @@ class MultiDeviceManager:
             return cipher.decrypt(nonce, encrypted, aad)
         except ImportError:
             raise RuntimeError(
-                "FAIL-CLOSED: cryptography library is required for ChaCha20-Poly1305 decryption. "
+                "FAIL-CLOSED: cryptography library is required for AES-256-GCM decryption. "
                 "Install with: pip install cryptography"
             )
     

@@ -112,3 +112,49 @@ def test_tactical_web_console_do_get_requires_mtls_in_production(monkeypatch):
         body = json.loads(handler.wfile.getvalue().decode("utf-8"))
         handler.send_response.assert_called_once_with(403)
         assert "CAC/PIV mTLS" in body.get("error", "")
+
+
+def test_openssl_cnsa2_posture_has_no_classical_fallback():
+    from pathlib import Path
+    cnf = Path("openssl_cnsa2_posture.cnf").read_text(encoding="utf-8")
+    groups_line = next(ln for ln in cnf.splitlines() if ln.strip().startswith("Groups"))
+    tokens = [g.strip().lower() for g in groups_line.split("=", 1)[1].split(":")]
+    assert "secp384r1mlkem1024" in tokens
+    assert "secp384r1" not in tokens
+
+
+def test_network_adversary_resistance_uses_aes256gcm():
+    import network_adversary_resistance as nar
+
+    assert not hasattr(nar, "ChaCha20Poly1305")
+    oe = nar.OnionEncryption()
+    key = b"\x44" * 32
+    ct = oe.encrypt_layer(b"ONION-CNSA2-2027", key)
+    assert oe.decrypt_layer(ct, key) == b"ONION-CNSA2-2027"
+    with pytest.raises(nar.OnionEncryptionError):
+        oe.decrypt_layer(ct[:-1] + bytes([ct[-1] ^ 0xFF]), key)
+
+
+def test_multi_device_sync_uses_aes256gcm_and_refuses_chacha_in_strict(tmp_path, monkeypatch):
+    from multi_device_manager import MultiDeviceManager
+
+    mgr = MultiDeviceManager.__new__(MultiDeviceManager)
+    key = b"\x55" * 32
+    ct = mgr._encrypt_sync_message(key, b"DEVICE-SYNC-SECRET", 7, "sess-1")
+    assert ct.startswith(MultiDeviceManager._SYNC_GCM_PREFIX)
+    assert mgr._decrypt_sync_message(key, ct, 7, "sess-1") == b"DEVICE-SYNC-SECRET"
+
+    monkeypatch.setenv("CNSA_2027_STRICT", "1")
+    with pytest.raises(RuntimeError, match="Legacy non-CNSA ChaCha20-Poly1305"):
+        mgr._decrypt_sync_message(key, b"LEGACY_NO_PREFIX" * 4, 7, "sess-1")
+
+
+def test_production_pqc_algorithms_refuses_falcon_and_sphincs_in_strict(monkeypatch):
+    import production_pqc_algorithms as ppa
+
+    monkeypatch.setenv("CNSA_2027_STRICT", "1")
+    with pytest.raises(ppa.ProductionPQCError, match="FALCON-1024"):
+        ppa.ProductionFALCON1024()
+    with pytest.raises(ppa.ProductionPQCError, match="SPHINCS"):
+        ppa.ProductionSPHINCS256s()
+

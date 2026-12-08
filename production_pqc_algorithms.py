@@ -180,7 +180,13 @@ class ProductionFALCON1024:
     """
     
     def __init__(self):
-        """Initialize FALCON-1024 with the best available implementation."""
+        """Initialize FALCON-1024 with the best available implementation (blocked in CNSA 2027 strict/prod)."""
+        from production_gate import is_production
+        strict_cnsa = os.environ.get("CNSA_2027_STRICT", "").strip().lower() in ("1", "true", "yes", "on")
+        if is_production() or strict_cnsa:
+            raise ProductionPQCError(
+                "FALCON-1024 (pre-standard draft FIPS 206) is prohibited in CNSA_2027_STRICT / production mode; use ML-DSA-87"
+            )
         self.implementation = None
         self.impl_name = None
         
@@ -279,7 +285,13 @@ class ProductionSPHINCS256s:
     """
     
     def __init__(self):
-        """Initialize SPHINCS+-256s with the best available implementation."""
+        """Initialize SPHINCS+-256s with the best available implementation (blocked in CNSA 2027 strict/prod)."""
+        from production_gate import is_production
+        strict_cnsa = os.environ.get("CNSA_2027_STRICT", "").strip().lower() in ("1", "true", "yes", "on")
+        if is_production() or strict_cnsa:
+            raise ProductionPQCError(
+                "SLH-DSA / SPHINCS+-256s is not CNSA 2.0 approved for NSS production/2027+ strict mode; use ML-DSA-87"
+            )
         self.implementation = None
         self.impl_name = None
         
@@ -352,13 +364,6 @@ class ProductionSPHINCS256s:
             return self.implementation.verify(message, signature, public_key)
         else:
             raise ProductionPQCError("Invalid SPHINCS+-256s implementation")
-
-class EnhancedMLKEM_1024(ProductionMLKEM1024):
-    """Enhanced ML-KEM-1024 with additional security features."""
-    
-    def __init__(self):
-        super().__init__()
-        logger.info(f"[OK] Enhanced ML-KEM-1024 initialized using {self.impl_name}")
 
 class EnhancedFALCON_1024(ProductionFALCON1024):
     """Enhanced FALCON-1024 with additional security features."""
