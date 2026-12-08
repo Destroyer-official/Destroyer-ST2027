@@ -115,8 +115,8 @@ jobs:
           cargo install --locked cargo-audit
           (cd rust_data_plane && cargo deny check)
           (cd tor_transport && cargo deny check)
-          cargo deny --manifest-path ts_rt/Cargo.toml check advisories
-          cargo deny --manifest-path sel4_mils_appliance/Cargo.toml check advisories
+          cargo deny --manifest-path ts_rt/Cargo.toml check
+          cargo deny --manifest-path sel4_mils_appliance/Cargo.toml check
           cargo audit --db /tmp/cargo-audit-db --file rust_data_plane/Cargo.lock
           cargo audit --db /tmp/cargo-audit-db -n --file tor_transport/Cargo.lock
           cargo audit --db /tmp/cargo-audit-db -n --file ts_rt/Cargo.lock

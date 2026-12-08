@@ -2,6 +2,7 @@
 name = "mils_black_domain"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 
 [dependencies]
 # Zero external crates: pure core-only bare-metal

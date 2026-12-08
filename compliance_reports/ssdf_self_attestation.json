@@ -3,7 +3,7 @@
   "cisa_common_form_note": "Designed as an ADDENDUM to the CISA Secure Software Attestation Common Form, not the form itself.",
   "eo_reference": "EO 14028 Section 4e (software producer viewpoint)",
   "framework": "NIST SP 800-218 SSDF v1.1",
-  "generated_utc": "2026-09-22T03:27:25.512322+00:00",
+  "generated_utc": "2026-12-08T08:57:32.051509+00:00",
   "practices": [
     {
       "evidence": [
@@ -149,13 +149,14 @@
     },
     {
       "evidence": [
+        "SECURITY.md",
         "audit_logging_system.py",
         "compliance_reports/oscal_sar_cato.json (POA&M)"
       ],
-      "gap_and_plan": "Publish SECURITY.md with contact + SLA; tracked in SAR POA&M.",
+      "gap_and_plan": "Publish automated SLA telemetry and dedicated PGP key rotation for SECURITY.md; tracked in SAR POA&M.",
       "group": "RV",
       "practice": "Vulnerability disclosure and response process",
-      "producer_statement": "No SECURITY.md contact or coordinated-disclosure policy ships with the repo; incidents are audit-logged with incident IDs and POA&M items track remediation programs.",
+      "producer_statement": "SECURITY.md publishes the coordinated vulnerability disclosure policy at the repository root and security incidents are audit-logged with incident IDs; dedicated external PGP response key and SLA telemetry remain tracked in POA&M.",
       "status": "partial"
     }
   ],

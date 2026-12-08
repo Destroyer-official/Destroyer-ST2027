@@ -1,5 +1,5 @@
 {
-  "timestamp_utc": "2026-12-08T07:20:52.580510+00:00",
+  "timestamp_utc": "2026-12-08T08:57:51.514561+00:00",
   "verification_standard": "Reproducible Build / NIST SP 800-161 / FIPS 140-3 (SLSA L3 CI target per R28)",
   "binaries": {
     "oqs.dll": {
@@ -31,8 +31,8 @@
       "sha3_512": "d34458b7302cbf4708a39f29c59567d39fd610e44902a170f8d6fca0e64653bedf0f1973a278800488cf5bddc943321ed053f02916ff59549c8e6f62ee7dcdc5"
     },
     "cnsa2_policy_engine.py": {
-      "size_bytes": 36084,
-      "sha3_512": "1e9a60fac010539994a4850c28100cd1f29af2fb6112967cc99a68b9fce06ae0922ba0e54922af96e94070f847e1c0f2b0d4a210163b9c1fa0ff9937fcdbeaca"
+      "size_bytes": 39427,
+      "sha3_512": "36058e1df94284c920b62b75654a98e0f4e090b7e9d0bf25b57e6fa6077ffccae4906bac6d58eacf819168d025bc8762295824c8fb2c75142174ade1cd7d9fee"
     },
     "audit_logging_system.py": {
       "size_bytes": 56924,
@@ -65,8 +65,8 @@
     "trusted_anchor_verified": true
   },
   "overall_status": "PASS",
-  "source_tree_merkle_root": "f4031ddcb84eaf67bb692e304f3508028d05864dbbbaf3885d2caf7e474ed19f243efd2faa85b309dcf3e22c7e3f194c1cfd64a319fde48d3968e551f51de914",
-  "full_source_merkle_root": "242c8077a4ff7ccab9590a56a9701e9fc0cf75274b398c00b61a8af68b2823cb15b62454f16c08c5c470370c4bf104aca15592b77d5614615bfca88b841af49f",
+  "source_tree_merkle_root": "a7d3d063d2d5b8adfb0d925c687b40900b935701e87fe8cd6ea3bbfee39a09ed5e09509900446d5298d9219e180b465d1a44ddc1b1e314b89f87c7fe02dfc04f",
+  "full_source_merkle_root": "2035d25072512302ef9ff5f53d2d4d4f68d1a996d46e54331277a53408c137a99c874742b8448010d2abcae1ac7a717228d4735cd5e73e97bdd384bea607f842",
   "full_source_file_count": 63,
   "full_source_scope_description": "Authoritative Sovereign Data Plane (55 pure Rust modules) + Python Core Security Engine + Production Configuration",
   "critical_modules_manifest": {
@@ -91,8 +91,8 @@
       "matched": true
     },
     "tor_transport/src/main.rs": {
-      "expected_sha3_512": "f2a9636662b5c303d895b141d7ae76a40294316ce4291754a3a5dbb04b0316996f3e1aca912129e502c91c4cd003ebbe79e0478b15d1bc8e1af3bad054be4d89",
-      "actual_sha3_512": "f2a9636662b5c303d895b141d7ae76a40294316ce4291754a3a5dbb04b0316996f3e1aca912129e502c91c4cd003ebbe79e0478b15d1bc8e1af3bad054be4d89",
+      "expected_sha3_512": "ad18afe0bfe5abe3154e42f117b2d087e1e646316de7ecc1eb0ff3ba0d9c23d57ebc1ab4a00f40e65b029449b709e0ad3b5237499db30085e28a734362928c25",
+      "actual_sha3_512": "ad18afe0bfe5abe3154e42f117b2d087e1e646316de7ecc1eb0ff3ba0d9c23d57ebc1ab4a00f40e65b029449b709e0ad3b5237499db30085e28a734362928c25",
       "matched": true
     }
   }

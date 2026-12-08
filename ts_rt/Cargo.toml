@@ -2,6 +2,7 @@
 name = "ts_rt"
 version = "1.0.0"
 edition = "2021"
+license = "MIT"
 description = "Deterministic Top-Secret runtime core: locked memory, zeroize-on-drop, replay bitmap, constant-time compare. Zero external dependencies."
 
 [lib]

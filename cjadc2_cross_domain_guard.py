@@ -106,11 +106,11 @@ def _audit_signing_key(out_dir: Path) -> Tuple[bytes, bytes]:
 
 try:
     from liboqs_wrapper import LibOQS_MLDSA_87
-    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 except ImportError:
     sys.path.insert(0, str(REPO_ROOT))
     from liboqs_wrapper import LibOQS_MLDSA_87
-    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 
 
 class SecurityClassification(IntEnum):
@@ -269,13 +269,14 @@ class CrossDomainGuard:
             length=32,
             algorithm="sha384",
         )
-        cipher = ChaCha20Poly1305(msg_key)
+        cipher = AESGCM(msg_key)
         aad = f"{classification.name}:{caveat}".encode("utf-8")
         ciphertext = cipher.encrypt(nonce, plaintext_bytes, aad)
 
         return {
             "classification": classification.name,
             "caveat": caveat,
+            "aead_alg": "AES-256-GCM",
             "kdf_version": 2,
             "nonce_hex": nonce.hex(),
             "ciphertext_hex": ciphertext.hex(),
@@ -323,7 +324,17 @@ class CrossDomainGuard:
                 raise CrossDomainPolicyViolation("Legacy kdf_version != 2 refused in production mode")
             aead_key = comp_key
 
-        cipher = ChaCha20Poly1305(aead_key)
+        aead_alg = compartment_envelope.get("aead_alg", "ChaCha20-Poly1305")
+        if aead_alg != "AES-256-GCM":
+            from production_gate import is_production
+            strict_cnsa = os.environ.get("CNSA_2027_STRICT", "").strip().lower() in ("1", "true", "yes", "on")
+            if is_production() or strict_cnsa:
+                raise CrossDomainPolicyViolation(
+                    f"Non-CNSA compartment AEAD '{aead_alg}' refused under CNSA 2.0 / production policy; require AES-256-GCM"
+                )
+            cipher = ChaCha20Poly1305(aead_key)
+        else:
+            cipher = AESGCM(aead_key)
         return cipher.decrypt(nonce, ciphertext, aad)
 
     def _record_audit_event(self, event_type: str, details: str,
@@ -355,7 +366,7 @@ def sign_and_export_cross_domain_audit(guard: CrossDomainGuard,
             "node_clearance": guard.node_clearance.name,
             "authorized_caveats": list(guard.authorized_caveats),
             "mls_model": "Bell-LaPadula (No Read Up, No Write Down) + Biba Integrity",
-            "cryptographic_compartmentalization": "HKDF-SHA3-512 + ChaCha20-Poly1305",
+            "cryptographic_compartmentalization": "HKDF-SHA3-512 + AES-256-GCM",
             "metrics": {
                 "transfers_authorized": guard.authorized_transfers_count,
                 "spillages_blocked": guard.spillage_events_blocked,

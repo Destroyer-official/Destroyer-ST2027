@@ -126,7 +126,7 @@ def generate_oscal_ssp_data() -> Dict[str, Any]:
                         "id": "rust-udp-data-plane",
                         "type": "software",
                         "title": "WireGuard-Style Rust UDP Data Plane",
-                        "description": "High-throughput asynchronous UDP transport with ChaCha20-Poly1305 AEAD and fixed quantum framing.",
+                        "description": "High-throughput asynchronous UDP/TCP transport with AES-256-GCM AEAD and fixed quantum framing.",
                         "purpose": "Eliminates side-channel size leakage and provides silent-drop black-hole discipline."
                     },
                     {
@@ -225,7 +225,7 @@ def generate_oscal_ssp_data() -> Dict[str, Any]:
                         "by-components": [
                             {
                                 "component-uuid": "rust-udp-data-plane",
-                                "description": "ChaCha20-Poly1305 native outer envelope wrapping inner Double Ratchet ciphertext."
+                                "description": "AES-256-GCM native outer envelope (with HKDF-SHA384 masked headers) wrapping inner encrypted frames."
                             }
                         ]
                     },
@@ -247,7 +247,7 @@ def generate_oscal_ssp_data() -> Dict[str, Any]:
                         "by-components": [
                             {
                                 "component-uuid": "pqc-crypto-engine",
-                                "description": "AES-256-GCM, ChaCha20-Poly1305, ML-KEM-1024, ML-DSA-87, SLH-DSA-256f. Zero legacy ciphers permitted."
+                                "description": "CNSA 2.0 core set: AES-256-GCM, ML-KEM-1024, ML-DSA-87, SHA-384/SHA-512 (plus non-CNSA SLH-DSA-256f secondary outside strict CNSA_2027_STRICT mode). Zero legacy ciphers permitted in production."
                             }
                         ]
                     },

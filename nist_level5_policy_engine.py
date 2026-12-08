@@ -171,7 +171,7 @@ class NISTLevel5PolicyEngine:
         "SHA-384": AlgorithmSecurityProfile(
             name="SHA-384",
             category="classical",
-            security_bits=256,
+            security_bits=192,
             nist_level=5,
             parameters={"output_size": 384, "cnsa2_approved": True, "fips": "180-4"},
             test_vectors_validated=True,
@@ -380,7 +380,24 @@ class NISTLevel5PolicyEngine:
             raise SecurityViolation(violation["message"])
         
         profile = self.APPROVED_ALGORITHMS[algorithm]
-        
+
+        # Enforce strict CNSA 2.0 2027+ parity when CNSA_2027_STRICT or production posture is active
+        from cnsa2_policy_engine import CNSA2PolicyEngine, SecurityPolicyViolation
+        cnsa_engine = CNSA2PolicyEngine()
+        if cnsa_engine.is_cnsa_2027_strict:
+            try:
+                cnsa_engine.validate_algorithm(algorithm)
+            except SecurityPolicyViolation as exc:
+                violation = {
+                    "type": "cnsa_2027_strict_rejection",
+                    "algorithm": algorithm,
+                    "timestamp": timestamp,
+                    "message": str(exc),
+                }
+                self.security_violations.append(violation)
+                self.logger.critical(f"CNSA 2.0 STRICT REJECTION: {exc}")
+                raise SecurityViolation(str(exc)) from exc
+
         # Validate security level
         if profile.nist_level < self.MINIMUM_REQUIRED_LEVEL:
             violation = {

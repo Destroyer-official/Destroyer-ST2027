@@ -174,12 +174,13 @@ def build_ssdf_practices() -> List[Dict[str, Any]]:
         _practice(
             "RV", "Vulnerability disclosure and response process",
             "partial",
-            "No SECURITY.md contact or coordinated-disclosure policy ships "
-            "with the repo; incidents are audit-logged with incident IDs and "
-            "POA&M items track remediation programs.",
-            ["audit_logging_system.py",
+            "SECURITY.md publishes the coordinated vulnerability disclosure "
+            "policy at the repository root and security incidents are "
+            "audit-logged with incident IDs; dedicated external PGP response "
+            "key and SLA telemetry remain tracked in POA&M.",
+            ["SECURITY.md", "audit_logging_system.py",
              "compliance_reports/oscal_sar_cato.json (POA&M)"],
-            gap="Publish SECURITY.md with contact + SLA; tracked in SAR POA&M."),
+            gap="Publish automated SLA telemetry and dedicated PGP key rotation for SECURITY.md; tracked in SAR POA&M."),
     ]
 
 

@@ -2,6 +2,7 @@
 name = "mils_crypto_domain"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 
 [dependencies]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "zeroize"] }

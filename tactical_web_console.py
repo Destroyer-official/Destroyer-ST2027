@@ -841,6 +841,19 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
             self.path = "/index.html"
             return super().do_GET()
 
+        if self.path.startswith("/api/auth/piv_status"):
+            self._handle_api_piv_status()
+            return
+
+        if _is_production() and self.path.startswith("/api/"):
+            cert_info = self._get_client_cert_info()
+            if not cert_info.get("valid", False):
+                self._send_json(
+                    {"error": "Valid CAC/PIV mTLS client certificate required in production"},
+                    status=403,
+                )
+                return
+
         if self.path.startswith("/api/status"):
             self._handle_api_status()
             return
@@ -851,10 +864,6 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
 
         if self.path.startswith("/api/auth/webauthn/challenge"):
             self._handle_api_webauthn_challenge()
-            return
-
-        if self.path.startswith("/api/auth/piv_status"):
-            self._handle_api_piv_status()
             return
 
         # Serve static files from WEB_DIR

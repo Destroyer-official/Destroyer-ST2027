@@ -1172,6 +1172,7 @@ fn suppress_core_dumps() {
     const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
     const PROCESS_DYNAMIC_CODE_POLICY: u32 = 2;
     const PROCESS_EXTENSION_POINT_DISABLE_POLICY: u32 = 6;
+    const PROCESS_IMAGE_LOAD_POLICY: u32 = 10;
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -1204,6 +1205,13 @@ fn suppress_core_dumps() {
         let _ = SetProcessMitigationPolicy(
             PROCESS_EXTENSION_POINT_DISABLE_POLICY,
             (&flags_one as *const u32).cast::<c_void>(),
+            std::mem::size_of::<u32>(),
+        );
+        // NoRemoteImages (0x1) | PreferSystem32Images (0x2) | NoLowMandatoryLabelImages (0x4)
+        let image_load_flags: u32 = 0x1 | 0x2 | 0x4;
+        let _ = SetProcessMitigationPolicy(
+            PROCESS_IMAGE_LOAD_POLICY,
+            (&image_load_flags as *const u32).cast::<c_void>(),
             std::mem::size_of::<u32>(),
         );
         let wer = LoadLibraryExA(

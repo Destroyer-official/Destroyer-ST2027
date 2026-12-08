@@ -142,6 +142,24 @@ class CNSA2PolicyEngine:
         # APPROVED_SIG (non-strict) as a FIPS-finalized defense-in-depth
         # secondary only; under CNSA_2027_STRICT it is refused here.
     })
+
+    # NSA CNSA 2.0 Software & Firmware Signing (NIST SP 800-208 single-tree only;
+    # multi-tree HSS / XMSS-MT and stateless SLH-DSA are NOT approved for NSS firmware signing).
+    CNSA_2027_FIRMWARE_SIG: FrozenSet[str] = frozenset({
+        'LMS-SHA256',
+        'XMSS-SHA256',
+    })
+    DISALLOWED_FIRMWARE_SIG: FrozenSet[str] = frozenset({
+        'SLH-DSA', 'SLH-DSA-256f', 'SLH-DSA-128f', 'HSS', 'XMSS-MT', 'XMSSMT',
+    })
+    CNSA_PHASE_MILESTONES: FrozenSet[str] = frozenset({
+        'TRANSITION',
+        '2027_ACQUISITION',
+        '2030_LEGACY_PHASEOUT',
+        '2031_FULL_MANDATE',
+        '2033_COMPLEX_INFRA_CUTOFF',
+        '2035_IR8547_DISALLOW',
+    })
     
     # Requirement 1.3: AES-256-GCM (CNSA 2.0 AEAD). ChaCha20-Poly1305
     # removed 2026-10-13 — NSA lists AES-256 only; RFC 8439 ChaCha is not
@@ -356,6 +374,55 @@ class CNSA2PolicyEngine:
             return True
         from production_gate import is_production
         return is_production()
+
+    @property
+    def cnsa_phase(self) -> str:
+        """Return active CNSA 2.0 / NIST IR 8547 transition milestone."""
+        raw = os.environ.get('P2P_CNSA_PHASE', '').strip().upper()
+        if raw in self.CNSA_PHASE_MILESTONES:
+            return raw
+        return '2027_ACQUISITION' if self.is_cnsa_2027_strict else 'TRANSITION'
+
+    def validate_firmware_signing_algorithm(self, algorithm: str) -> bool:
+        """Enforce NSA CNSA 2.0 SP 800-208 single-tree firmware/software signing policy."""
+        norm = algorithm.strip().upper()
+        if norm in self.DISALLOWED_FIRMWARE_SIG:
+            self._violation_count += 1
+            raise SecurityPolicyViolation(
+                f"FIRMWARE SIGNING POLICY VIOLATION: {algorithm} is not approved by NSA CNSA 2.0 "
+                f"(single-tree LMS-SHA256 / XMSS-SHA256 only; HSS, XMSS-MT, and SLH-DSA prohibited)",
+                algorithm=algorithm,
+                operation="firmware_sign",
+            )
+        if norm not in self.CNSA_2027_FIRMWARE_SIG:
+            self._violation_count += 1
+            raise SecurityPolicyViolation(
+                f"FIRMWARE SIGNING ALGORITHM NOT IN CNSA 2.0 SP 800-208 SET: {algorithm}. "
+                f"Approved: {sorted(self.CNSA_2027_FIRMWARE_SIG)}",
+                algorithm=algorithm,
+                operation="firmware_sign",
+            )
+        return True
+
+    def validate_phase_policy(self, algorithm: str, category: str = 'kem') -> bool:
+        """Enforce 2027–2035 NSA CNSA 2.0 and NIST IR 8547 deprecation/disallow milestones."""
+        phase = self.cnsa_phase
+        if phase in ('2030_LEGACY_PHASEOUT', '2031_FULL_MANDATE', '2033_COMPLEX_INFRA_CUTOFF', '2035_IR8547_DISALLOW'):
+            standalone_classical = {
+                'P-256', 'P-384', 'P-521', 'RSA', 'RSA-2048', 'RSA-3072', 'RSA-4096',
+                'ECDSA', 'ECDH', 'X25519', 'ED25519', 'DSA',
+            }
+            if algorithm.strip().upper() in standalone_classical:
+                self._violation_count += 1
+                raise SecurityPolicyViolation(
+                    f"CNSA 2.0 / NIST IR 8547 {phase} CUTOFF: standalone classical algorithm '{algorithm}' disallowed",
+                    algorithm=algorithm,
+                    operation=f"phase_{phase.lower()}",
+                )
+        cat = category.strip().lower()
+        if cat == 'firmware':
+            return self.validate_firmware_signing_algorithm(algorithm)
+        return self.validate_algorithm(algorithm)
     
     def verify_before_operation(
         self,
@@ -528,11 +595,14 @@ class CNSA2PolicyEngine:
         return {
             'engine': 'CNSA2PolicyEngine',
             'mode': 'FAIL-CLOSED',
+            'cnsa_2027_strict': self.is_cnsa_2027_strict,
+            'cnsa_phase': self.cnsa_phase,
             'operation_count': self._operation_count,
             'violation_count': self._violation_count,
             'last_verification': self._last_verification_time,
             'approved_kem': list(self.APPROVED_KEM),
             'approved_sig': list(self.APPROVED_SIG),
+            'approved_firmware_sig': list(self.CNSA_2027_FIRMWARE_SIG),
             'approved_aead': list(self.APPROVED_AEAD),
             'approved_hash': list(self.APPROVED_HASH),
         }

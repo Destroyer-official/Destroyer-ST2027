@@ -30,6 +30,46 @@ class KEMProvider(abc.ABC):
         ...
 
 
+class AEADProvider(abc.ABC):
+    @abc.abstractmethod
+    def encrypt(self, key: bytes, nonce: bytes, plaintext: bytes, aad: bytes = b"") -> bytes:
+        ...
+
+    @abc.abstractmethod
+    def decrypt(self, key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes = b"") -> bytes:
+        ...
+
+    @property
+    @abc.abstractmethod
+    def name(self) -> str:
+        ...
+
+
+class Cnsa2027AEAD(AEADProvider):
+    """AES-256-GCM (NIST FIPS 197 / SP 800-38D / CNSA 2.0 mandatory AEAD)."""
+
+    @staticmethod
+    def _validate_inputs(key: bytes, nonce: bytes) -> None:
+        if len(key) != 32:
+            raise ValueError(f"AES-256-GCM requires a 32-byte key (got {len(key)})")
+        if len(nonce) != 12:
+            raise ValueError(f"AES-256-GCM requires a 12-byte 96-bit nonce (got {len(nonce)})")
+
+    def encrypt(self, key: bytes, nonce: bytes, plaintext: bytes, aad: bytes = b"") -> bytes:
+        self._validate_inputs(key, nonce)
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        return AESGCM(key).encrypt(nonce, plaintext, aad)
+
+    def decrypt(self, key: bytes, nonce: bytes, ciphertext: bytes, aad: bytes = b"") -> bytes:
+        self._validate_inputs(key, nonce)
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        return AESGCM(key).decrypt(nonce, ciphertext, aad)
+
+    @property
+    def name(self) -> str:
+        return "AES-256-GCM"
+
+
 class SignatureProvider(abc.ABC):
     @abc.abstractmethod
     def keygen(self) -> Tuple[bytes, bytes]:
@@ -103,3 +143,7 @@ def get_default_kem() -> KEMProvider:
 
 def get_default_signature() -> SignatureProvider:
     return Cnsa2027Signature()
+
+
+def get_default_aead() -> AEADProvider:
+    return Cnsa2027AEAD()

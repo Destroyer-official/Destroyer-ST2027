@@ -1,8 +1,8 @@
 {
   "cmt_laboratory_submittal_manifest": {
-    "manifest_id": "CMT-SUBMITTAL-ce91d118-5ddb-4895-9fd4-3ffb3ebb3fba",
+    "manifest_id": "CMT-SUBMITTAL-cba5109e-e7cc-4019-8572-c0b2f3fad61b",
     "schema_version": "2027.1.0-CNSA2-MIL",
-    "published_utc": "2026-12-07T17:56:29.590488+00:00",
+    "published_utc": "2026-12-08T08:57:32.534399+00:00",
     "submittal_type": "Cryptographic Module Testing (CMT) Laboratory Evaluation Dossier & Authorizing Official (AO) Authorization Package",
     "module_identification": {
       "module_name": "Secure P2P Sovereign Cryptographic Module",
@@ -100,9 +100,9 @@
         "category": "NIST OSCAL v1.1.0 System Security Plan (SSP)",
         "standard": "NIST SP 800-53 Rev 5 / CNSSI 1253 / DoD RMF High-High-High",
         "description": "Machine-readable System Security Plan mapped to 12 implemented boundary security controls, signed with ML-DSA-87.",
-        "file_size_bytes": 11229,
-        "sha384": "c756cfbab8ff68f4826a9b4f70360e03a032109bde40c92e40df6b87eeb98186dc286808c08e0d0bde37c3dcbb6cd742",
-        "sha512": "8e9cedd836081ff2afb15e8cc09caa7dc955305efb20d62d50b99cb9114ba81b765f9ea8b0ea96f65d19dc0589b9fb08ec85ac588b9768375f046bb49858defc",
+        "file_size_bytes": 11339,
+        "sha384": "a31dd53f75a23fca9c2a46ba64c7aa1bbff144a0336518a45492eba8bccca11a839b320325ac71258ef9c2902fa7d875",
+        "sha512": "85a20e9582ed444100074ea3abc5070e81236dd47bb09ee8f8224d9283f28c1eaa381da8abf8524b4643e411e0e43d290c2ae646acf128d03ab1fa3f3ae05b36",
         "cryptographic_signature": {
           "algorithm": "ML-DSA-87 (FIPS 204)",
           "status": "PASS",
