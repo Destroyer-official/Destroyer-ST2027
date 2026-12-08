@@ -676,11 +676,13 @@ impl PqZkpIdentityProof {
 mod tests {
     use super::*;
 
-    fn sample_members() -> (
+    type SampleMemberTuple = (
         (TacticalIdentityRecord, RingSecretKey, [u8; 32]),
         (u8, RingSecretKey, [u8; 32]),
         (u8, RingSecretKey, [u8; 32]),
-    ) {
+    );
+
+    fn sample_members() -> SampleMemberTuple {
         let sub_rec = TacticalIdentityRecord {
             callsign: "TITAN-SSBN-773".to_string(),
             serial_number: "USN-STRAT-9912".to_string(),

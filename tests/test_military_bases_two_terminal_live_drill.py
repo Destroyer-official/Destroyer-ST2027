@@ -47,11 +47,14 @@ def test_military_base_alpha_and_bravo_automated_drill():
     bravo_out_f = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     bravo_err_f = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
 
+    sub_env = dict(os.environ, P2P_BIND_ADDRESS="127.0.0.1")
+
     try:
         # Launch Base Alpha (NORAD Server)
         alpha = subprocess.Popen(
             [sys.executable, "military_base_alpha.py", "--port", str(port), "--automated"],
             cwd=REPO_ROOT,
+            env=sub_env,
             stdout=alpha_out_f,
             stderr=alpha_err_f,
         )
@@ -63,6 +66,7 @@ def test_military_base_alpha_and_bravo_automated_drill():
         bravo = subprocess.Popen(
             [sys.executable, "military_base_bravo.py", "--port", str(port), "--automated"],
             cwd=REPO_ROOT,
+            env=sub_env,
             stdout=bravo_out_f,
             stderr=bravo_err_f,
         )
@@ -111,6 +115,7 @@ def test_military_base_rejects_untrusted_rogue_certificate():
     alpha = subprocess.Popen(
         [sys.executable, "military_base_alpha.py", "--port", str(port), "--automated"],
         cwd=REPO_ROOT,
+        env=dict(os.environ, P2P_BIND_ADDRESS="127.0.0.1"),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )

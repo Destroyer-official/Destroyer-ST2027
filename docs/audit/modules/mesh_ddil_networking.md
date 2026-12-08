@@ -104,7 +104,11 @@
    - Payload Shard: $S$ bytes
    - Authentication HMAC-SHA256: 32 bytes
    - **Header Fixed Overhead:**
-     $$\text{Overhead} = 4 + 1 + 1 + 1 + 1 + 16 + 2 + 32 = 58\text{ bytes}$$
+
+$$
+\text{Overhead} = 4 + 1 + 1 + 1 + 1 + 16 + 2 + 32 = 58\text{ bytes}
+$$
+
    - **Total Packet Size:** $58 + S$ bytes.
 
 ### 3.2. `p2p_core.py` Framed Socket Layout
@@ -119,7 +123,10 @@
 - Payload Digest: 32 bytes SHA-256.
 - Signatures: Map of `peer_id` to 4627-byte ML-DSA-87 signatures.
 - For a 4-node network ($N=4, f=1$, Quorum $Q = 2f + 1 = 3$ nodes):
-  $$\text{Signatures Size} = 3 \times 4627 = 13881\text{ bytes}$$
+
+$$
+\text{Signatures Size} = 3 \times 4627 = 13881\text{ bytes}
+$$
 
 ---
 

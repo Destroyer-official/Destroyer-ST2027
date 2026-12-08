@@ -306,8 +306,9 @@ def _load_alert_ed25519_keys() -> Tuple[Optional[bytes], Optional[bytes], Option
         # AUDITED (B110): intentional best-effort cleanup/probe fallback; no security decision swallowed (triaged 2026-09 waves)
         except Exception:  # nosec: B110
             pass
-    # Ephemeral lab fallback (fail-open only; never used when REQUIRE_SIG=1
-    # unless explicitly allowed — caller decides).
+    # Ephemeral lab fallback (refused in production; never used when REQUIRE_SIG=1).
+    if _prod_strict_on():
+        return None, None, None
     try:
         if _ALERT_ED25519_EPHEMERAL_SK is None:
             _priv = _ed.Ed25519PrivateKey.generate()
@@ -345,20 +346,21 @@ def sign_alert_payload_envelope(payload: Dict[str, Any]) -> Dict[str, Any]:
                     "kid": kid, "alg": "mldsa87"}
     except Exception as e:
         logger.debug(f"ML-DSA-87 alert signing unavailable, trying Ed25519: {e}")
-    # 2. Ed25519 fallback
-    try:
-        sk, _pk, kid = _load_alert_ed25519_keys()
-        if sk is not None:
-            from cryptography.hazmat.primitives.asymmetric import ed25519 as _ed
-            sig = _ed.Ed25519PrivateKey.from_private_bytes(sk).sign(msg)
-            if kid == "ed25519-ephemeral-lab":
-                logger.warning("Alert signing: no persistent key found; using ephemeral "
-                               "Ed25519 lab key (set SBOM_SIGNING_KEY or P2P_ALERT_ED25519_SK "
-                               "for production).")
-            return {"payload": snapshot, "sig_b64": base64.b64encode(sig).decode("ascii"),
-                    "kid": kid, "alg": "ed25519"}
-    except Exception as e:
-        logger.debug(f"Ed25519 alert signing unavailable: {e}")
+    # 2. Ed25519 fallback (non-production only; CNSA 2.0 production requires ML-DSA-87)
+    if not _prod_strict_on():
+        try:
+            sk, _pk, kid = _load_alert_ed25519_keys()
+            if sk is not None:
+                from cryptography.hazmat.primitives.asymmetric import ed25519 as _ed
+                sig = _ed.Ed25519PrivateKey.from_private_bytes(sk).sign(msg)
+                if kid == "ed25519-ephemeral-lab":
+                    logger.warning("Alert signing: no persistent key found; using ephemeral "
+                                   "Ed25519 lab key (set SBOM_SIGNING_KEY or P2P_ALERT_ED25519_SK "
+                                   "for production).")
+                return {"payload": snapshot, "sig_b64": base64.b64encode(sig).decode("ascii"),
+                        "kid": kid, "alg": "ed25519"}
+        except Exception as e:
+            logger.debug(f"Ed25519 alert signing unavailable: {e}")
     if alerts_require_sig():
         raise RuntimeError("FAIL-CLOSED: P2P_ALERTS_REQUIRE_SIG=1 but no alert signing key "
                            "available (SBOM_SIGNING_KEY / P2P_ALERT_ED25519_SK / certs anchor).")

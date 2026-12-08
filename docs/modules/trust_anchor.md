@@ -24,7 +24,11 @@ This module implements **Pillar 5: Trust Infrastructure & Post-Quantum PKI** for
   - Private signing keys are non-exportable and never exist together on a single host.
 - **Threshold Signing Quorum:**
   - Validating or issuing an identity certificate requires a minimum threshold quorum of **3 out of 5** valid cryptographic signatures:
-    $$\text{Valid}(\text{Cert}) \iff \sum_{i=1}^{5} \text{Verify}_{\text{ML-DSA-87}}(pk_i, \text{CertTBS}, \sigma_i) \ge 3$$
+
+$$
+\text{Valid}(\text{Cert}) \iff \sum_{i=1}^{5} \text{Verify}_{\text{ML-DSA-87}}(pk_i, \text{CertTBS}, \sigma_i) \ge 3
+$$
+
   - Eliminates single-officer compromise and rogue issuance risks.
 
 ### 2.2. Short-Lived Ephemeral Validity (48-Hour Cap)

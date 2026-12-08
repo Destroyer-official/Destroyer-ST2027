@@ -1022,7 +1022,7 @@ fn cmd_keygen(args: &[String]) {
     if let Some(out) = get_flag(args, "--out") {
         write_key_file(&out, &hex);
     } else {
-        print!("{}", &*hex);
+        print!("{}", *hex);
     }
 }
 
@@ -5091,6 +5091,15 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         let mut rx_eof = false;
         let mut zeroized = false;
         let start_time = Instant::now();
+        let align_tamaraw_tail = |base: u64, shaper_ref: &TamarawShaper, l: usize| -> u64 {
+            let eff_l = l.clamp(1, 64);
+            let rem = (shaper_ref.cells_in_epoch() + (base as usize)) % eff_l;
+            if rem == 0 {
+                base
+            } else {
+                base + (eff_l - rem) as u64
+            }
+        };
         let sample_stream_delay = |poisson: bool, mean_ms: u64| -> Duration {
             if poisson {
                 match pacing::sample_poisson_interval(
@@ -5153,7 +5162,11 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     && ((count > 0 && ticks_emitted >= count) || matches!(draining, Some(0)));
                 if stop_requested {
                     let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
-                    let trailing = post_cover_ticks.max(need_window);
+                    let trailing = align_tamaraw_tail(
+                        post_cover_ticks.max(need_window),
+                        &shaper,
+                        tamaraw_l,
+                    );
                     if trailing > 0 {
                         post_cover_remaining = Some(trailing);
                         stdin_open = false;
@@ -5176,7 +5189,11 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                             break;
                         } else if trimmed == "/quit" || trimmed == "/exit" {
                             let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
-                            let trailing = post_cover_ticks.max(need_window);
+                            let trailing = align_tamaraw_tail(
+                                post_cover_ticks.max(need_window),
+                                &shaper,
+                                tamaraw_l,
+                            );
                             if trailing > 0 {
                                 post_cover_remaining = Some(trailing);
                                 stdin_open = false;
@@ -5200,9 +5217,11 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                     if let Ok(fk) = pcs_ratchet.current_frame_key() {
                                         pending_frame_key = Some(fk);
                                     }
-                                    if let Ok(frags) = fragment::fragment(&ratchet::RekeyMessage::Step(step).to_wire(), rekey_chunk_size) {
-                                        for f in frags {
-                                            outbound_rekeys.push_back(f.to_wire());
+                                    if let Ok(step_wire) = PcsRatchet::step_signed_wire(&step, Some(&signer)) {
+                                        if let Ok(frags) = fragment::fragment(&step_wire, rekey_chunk_size) {
+                                            for f in frags {
+                                                outbound_rekeys.push_back(f.to_wire());
+                                            }
                                         }
                                     }
                                     println!("[POST-QUANTUM RATCHET] Rekey emitted for Epoch {next_epoch}");
@@ -5388,8 +5407,14 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                             }
                             rx_eof = true;
                             let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
-                            if need_window > 0 && post_cover_remaining.is_none() {
-                                post_cover_remaining = Some(post_cover_ticks.max(need_window));
+                            let base_tail = if need_window > 0 {
+                                post_cover_ticks.max(need_window)
+                            } else {
+                                0
+                            };
+                            let trailing = align_tamaraw_tail(base_tail, &shaper, tamaraw_l);
+                            if trailing > 0 && post_cover_remaining.is_none() {
+                                post_cover_remaining = Some(trailing);
                                 stdin_open = false;
                                 continue;
                             }
@@ -9141,7 +9166,7 @@ fn cmd_eam_verify_hw(args: &[String]) {
 
     println!("eam-verify-hw SUCCESS: DoD 5210.41M HARDWARE TPI PACKAGE VERIFIED");
     println!("target: {}", pkg.target);
-    println!("action_payload: {}", &*action_str);
+    println!("action_payload: {}", *action_str);
     println!("directive_hash_sha3_512: {}", hash_hex.trim());
     println!("temporal_skew_ms: {}", skew_ms);
 }
@@ -9234,7 +9259,7 @@ fn explorer_interactive_launcher() -> ! {
                 println!("\n[*] Running `selftest` and `production-check`...\n");
                 let _ = std::process::Command::new(&exe).arg("selftest").status();
                 let st = std::process::Command::new(&exe).arg("production-check").status();
-                println!("\n[Done: exit code {:?}] Press Enter to return to menu...", st.and_then(|s| Ok(s.code().unwrap_or(0))));
+                println!("\n[Done: exit code {:?}] Press Enter to return to menu...", st.map(|s| s.code().unwrap_or(0)));
                 let mut pause = String::new();
                 let _ = std::io::stdin().read_line(&mut pause);
             }

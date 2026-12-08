@@ -38,7 +38,11 @@ Phase G implements RFC 9171 Bundle Protocol v7 (BPv7) with non-interactive 0-RTT
 
 1. **0-RTT Key Encapsulation & Sender Pinning:**
    The sender encapsulates a shared secret using the recipient's pinned public key $PK_{recipient}$:
-   $$(CT, SS) \leftarrow \text{ML-KEM-1024.Encaps}(PK_{recipient})$$
+
+$$
+(CT, SS) \leftarrow \text{ML-KEM-1024.Encaps}(PK_{recipient})
+$$
+
    Payload AES-256-GCM key material is derived via HKDF-SHA512 salted by the SHA3-256 `primary_hash` and domain tag `RFC9171-BPv7-0RTT-MLKEM1024-AES256GCM`. Under `P2P_PRODUCTION=1`, `open_0rtt` refuses unpinned senders fail-closed and mandates `open_0rtt_pinned` plus lifetime expiry verification.
 
 2. **Authenticated Origin (`ML-DSA-87`):**
@@ -47,7 +51,11 @@ Phase G implements RFC 9171 Bundle Protocol v7 (BPv7) with non-interactive 0-RTT
 3. **Routing Engines:**
    - **Contact Graph Routing (CGR):** Deterministic time-table routing based on planned orbital passes and satellite visibility ephemerides.
    - **PRoPHET Routing:** Probabilistic delivery prediction for dynamic tactical ground forces:
-     $$P_{(a, b)} = P_{(a, b)\text{old}} + (1 - P_{(a, b)\text{old}}) \cdot P_{\text{encounter}}$$
+
+$$
+P_{(a, b)} = P_{(a, b)\text{old}} + (1 - P_{(a, b)\text{old}}) \cdot P_{\text{encounter}}
+$$
+
    - **Custody Transfer:** Hop-by-hop custody signals (`BundleCustodySignal`) guarantee zero message loss across contested relays.
 
 ### 1.3 Primary Implementation Files & Anonymous `BP7AN1` Sealed-Sender Container
@@ -86,11 +94,18 @@ Phase I synthesizes direct baseband I/Q samples for software-defined radios:
 1. **Maximal-Length Sequence (m-sequence) & Gold/Spreading Code Generation:**
    `rust_data_plane/src/sdr_dsss.rs` implements single-LFSR primitive feedback taps over $\text{GF}(2)$ (`0x0204` for $N=1023$ and degree-9 `0x011D` for $N \in \{127, 255, 511\}$).
    Spreading factor $N = 511$ chips/bit gives processing gain:
-   $$PG = 10 \cdot \log_{10}(N) = 10 \cdot \log_{10}(511) \approx 27.1\text{ dB}$$
+
+$$
+PG = 10 \cdot \log_{10}(N) = 10 \cdot \log_{10}(511) \approx 27.1\text{ dB}
+$$
 
 2. **Sub-Thermal Noise Recovery:**
    Despreading correlation over $N=511$ chips enables bit reconstruction at Signal-to-Noise Ratios:
-   $$\text{SNR} \le -15\text{ dB}$$
+
+$$
+\text{SNR} \le -15\text{ dB}
+$$
+
    (where noise power is $31.6\times$ higher than transmitted signal power).
 
 3. **Packet Framing & Formatting:**
@@ -117,7 +132,11 @@ Phase J enforces DoD 5200.01 / CNSSI 1253 Bell-LaPadula Multilevel Security (MLS
    - Classification levels: $\text{UNCLASSIFIED} (0) < \dots < \text{TOP\_SECRET} (4) < \text{TS\_SCI} (5)$.
    - Compartment bitmasks: $TK, SI, G, HCS, NOFORN$.
    - **Simple Security Property ("No Read Up"):**
-     $$L_{subject} \ge L_{object} \quad \land \quad (C_{object} \setminus C_{subject} = \emptyset)$$
+
+$$
+L_{subject} \ge L_{object} \quad \land \quad (C_{object} \setminus C_{subject} = \emptyset)
+$$
+
    - **Strict $\star$-Property ("No Write Down"):** Egress from high to low prohibited without authorized declassification waiver.
 
 2. **Blinded Token Inspection (Zero Plaintext Exposure):**

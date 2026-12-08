@@ -2350,7 +2350,7 @@ mod tests {
         std::env::remove_var("P2P_TPM2_NVREAD");
         std::env::remove_var("P2P_PRODUCTION");
 
-        let err = res.err().expect("P2P_TPM2_NVREAD override must fail in production");
+        let err = res.expect_err("P2P_TPM2_NVREAD override must fail in production");
         assert!(err.contains("MILITARY FATAL"), "Got: {err}");
         assert!(err.contains("P2P_TPM2_NVREAD"), "Got: {err}");
     }

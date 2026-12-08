@@ -36,8 +36,8 @@ The repository includes four formal models written in ProVerif applied-pi calcul
 - **Model Parameters:**
   - 191 lines modeling state leakage and continuous epoch rekeying.
 - **Formally Modeled Invariants:**
-  - `query attacker(secret_payload2)`: Models transient exposure of session key material $K_{ ext{epoch}_0}$, followed by the injection of fresh ephemeral entropy via Continuous Epoch Ratchet (CER).
-  - Proves that the adversary loses decryption capability in subsequent epochs ($ ext{epoch} \ge 1$), demonstrating Post-Compromise Security (PCS) healing.
+  - `query attacker(secret_payload2)`: Models transient exposure of session key material $K_{\text{epoch}_0}$, followed by the injection of fresh ephemeral entropy via Continuous Epoch Ratchet (CER).
+  - Proves that the adversary loses decryption capability in subsequent epochs ($\text{epoch} \ge 1$), demonstrating Post-Compromise Security (PCS) healing.
 
 ### 2.3 Two-Person Authorization Model (`nc3_dual_custody.pv`)
 

@@ -93,6 +93,10 @@ pub struct ZeroCopyTxRing {
 }
 
 impl ZeroCopyTxRing {
+    /// Initialize a TX ring mapped at `base_vaddr`.
+    ///
+    /// # Safety
+    /// `base_vaddr` must point to a valid, page-aligned `RING_TOTAL_SIZE` shared memory mapping.
     pub unsafe fn new(base_vaddr: usize) -> Self {
         let ctrl = base_vaddr as *mut RingControl;
         let buffer = (base_vaddr + RING_CTRL_SIZE) as *mut u8;
@@ -238,6 +242,10 @@ pub struct RxFrame<'a> {
 }
 
 impl ZeroCopyRxRing {
+    /// Initialize an RX ring mapped at `base_vaddr`.
+    ///
+    /// # Safety
+    /// `base_vaddr` must point to a valid, page-aligned `RING_TOTAL_SIZE` shared memory mapping.
     pub unsafe fn new(base_vaddr: usize) -> Self {
         let ctrl = base_vaddr as *mut RingControl;
         let buffer = (base_vaddr + RING_CTRL_SIZE) as *const u8;
@@ -292,7 +300,7 @@ impl ZeroCopyRxRing {
                 .checked_add(payload_len)
                 .ok_or(RingError::InvalidFrame)?;
 
-            if tail.checked_add(needed).map_or(true, |end| end > self.capacity) {
+            if tail.checked_add(needed).is_none_or(|end| end > self.capacity) {
                 return Err(RingError::InvalidFrame);
             }
 
@@ -474,6 +482,9 @@ pub struct BlackDomainAppliance {
 
 impl BlackDomainAppliance {
     /// Fail-closed default init: leaves PRNG unseeded until `provision_chaff_seed` supplies real entropy.
+    ///
+    /// # Safety
+    /// The CRYPTO/BLACK shared memory rings at `CRYPTO_BLACK_RING_VADDR` must be mapped.
     pub unsafe fn init_rings() -> Self {
         let rx = ZeroCopyRxRing::new(CRYPTO_BLACK_RING_VADDR + CRYPTO_TO_BLACK_OFFSET);
         let tx = ZeroCopyTxRing::new(CRYPTO_BLACK_RING_VADDR + BLACK_TO_CRYPTO_OFFSET);
@@ -484,6 +495,10 @@ impl BlackDomainAppliance {
         }
     }
 
+    /// Attach CRYPTO/BLACK rings and initialize the chaff PRNG with `seed_key`.
+    ///
+    /// # Safety
+    /// The CRYPTO/BLACK shared memory rings at `CRYPTO_BLACK_RING_VADDR` must be mapped.
     pub unsafe fn init_rings_with_seed(seed_key: &[u8; 32]) -> Result<Self, RingError> {
         let prng = ChaffPrng::from_seed(seed_key)?;
         let rx = ZeroCopyRxRing::new(CRYPTO_BLACK_RING_VADDR + CRYPTO_TO_BLACK_OFFSET);

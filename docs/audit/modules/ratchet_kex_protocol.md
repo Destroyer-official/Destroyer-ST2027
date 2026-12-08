@@ -88,54 +88,75 @@
 ## 3. Data Formats and Byte Layouts
 
 ### 3.1. `noise_pq.py` Wire Handshake Layouts
-1. **Message 1 (Initiator $	o$ Responder):**
+1. **Message 1 (Initiator $\to$ Responder):**
    - Pattern: `-> e, ekem`
    - Field 1 (`e`): Ephemeral NIST P-384 ECDH public key.
      - Compressed format: 49 bytes (`0x02` or `0x03` + 48 bytes X).
      - Uncompressed format: 97 bytes (`0x04` + 48 bytes X + 48 bytes Y).
    - Field 2 (`ekem`): Ephemeral ML-KEM-1024 public encapsulation key = 1568 bytes.
    - **Arithmetic Sum:**
-     $$	ext{Total Message 1 Size (Compressed)} = 49 + 1568 = 1617	ext{ bytes}$$
-     $$	ext{Total Message 1 Size (Uncompressed)} = 97 + 1568 = 1665	ext{ bytes}$$
 
-2. **Message 2 (Responder $	o$ Initiator):**
+$$
+\text{Total Message 1 Size (Compressed)} = 49 + 1568 = 1617\text{ bytes}
+$$
+
+$$
+\text{Total Message 1 Size (Uncompressed)} = 97 + 1568 = 1665\text{ bytes}
+$$
+
+2. **Message 2 (Responder $\to$ Initiator):**
    - Pattern: `<- e, ekem, ee, s, es`
    - Field 1 (`e`): Ephemeral NIST P-384 ECDH public key (49 or 97 bytes).
    - Field 2 (`ekem`): ML-KEM-1024 ciphertext = 1568 bytes.
    - Field 3 (`s` encrypted): Static ML-DSA-87 public key (2592 bytes) + AES-256-GCM authentication tag (16 bytes) = 2608 bytes.
    - Field 4 (`es` encrypted): ML-DSA-87 digital signature over transcript (4627 bytes) + AES-256-GCM tag (16 bytes) = 4643 bytes.
    - **Arithmetic Sum:**
-     $$	ext{Total Message 2 Size (Compressed)} = 49 + 1568 + 2608 + 4643 = 8868	ext{ bytes}$$
-     $$	ext{Total Message 2 Size (Uncompressed)} = 97 + 1568 + 2608 + 4643 = 8916	ext{ bytes}$$
 
-3. **Message 3 (Initiator $	o$ Responder):**
+$$
+\text{Total Message 2 Size (Compressed)} = 49 + 1568 + 2608 + 4643 = 8868\text{ bytes}
+$$
+
+$$
+\text{Total Message 2 Size (Uncompressed)} = 97 + 1568 + 2608 + 4643 = 8916\text{ bytes}
+$$
+
+3. **Message 3 (Initiator $\to$ Responder):**
    - Pattern: `-> s, se`
    - Field 1 (`s` encrypted): Static ML-DSA-87 public key (2592 bytes) + AES-256-GCM tag (16 bytes) = 2608 bytes.
    - Field 2 (`se` encrypted): ML-DSA-87 digital signature over transcript (4627 bytes) + AES-256-GCM tag (16 bytes) = 4643 bytes.
    - **Arithmetic Sum:**
-     $$	ext{Total Message 3 Size} = 2608 + 4643 = 7251	ext{ bytes}$$
+
+$$
+\text{Total Message 3 Size} = 2608 + 4643 = 7251\text{ bytes}
+$$
 
 4. **Total Handshake Exchange Sum:**
-   $$	ext{Total Handshake Overhead (Compressed)} = 1617 + 8868 + 7251 = 17736	ext{ bytes}$$
-   $$	ext{Total Handshake Overhead (Uncompressed)} = 1665 + 8916 + 7251 = 17832	ext{ bytes}$$
+
+$$
+\text{Total Handshake Overhead (Compressed)} = 1617 + 8868 + 7251 = 17736\text{ bytes}
+$$
+
+$$
+\text{Total Handshake Overhead (Uncompressed)} = 1665 + 8916 + 7251 = 17832\text{ bytes}
+$$
 
 ### 3.2. `triple_hybrid_kem.py` Ciphertext Sums
 1. **Profile `CNSA_STRICT`:**
    - Classic McEliece-8192128f Ciphertext: 208 bytes
    - ML-KEM-1024 Ciphertext: 1568 bytes
-   - **Sum:** $208 + 1568 = 1776	ext{ bytes}$
+   - **Sum:** $208 + 1568 = 1776\text{ bytes}$
 
 2. **Profile `MAX_DIVERSITY`:**
    - Classic McEliece-8192128f Ciphertext: 208 bytes
    - ML-KEM-1024 Ciphertext: 1568 bytes
    - FrodoKEM-1344 Ciphertext: 21632 bytes
-   - **Sum:** $208 + 1568 + 21632 = 23408	ext{ bytes}$
+   - **Sum:** $208 + 1568 + 21632 = 23408\text{ bytes}$
 
 3. **Profile `LEGACY_TRIPLE`:**
    - Classic McEliece-8192128f Ciphertext: 208 bytes
    - ML-KEM-1024 Ciphertext: 1568 bytes
    - EC-P521 Ciphertext / Ephemeral PK: 133 bytes
-   - **Sum:** $208 + 1568 + 133 = 1909	ext{ bytes}$
+   - **Sum:** $208 + 1568 + 133 = 1909\text{ bytes}$
 
 ### 3.3. `double_ratchet.py` Wire Header Structure
 - Encodes a binary or JSON dictionary:

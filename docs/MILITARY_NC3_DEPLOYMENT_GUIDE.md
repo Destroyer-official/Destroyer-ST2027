@@ -57,7 +57,11 @@ The system is designed to provide non-repudiation, tamper-evident auditability, 
      - Distinct Hardware Token Serials: $\text{serial}_1 \ne \text{serial}_2$ (prevents cloned token exploitation).
      - Distinct Verifying Public Keys: `ct_eq(vk_1, vk_2) == 0` (prevents single-officer reuse) pinned against site `--officer-roster`.
   6. **Physical Temporal Synchronization Window**: Replicating dual physical launch consoles, both hardware signatures must be generated within a strict hardware window:
-     $$\Delta t = |t_1 - t_2| \le 2.000\text{ seconds}$$
+
+$$
+\Delta t = |t_1 - t_2| \le 2.000\text{ seconds}
+$$
+
      Any serial authorization by a single operator after the window expires or with timestamp skew raises a fail-closed error. Total message age must not exceed 120.0 seconds.
   7. **High-Assurance Binary Wire Format (`ST-EAM-HW2`)**: Directives are packed into a tamper-evident binary format prefixed with `ST-EAM-HW2`, bearing both 2592-byte public keys and both 4627-byte ML-DSA-87 signatures.
   8. **Autonomous Emergency Zeroization**: Any protocol failure (signature mismatch, serial collision, replay attempt, or window expiration) triggers an immediate, unmaskable 7-pass DoD 5220.22-M memory sanitization pass (`secure_wipe_dod_7pass`) and platform zeroization. Directives execute strictly in volatile memory and zeroize immediately upon dispatch.
@@ -78,13 +82,25 @@ The system is designed to provide non-repudiation, tamper-evident auditability, 
 - **Verifier Engine**: ProVerif 2.05 (Dolev-Yao symbolic attacker model)
 - **Status**: **MODEL-SCOPED VERIFICATION** (`tests/test_proverif_st2027.py`, requires `proverif` binary):
   1. **Secrecy of Transmitted Payload**:
-     $$\text{Query: } \mathbf{not} \ \text{attacker}(\mathrm{secret\_payload\_A}[]) \implies \mathbf{true}$$
+
+$$
+\text{Query: } \mathbf{not} \ \text{attacker}(\mathrm{secret\_payload\_A}[]) \implies \mathbf{true}
+$$
+
      Proved: An attacker controlling the entire network fabric cannot derive or invert the plaintext payload protected by the `SecP384r1MLKEM1024` hybrid combiner and `AES-256-GCM`.
   2. **Injective Mutual Authentication**:
-     $$\text{Query: } \mathrm{inj}\text{-}\mathrm{event}(\text{endB}(kA, kB, sess)) \implies \mathrm{inj}\text{-}\mathrm{event}(\text{beginA}(kA, kB, sess)) \implies \mathbf{true}$$
+
+$$
+\text{Query: } \mathrm{inj}\text{-}\mathrm{event}(\text{endB}(kA, kB, sess)) \implies \mathrm{inj}\text{-}\mathrm{event}(\text{beginA}(kA, kB, sess)) \implies \mathbf{true}
+$$
+
      Proved (within Dolev-Yao model): Replay, message-reordering, and man-in-the-middle impersonation attacks are ruled out inside the abstract symbolic protocol model (real-world assurance still depends on implementation memory safety, PRNG entropy, and hardware key custody).
   3. **Post-Compromise Security (PCS) Healing**:
-     $$\text{Query: } \mathbf{not} \ \text{attacker}(\mathrm{post\_ratchet\_secret}[]) \implies \mathbf{true}$$
+
+$$
+\text{Query: } \mathbf{not} \ \text{attacker}(\mathrm{post\_ratchet\_secret}[]) \implies \mathbf{true}
+$$
+
      Proved: Even when an attacker completely captures an ephemeral ratchet key in Epoch $N$, their compromise capability is terminated upon the next hybrid ratchet step in Epoch $N+1$.
 
 ### 3.5. Phase 5: Air-Gapped Simplex Tactical Data Diode

@@ -213,7 +213,11 @@ To hedge against unforeseen theoretical cryptanalysis targeting lattice mathemat
 To prevent network-level adversaries from deducing message timing, typing cadences, or packet sizing:
 - **Wire Frame Quanta:** All packets are padded to fixed size quanta: **256 bytes**, **512 bytes**, or **1232 bytes**.
 - **1232-Byte Maximum Transmission Unit (`frame.rs`):** Conforms to the standard IPv6 minimum MTU of 1280 bytes (`MAX_PAYLOAD = 1205 B` + `FRAME_OVERHEAD = 27 B` = `1232 B`):
-  $$\text{Wire Size} = 1232\text{ B (Cell)} + 8\text{ B (UDP Header)} + 40\text{ B (IPv6 Header)} = 1280\text{ Bytes}$$
+
+$$
+\text{Wire Size} = 1232\text{ B (Cell)} + 8\text{ B (UDP Header)} + 40\text{ B (IPv6 Header)} = 1280\text{ Bytes}
+$$
+
 - **Pacing Scheduler:** Outgoing frames are dispatched via `PacedScheduler` / `TamarawShaper` at rigid **50ms intervals** ($\pm 1\text{ms}$ drift-compensated hardware clock) or Poisson cover pacing. When no application data is queued, pseudorandom chaff frames identical in wire format to real encrypted messages are transmitted.
 
 ### 5.2 Header Whitening and Wire Layout (`rust_data_plane/src/aead.rs`)

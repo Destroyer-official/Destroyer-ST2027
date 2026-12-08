@@ -444,6 +444,10 @@ class NvmeCryptographicSanitizer:
     """
 
     def __init__(self, force_simulation: bool = False):
+        if force_simulation and is_production_mode():
+            raise RuntimeError(
+                "Simulated NVMe sanitization is strictly prohibited in production mode."
+            )
         self._lock = threading.Lock()
         self.force_simulation = force_simulation
 
@@ -485,7 +489,13 @@ class NvmeCryptographicSanitizer:
         When running in tests or CI, executes simulated hardware sanitize with full audit logs.
         """
         start = time.perf_counter()
-        is_sim = self.force_simulation or (not is_production_mode() and os.environ.get("P2P_ALLOW_SIMULATED_SANITIZE", "1") == "1")
+        if self.force_simulation and is_production_mode():
+            raise RuntimeError(
+                "Simulated NVMe sanitization is strictly prohibited in production mode."
+            )
+        is_sim = (not is_production_mode()) and (
+            self.force_simulation or os.environ.get("P2P_ALLOW_SIMULATED_SANITIZE", "1") == "1"
+        )
 
         cmd_str = f"nvme format {target_drive} --namespace-id=1 --ses=2 --force"
         method_desc = "NVMe Cryptographic Erase (SES=2) / ATA Enhanced Crypto Sanitize"

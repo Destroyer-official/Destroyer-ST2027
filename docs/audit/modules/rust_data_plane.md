@@ -96,8 +96,14 @@
   - Encrypted Payload: $L$ bytes ($L \le 65535$)
   - Authentication Tag: 16 bytes (AES-256-GCM / Poly1305)
 - **Arithmetic Sum:**
-  $$\text{Total Frame Overhead} = 22\text{ (header)} + 16\text{ (tag)} = 38\text{ bytes}$$
-  $$\text{Total Sealed Frame Size} = 38 + L\text{ bytes}$$
+
+$$
+\text{Total Frame Overhead} = 22\text{ (header)} + 16\text{ (tag)} = 38\text{ bytes}
+$$
+
+$$
+\text{Total Sealed Frame Size} = 38 + L\text{ bytes}
+$$
 
 ### 3.2. Cross-Language Handshake Layout Parity
 - Message 1: 1617 bytes (compressed P-384 + ML-KEM-1024) or 1665 bytes (uncompressed).

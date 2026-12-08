@@ -1306,7 +1306,17 @@ class DecentralizedPeerDiscovery:
                 return
 
         # Enforce signed STORE under secure policy (Finding 1 & Finding 25)
-        if os.environ.get("P2P_REQUIRE_SIGNED_DHT", "1") == "1":
+        if _production() and os.environ.get("P2P_REQUIRE_SIGNED_DHT", "1") != "1":
+            logger.critical("SECURITY FATAL: production refuses P2P_REQUIRE_SIGNED_DHT!=1 on STORE")
+            response = {
+                'type': 'STORE_ACK',
+                'node_id': self.node_id.hex(),
+                'key': key.hex(),
+                'success': False,
+            }
+            self._send_message(response, addr)
+            return
+        if _production() or os.environ.get("P2P_REQUIRE_SIGNED_DHT", "1") == "1":
             if not signature:
                 logger.warning(f"Rejecting unsigned STORE message from {addr} under secure policy")
                 response = {
@@ -1472,7 +1482,10 @@ class DecentralizedPeerDiscovery:
                     return
 
                 # Verify ML-DSA-87 signature if signature is required
-                if os.environ.get("P2P_REQUIRE_SIGNED_DHT", "1") == "1":
+                if _production() and os.environ.get("P2P_REQUIRE_SIGNED_DHT", "1") != "1":
+                    logger.critical("SECURITY FATAL: production refuses P2P_REQUIRE_SIGNED_DHT!=1 on FIND_VALUE_RESPONSE")
+                    return
+                if _production() or os.environ.get("P2P_REQUIRE_SIGNED_DHT", "1") == "1":
                     if not sig_bytes:
                         logger.warning(f"Rejecting unsigned FIND_VALUE value from {addr}")
                         return

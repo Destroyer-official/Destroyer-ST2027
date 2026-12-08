@@ -35,12 +35,12 @@ logger = logging.getLogger("CJADC2CrossDomainGuard")
 
 
 def _production() -> bool:
-    """Best-effort production gate; failure to detect is treated as lab."""
+    """Fail-closed production gate; failure to detect is treated as production."""
     try:
         from production_gate import is_production
         return bool(is_production())
     except Exception:
-        return False
+        return True
 
 
 def _audit_key_path(out_dir: Path) -> Path:
@@ -324,7 +324,7 @@ class CrossDomainGuard:
                 raise CrossDomainPolicyViolation("Legacy kdf_version != 2 refused in production mode")
             aead_key = comp_key
 
-        aead_alg = compartment_envelope.get("aead_alg", "ChaCha20-Poly1305")
+        aead_alg = compartment_envelope.get("aead_alg", "AES-256-GCM")
         if aead_alg != "AES-256-GCM":
             from production_gate import is_production
             strict_cnsa = os.environ.get("CNSA_2027_STRICT", "").strip().lower() in ("1", "true", "yes", "on")

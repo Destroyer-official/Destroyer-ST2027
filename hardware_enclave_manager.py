@@ -597,19 +597,25 @@ class HardwareEnclaveManager:
 
     def read_pcr_measurements(self,
                               indices: Optional[List[int]] = None,
-                              use_live_hardware: bool = False) -> Dict[int, bytes]:
+                              use_live_hardware: Optional[bool] = None) -> Dict[int, bytes]:
         """
         Read measured boot PCR measurements.
-        If use_live_hardware=True, queries genuine physical TPM 2.0 silicon directly.
-        Otherwise returns verified reference baseline measurements.
+        If use_live_hardware=True (or default under production mode), queries genuine
+        physical TPM 2.0 silicon directly and fails closed if unavailable.
         """
         target_indices = indices or CANONICAL_PCR_INDICES
+        prod = is_production_mode()
+        if use_live_hardware is None:
+            use_live_hardware = prod
+        elif prod and not use_live_hardware:
+            raise HardwareEnclaveError(
+                "Static PCR baseline prohibited in production mode; live TPM 2.0 PCR measurements required (fail-closed)"
+            )
         if use_live_hardware:
             live = self.read_live_hardware_pcrs(target_indices)
             if live and len(live) == len(target_indices):
                 return live
-            from production_gate import is_production
-            if is_production():
+            if prod:
                 raise HardwareEnclaveError(
                     "Live TPM 2.0 PCR measurements requested but unavailable in production (fail-closed)"
                 )

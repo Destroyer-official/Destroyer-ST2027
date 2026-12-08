@@ -116,7 +116,10 @@ Manages generation, storage, rotation, and cryptographic unlinkability checks.
 | `1216..1231` | Authentication Tag (`CELL_TAG`) | 16 | AES-256-GCM authentication tag ([transport_anonymity.py:93, 417](../../../transport_anonymity.py#L93)). |
 
 **Arithmetic Verification:**
-$$\text{Total Wire Cell Size} = 1216 + 16 = 1232\text{ bytes}$$
+
+$$
+\text{Total Wire Cell Size} = 1216 + 16 = 1232\text{ bytes}
+$$
 
 **AEAD Nonce Construction (`_cell_nonce` at [transport_anonymity.py:405-406](../../../transport_anonymity.py#L405-L406)):**
 - 12 bytes total: $\text{seq (8 bytes, }>Q\text{)} \parallel \text{direction (1 byte, }0\text{xA5 or }0\text{x5A)} \parallel 0\text{x}000000\ (3\text{ zero bytes})$.
@@ -126,18 +129,33 @@ $$\text{Total Wire Cell Size} = 1216 + 16 = 1232\text{ bytes}$$
 - IPv6 Fixed Header: 40 bytes
 - UDP Header Reserve: 8 bytes
 - **Arithmetic Sum:**
-  $$\text{Total Encapsulated Datagram} = 1232 + 40 + 8 = 1280\text{ bytes}$$
+
+$$
+\text{Total Encapsulated Datagram} = 1232 + 40 + 8 = 1280\text{ bytes}
+$$
+
   This matches the IPv6 minimum MTU (RFC 8200 Section 5), ensuring datagrams never fragment across IPv6 network paths.
 
 #### 4. Timing, Rate, and Throughput Calculations
 - Tick Interval: `TICK_S = 0.05` s (50.0 ms = 20 cells/s) ([transport_anonymity.py:94](../../../transport_anonymity.py#L94)).
 - Gross Wire Bitrate:
-  $$\text{Wire Bitrate} = 1232\text{ bytes/cell} \times 20\text{ cells/s} \times 8\text{ bits/byte} = 197,120\text{ bps} \approx 197.1\text{ kbps}$$
+
+$$
+\text{Wire Bitrate} = 1232\text{ bytes/cell} \times 20\text{ cells/s} \times 8\text{ bits/byte} = 197,120\text{ bps} \approx 197.1\text{ kbps}
+$$
+
 - Maximum Net Payload Throughput:
-  $$\text{Max Throughput} = 1205\text{ bytes/cell} \times 20\text{ cells/s} = 24,100\text{ bytes/s} \approx 24.1\text{ KB/s}$$
+
+$$
+\text{Max Throughput} = 1205\text{ bytes/cell} \times 20\text{ cells/s} = 24,100\text{ bytes/s} \approx 24.1\text{ KB/s}
+$$
+
 - Maximum Supported Message Size: 52,428,800 bytes (50 MB) ([transport_anonymity.py:822, 1071](../../../transport_anonymity.py#L822)).
   - Transmission duration for 50 MB at shaper rate:
-    $$\frac{52,428,800\text{ bytes}}{24,100\text{ bytes/s}} \approx 2,175.5\text{ seconds} \approx 36.25\text{ minutes}$$
+
+$$
+\frac{52,428,800\text{ bytes}}{24,100\text{ bytes/s}} \approx 2,175.5\text{ seconds} \approx 36.25\text{ minutes}
+$$
 
 ---
 

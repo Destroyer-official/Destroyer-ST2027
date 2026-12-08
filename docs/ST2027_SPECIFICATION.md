@@ -84,7 +84,9 @@ ST2027 deprecates all non-FIPS post-quantum candidates. The operational baseline
 
 The authenticated handshake follows the Noise Protocol Framework extended with Hybrid Forward Secrecy (`XXhfs`):
 
-$$\text{Profile: } \texttt{Noise\_XXhfs\_P384\_MLKEM1024\_MLDSA87\_AES256GCM\_SHA384}$$
+$$
+\text{Profile: } \texttt{Noise\_XXhfs\_P384\_MLKEM1024\_MLDSA87\_AES256GCM\_SHA384}
+$$
 
 ### 4.1 Message Exchange Sequence
 
@@ -120,7 +122,11 @@ Initiator (Alice)                                    Responder (Bob)
    - Encrypt initiator identity and signature under updated chaining key.
 4. **Split Phase:**
    - Both sides compute transport keys:
-     $$(k_{ir}, k_{ri}) = \text{HKDF-Expand}(ck, \text{"ST2027-TRANSPORT-KEYS"}, 64)$$
+
+$$
+(k_{ir}, k_{ri}) = \text{HKDF-Expand}(ck, \text{"ST2027-TRANSPORT-KEYS"}, 64)
+$$
+
    - Direction separation: Initiator seals with $k_{ir}$ and opens with $k_{ri}$; Responder seals with $k_{ri}$ and opens with $k_{ir}$. Nonce reuse between directions is physically impossible.
 
 ---

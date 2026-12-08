@@ -40,16 +40,31 @@ Let:
 - Any valid in-window packet has sequence number $s \in [last\_seq - W + 1, last\_seq]$.
 
 **Word index difference:**
-$$\Delta w = \left\lfloor \frac{last\_seq}{64} \right\rfloor - \left\lfloor \frac{s}{64} \right\rfloor$$
+
+$$
+\Delta w = \left\lfloor \frac{last\_seq}{64} \right\rfloor - \left\lfloor \frac{s}{64} \right\rfloor
+$$
+
 Since $last\_seq - s \le 1023$:
-$$\Delta w \le \left\lfloor \frac{1023}{64} \right\rfloor = 15 < 16$$
+
+$$
+\Delta w \le \left\lfloor \frac{1023}{64} \right\rfloor = 15 < 16
+$$
 
 **Slot mapping:**
 The ring slot for sequence $s$ is $S(s) = \lfloor s / 64 \rfloor \pmod M$.
 For any two packets $s_1, s_2$ within the active window:
-$$|\lfloor s_1 / 64 \rfloor - \lfloor s_2 / 64 \rfloor| \le 15 < 32$$
+
+$$
+|\lfloor s_1 / 64 \rfloor - \lfloor s_2 / 64 \rfloor| \le 15 < 32
+$$
+
 Therefore:
-$$\lfloor s_1 / 64 \rfloor \equiv \lfloor s_2 / 64 \rfloor \pmod{32} \iff \lfloor s_1 / 64 \rfloor = \lfloor s_2 / 64 \rfloor$$
+
+$$
+\lfloor s_1 / 64 \rfloor \equiv \lfloor s_2 / 64 \rfloor \pmod{32} \iff \lfloor s_1 / 64 \rfloor = \lfloor s_2 / 64 \rfloor
+$$
+
 The slots **never collide** unless they represent the exact same 64-bit word.
 
 **Window advancement:**

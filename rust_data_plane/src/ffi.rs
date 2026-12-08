@@ -2491,10 +2491,10 @@ impl CoreBlindedCds {
     pub fn scan_blinded_tokens(&self, tokens: Vec<Vec<u8>>) -> PyResult<()> {
         let mut token_arrs = Vec::with_capacity(tokens.len());
         for t in &tokens {
-            if t.len() != 32 {
-                return Err(PyValueError::new_err("All blinded tokens must be 32 bytes"));
+            if t.len() != 48 {
+                return Err(PyValueError::new_err("All blinded tokens must be 48 bytes (HMAC-SHA384)"));
             }
-            let mut arr = [0u8; 32];
+            let mut arr = [0u8; 48];
             arr.copy_from_slice(t);
             token_arrs.push(arr);
         }
@@ -2535,10 +2535,10 @@ impl CoreBlindedCds {
 
         let mut token_arrs = Vec::with_capacity(blinded_tokens.len());
         for t in &blinded_tokens {
-            if t.len() != 32 {
-                return Err(PyValueError::new_err("All blinded tokens must be 32 bytes"));
+            if t.len() != 48 {
+                return Err(PyValueError::new_err("All blinded tokens must be 48 bytes (HMAC-SHA384)"));
             }
-            let mut arr = [0u8; 32];
+            let mut arr = [0u8; 48];
             arr.copy_from_slice(t);
             token_arrs.push(arr);
         }

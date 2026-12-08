@@ -1492,8 +1492,8 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
             }, status=500)
             return
         self._send_json({
-            "status": "PURGE_COMPLETE" if purged else "PURGE_SIMULATED",
-            "standard": "NIST SP 800-88 Rev 1 / DoD 5220.22-M",
+            "status": "PURGE_COMPLETE" if purged else "NO_VOLATILE_STATE_FOUND",
+            "standard": "NIST SP 800-88 Rev 2",
             "purged_targets": purged,
             "passes": ["0x00 Overwrite", "0xFF Inversion", "CSPRNG Random Overwrite"],
             "fsync": "FLUSHED" if purged else "N/A",

@@ -1,5 +1,5 @@
 {
-  "timestamp_utc": "2026-12-08T14:18:23.132700+00:00",
+  "timestamp_utc": "2026-12-08T17:21:34.253249+00:00",
   "verification_standard": "Reproducible Build / NIST SP 800-161 / FIPS 140-3 (SLSA L3 CI target per R28)",
   "binaries": {
     "oqs.dll": {
@@ -51,8 +51,8 @@
       "sha3_512": "2b220b113ff7a4d28defb7f0d62f9d9e2acf209b3f34bc9ba505de75678da9ed4106a7eddeb31006dbe57f15b28bc7b8ec05479749537df42a3b267653c4b02f"
     },
     "secure_p2p.py": {
-      "size_bytes": 954696,
-      "sha3_512": "e4e52136041b4c2bdca14f7ad303b259661c6ac4bb57c118397e1cd0175d6044810c2fc49b9b2e2bdae549d64eb5b527574d659840ae9bd8ee558be9124148fb"
+      "size_bytes": 954371,
+      "sha3_512": "9087a48d12929d61d940c2a7e4b3fb9db66edbe43a1603485ed7f3d1c5e7c988328751b589e1279bcf5aefce88c3c7c8b2ad6f355e74cd3ca635d72b67f86595"
     }
   },
   "sbom_status": {
@@ -65,8 +65,8 @@
     "trusted_anchor_verified": true
   },
   "overall_status": "PASS",
-  "source_tree_merkle_root": "7ebe39dbd1201ddfd3b9b55db51846015050b1019a3960f98fb4b2cb73d80bc16f329a98fd6e5b231104cc34bbec550b0207f1ebea9a35eff26919e57b96a67a",
-  "full_source_merkle_root": "89ad8a37c0271cb1b75fefa8de42947caccac5492ff90d5c69956571ad958a9867082d8516fbdad0534a407c9d98f561b74f60280a79f5203e8e0ca965d482fe",
+  "source_tree_merkle_root": "766ac20e25b3badf5be1ba12279abc3161f77ccd2ae0ecef78156665d4c8e6ab72535860fbee51c3738838ef448892f298c9c4c952ec8657a7e9c2a97489a5ee",
+  "full_source_merkle_root": "11085cea14782de318a497f64d6d7c5f9264c2494c46a162353079cf9f03e387ee928d8ba67c66663fc4688b8a01e5dfcc273bccb0a0abdeb0e589be7b0f0854",
   "full_source_file_count": 63,
   "full_source_scope_description": "Authoritative Sovereign Data Plane (55 pure Rust modules) + Python Core Security Engine + Production Configuration",
   "critical_modules_manifest": {
@@ -76,8 +76,8 @@
       "matched": true
     },
     "rust_data_plane/src/main.rs": {
-      "expected_sha3_512": "d0f9abff8b2010a36f5046ed09d0250ae190f7659a9b081d7b908068c298e823acc55f637b3f0471efa5ac36bde67962d2ef81190d293c37b8a731b33ddc978e",
-      "actual_sha3_512": "d0f9abff8b2010a36f5046ed09d0250ae190f7659a9b081d7b908068c298e823acc55f637b3f0471efa5ac36bde67962d2ef81190d293c37b8a731b33ddc978e",
+      "expected_sha3_512": "d2e6eed7258a9d28fa1ae8d60edea681a0a55f7afba18cbb29b3a5089b897954c5da97ef8c0546a83e7991faac4b840c145907bbed254bc415a06af55214fd46",
+      "actual_sha3_512": "d2e6eed7258a9d28fa1ae8d60edea681a0a55f7afba18cbb29b3a5089b897954c5da97ef8c0546a83e7991faac4b840c145907bbed254bc415a06af55214fd46",
       "matched": true
     },
     "ts_runtime.py": {

@@ -87,7 +87,9 @@ Any signature that fails immediate self-verification raises `RuntimeError` immed
 
 ST2027 uses a dual-combiner key exchange protocol combining post-quantum ML-KEM-1024 with NIST P-384 (`SecP384r1MLKEM1024`; legacy X25519 paths are quarantined to `--lab`). The session key is derived using **RFC 5869 HKDF-SHA384** with strict transcript and signature binding (`rust_data_plane/src/kem.rs` / `kex_auth.rs`):
 
-$$\text{session\_key} = \text{HKDF-SHA384}(\text{salt}=\text{PSK} \text{ or } \text{DomainSalt},\ \text{IKM}=\text{SS}_{\text{MLKEM}} \parallel \text{SS}_{\text{P384}},\ \text{info}=\text{Domain} \parallel \text{auth\_binding})$$
+$$
+\text{session\_key} = \text{HKDF-SHA384}(\text{salt}=\text{PSK} \text{ or } \text{DomainSalt},\ \text{IKM}=\text{SS}_{\text{MLKEM}} \parallel \text{SS}_{\text{P384}},\ \text{info}=\text{Domain} \parallel \text{auth\_binding})
+$$
 
 Neither key component alone is sufficient; compromise of the classical curve leaves the channel protected by the post-quantum lattice, while an unexpected mathematical breakthrough against lattices leaves the channel protected by classical discrete logarithms.
 

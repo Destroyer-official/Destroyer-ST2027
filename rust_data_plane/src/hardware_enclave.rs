@@ -1220,7 +1220,7 @@ impl HardwareTrustAnchor for Pkcs11TrustAnchor {
         }
         #[cfg(any(test, feature = "lab-surfaces"))]
         {
-            return self.ephemeral.sign(key_id, digest);
+            self.ephemeral.sign(key_id, digest)
         }
         #[cfg(not(any(test, feature = "lab-surfaces")))]
         Err(HardwareEnclaveError::DeviceError(
@@ -1261,7 +1261,7 @@ impl HardwareTrustAnchor for Pkcs11TrustAnchor {
         }
         #[cfg(any(test, feature = "lab-surfaces"))]
         {
-            return self.ephemeral.public_key(key_id);
+            self.ephemeral.public_key(key_id)
         }
         #[cfg(not(any(test, feature = "lab-surfaces")))]
         Err(HardwareEnclaveError::DeviceError(

@@ -302,7 +302,7 @@ impl ZeroCopyRxRing {
                 .checked_add(payload_len)
                 .ok_or(RingError::InvalidFrame)?;
 
-            if tail.checked_add(needed).map_or(true, |end| end > self.capacity) {
+            if tail.checked_add(needed).is_none_or(|end| end > self.capacity) {
                 return Err(RingError::InvalidFrame);
             }
 
@@ -374,15 +374,15 @@ impl RedDomainAppliance {
     where
         F: FnMut(&[u8], u8),
     {
-        if let Some(frame) = self.rx_from_crypto.peek_rx_slot()? {
+        let flen = {
+            let Some(frame) = self.rx_from_crypto.peek_rx_slot()? else {
+                return Ok(false);
+            };
             handler(frame.payload, frame.msg_type);
-            let flen = frame.frame_len;
-            drop(frame);
-            self.rx_from_crypto.commit_rx_slot(flen)?;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+            frame.frame_len
+        };
+        self.rx_from_crypto.commit_rx_slot(flen)?;
+        Ok(true)
     }
 }
 
@@ -468,11 +468,12 @@ mod tests {
             slot.copy_from_slice(msg);
             tx.commit_tx_slot(msg.len()).unwrap();
 
-            let frame = rx.peek_rx_slot().unwrap().unwrap();
-            assert_eq!(frame.msg_type, MSG_TYPE_PLAINTEXT);
-            assert_eq!(frame.payload, msg);
-            let flen = frame.frame_len;
-            drop(frame);
+            let flen = {
+                let frame = rx.peek_rx_slot().unwrap().unwrap();
+                assert_eq!(frame.msg_type, MSG_TYPE_PLAINTEXT);
+                assert_eq!(frame.payload, msg);
+                frame.frame_len
+            };
 
             let mut rx_mut = ZeroCopyRxRing::new(base_addr);
             rx_mut.commit_rx_slot(flen).unwrap();
@@ -494,10 +495,11 @@ mod tests {
                 let payload = [(i & 0xFF) as u8; 64];
                 tx.push(&payload, MSG_TYPE_PLAINTEXT).unwrap();
 
-                let frame = rx.peek_rx_slot().unwrap().unwrap();
-                assert_eq!(frame.payload, &payload[..]);
-                let flen = frame.frame_len;
-                drop(frame);
+                let flen = {
+                    let frame = rx.peek_rx_slot().unwrap().unwrap();
+                    assert_eq!(frame.payload, &payload[..]);
+                    frame.frame_len
+                };
                 rx.commit_rx_slot(flen).unwrap();
             }
         }
@@ -513,7 +515,7 @@ mod tests {
 
             let chunk = [0x55u8; 1000];
             let mut pushed = 0;
-            while let Ok(_) = tx.push(&chunk, MSG_TYPE_PLAINTEXT) {
+            while tx.push(&chunk, MSG_TYPE_PLAINTEXT).is_ok() {
                 pushed += 1;
             }
             assert!(pushed > 0);
@@ -537,10 +539,11 @@ mod tests {
             let secret = b"TRANSMIT AUTHORIZED";
             red_tx.push(secret, MSG_TYPE_PLAINTEXT).unwrap();
 
-            let frame = crypto_rx.peek_rx_slot().unwrap().unwrap();
-            assert_eq!(frame.payload, secret);
-            let flen = frame.frame_len;
-            drop(frame);
+            let flen = {
+                let frame = crypto_rx.peek_rx_slot().unwrap().unwrap();
+                assert_eq!(frame.payload, secret);
+                frame.frame_len
+            };
             let mut crypto_rx_mut = ZeroCopyRxRing::new(base_addr + RED_TO_CRYPTO_OFFSET);
             crypto_rx_mut.commit_rx_slot(flen).unwrap();
 

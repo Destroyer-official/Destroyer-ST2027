@@ -106,6 +106,10 @@ pub struct ZeroCopyTxRing {
 }
 
 impl ZeroCopyTxRing {
+    /// Initialize a TX ring mapped at `base_vaddr`.
+    ///
+    /// # Safety
+    /// `base_vaddr` must point to a valid, page-aligned `RING_TOTAL_SIZE` shared memory mapping.
     pub unsafe fn new(base_vaddr: usize) -> Self {
         let ctrl = base_vaddr as *mut RingControl;
         let buffer = (base_vaddr + RING_CTRL_SIZE) as *mut u8;
@@ -243,6 +247,10 @@ pub struct RxFrame<'a> {
 }
 
 impl ZeroCopyRxRing {
+    /// Initialize an RX ring mapped at `base_vaddr`.
+    ///
+    /// # Safety
+    /// `base_vaddr` must point to a valid, page-aligned `RING_TOTAL_SIZE` shared memory mapping.
     pub unsafe fn new(base_vaddr: usize) -> Self {
         let ctrl = base_vaddr as *mut RingControl;
         let buffer = (base_vaddr + RING_CTRL_SIZE) as *const u8;
@@ -293,7 +301,7 @@ impl ZeroCopyRxRing {
                 .checked_add(payload_len)
                 .ok_or(RingError::InvalidFrame)?;
 
-            if tail.checked_add(needed).map_or(true, |end| end > self.capacity) {
+            if tail.checked_add(needed).is_none_or(|end| end > self.capacity) {
                 return Err(RingError::InvalidFrame);
             }
 
@@ -414,6 +422,12 @@ impl AntiReplayWindow {
     }
 }
 
+impl Default for AntiReplayWindow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // =============================================================================
 // Scorched-Earth Anti-Tamper Key Zeroization
 // =============================================================================
@@ -523,6 +537,9 @@ impl CryptoDomainAppliance {
     /// Attach rings and read provisioned `[tx_key(32) || rx_key(32)]` from `CRYPTO_LOCKED_KEYS_VADDR`.
     /// Fail-closed: if keys are all-zero (unprovisioned or wiped), `keys_armed = false` and
     /// all encryption/decryption calls refuse with `RingError::Zeroized`.
+    ///
+    /// # Safety
+    /// The RED/CRYPTO/BLACK shared memory rings and `CRYPTO_LOCKED_KEYS_VADDR` must be mapped.
     pub unsafe fn init_rings() -> Self {
         let mut tx_key = [0u8; 32];
         let mut rx_key = [0u8; 32];
@@ -536,6 +553,10 @@ impl CryptoDomainAppliance {
         Self::init_rings_with_keys(tx_key, rx_key)
     }
 
+    /// Attach rings using explicitly provided `tx_key` and `rx_key`.
+    ///
+    /// # Safety
+    /// The RED/CRYPTO and CRYPTO/BLACK shared memory ring addresses must be mapped.
     pub unsafe fn init_rings_with_keys(tx_key: [u8; 32], rx_key: [u8; 32]) -> Self {
         Self::from_rings_with_keys(
             ZeroCopyRxRing::new(RED_CRYPTO_RING_VADDR + TX_OFFSET),
@@ -599,7 +620,6 @@ impl CryptoDomainAppliance {
             self.scratch[0..8].copy_from_slice(&seq.to_be_bytes());
             self.scratch[8..8 + pt_len].copy_from_slice(plaintext);
             let flen = rx_frame.frame_len;
-            drop(rx_frame);
 
             let nonce_bytes = build_aead_nonce(DIR_RED_TO_BLACK, seq);
             let nonce = Nonce::from(nonce_bytes);
@@ -653,13 +673,11 @@ impl CryptoDomainAppliance {
             let ct_total = ciphertext.len();
             let flen = rx_frame.frame_len;
             if ct_total < 24 || ct_total > self.scratch.len() {
-                drop(rx_frame);
                 self.black_rx.commit_rx_slot(flen)?;
                 return Ok(false);
             }
             // Snapshot untrusted BLACK-shared slice into CRYPTO-private buffer to close TOCTOU.
             self.scratch[..ct_total].copy_from_slice(ciphertext);
-            drop(rx_frame);
             self.black_rx.commit_rx_slot(flen)?;
 
             let mut seq_bytes = [0u8; 8];
@@ -823,14 +841,15 @@ mod tests {
             assert!(appliance.process_red_to_black().unwrap());
 
             // 3. BLACK receives ciphertext (NOT 0xA5 XOR and NOT trailing 0x5A!)
-            let ct_frame = black_rx.peek_rx_slot().unwrap().unwrap();
-            assert_eq!(ct_frame.msg_type, MSG_TYPE_CIPHERTEXT);
-            assert_ne!(ct_frame.payload, msg);
-            assert_eq!(ct_frame.payload.len(), 8 + msg.len() + 16);
-            assert_ne!(ct_frame.payload[8], msg[0] ^ 0xA5);
-            assert_ne!(&ct_frame.payload[ct_frame.payload.len() - 16..], &[0x5Au8; 16]);
-            let flen = ct_frame.frame_len;
-            drop(ct_frame);
+            let flen = {
+                let ct_frame = black_rx.peek_rx_slot().unwrap().unwrap();
+                assert_eq!(ct_frame.msg_type, MSG_TYPE_CIPHERTEXT);
+                assert_ne!(ct_frame.payload, msg);
+                assert_eq!(ct_frame.payload.len(), 8 + msg.len() + 16);
+                assert_ne!(ct_frame.payload[8], msg[0] ^ 0xA5);
+                assert_ne!(&ct_frame.payload[ct_frame.payload.len() - 16..], &[0x5Au8; 16]);
+                ct_frame.frame_len
+            };
 
             let mut black_rx_mut = ZeroCopyRxRing::new(black_base + TX_OFFSET);
             black_rx_mut.commit_rx_slot(flen).unwrap();
@@ -856,13 +875,12 @@ mod tests {
 
             // 6. RED receives decrypted plaintext
             let red_rx = ZeroCopyRxRing::new(red_base + RX_OFFSET);
-            let pt_frame = red_rx.peek_rx_slot().unwrap().unwrap();
-            assert_eq!(pt_frame.msg_type, MSG_TYPE_PLAINTEXT);
-            assert_eq!(pt_frame.payload, &pt_inbound);
-
-            // 7. Verify replay of identical packet fails closed
-            let flen2 = pt_frame.frame_len;
-            drop(pt_frame);
+            let flen2 = {
+                let pt_frame = red_rx.peek_rx_slot().unwrap().unwrap();
+                assert_eq!(pt_frame.msg_type, MSG_TYPE_PLAINTEXT);
+                assert_eq!(pt_frame.payload, &pt_inbound);
+                pt_frame.frame_len
+            };
             let mut red_rx_mut = ZeroCopyRxRing::new(red_base + RX_OFFSET);
             red_rx_mut.commit_rx_slot(flen2).unwrap();
 
@@ -969,12 +987,8 @@ mod tests {
             // Forge legacy XOR-0xA5 + 0x5A frame AND verify AES-256-GCM rejects it fail-closed
             let mut resp_buf = [0u8; 8 + 16 + 16];
             resp_buf[7] = 5; // seq = 5
-            for i in 0..16 {
-                resp_buf[8 + i] = b'Y' ^ 0xA5;
-            }
-            for i in 24..40 {
-                resp_buf[i] = 0x5A;
-            }
+            resp_buf[8..24].fill(b'Y' ^ 0xA5);
+            resp_buf[24..40].fill(0x5A);
             black_tx.push(&resp_buf, MSG_TYPE_CIPHERTEXT).unwrap();
 
             // Forged legacy stub packet must fail closed (returns Ok(false))

@@ -507,17 +507,14 @@ impl Handshake {
             self.quarantine();
             CoreError::Malformed
         })?;
-        let ee = Zeroizing::new(p384_dh(&e_taken, e_cli).map_err(|e| {
+        let ee = Zeroizing::new(p384_dh(&e_taken, e_cli).inspect_err(|_| {
             self.quarantine();
-            e
         })?);
-        self.sym.mix_key(&ee[..]).map_err(|e| {
+        self.sym.mix_key(&ee[..]).inspect_err(|_| {
             self.quarantine();
-            e
         })?;
-        self.sym.mix_key(ml_ss.as_slice()).map_err(|e| {
+        self.sym.mix_key(ml_ss.as_slice()).inspect_err(|_| {
             self.quarantine();
-            e
         })?;
         let enc_pk = self.sym.encrypt_and_hash(&self.sig_pk)?;
         let h_for_sig = self.sym.h;
@@ -582,13 +579,11 @@ impl Handshake {
             self.quarantine();
             CoreError::Malformed
         })?;
-        let ee = Zeroizing::new(p384_dh(&e_taken, e_srv).map_err(|e| {
+        let ee = Zeroizing::new(p384_dh(&e_taken, e_srv).inspect_err(|_| {
             self.quarantine();
-            e
         })?);
-        self.sym.mix_key(&ee[..]).map_err(|e| {
+        self.sym.mix_key(&ee[..]).inspect_err(|_| {
             self.quarantine();
-            e
         })?;
         let dk = self.ml_dk.take().ok_or_else(|| {
             self.quarantine();
@@ -600,9 +595,8 @@ impl Handshake {
         })?;
         let ct: Ciphertext<MlKem1024> = ct_arr.into();
         let ml_ss = dk.decapsulate(&ct);
-        self.sym.mix_key(ml_ss.as_slice()).map_err(|e| {
+        self.sym.mix_key(ml_ss.as_slice()).inspect_err(|_| {
             self.quarantine();
-            e
         })?;
         let (enc_pk, enc_sig) = (&rest[..MLDSA87_PK + TAG_LEN], &rest[MLDSA87_PK + TAG_LEN..]);
         let srv_pk = self.sym.decrypt_and_hash(enc_pk).map_err(|_| {
@@ -623,9 +617,8 @@ impl Handshake {
             self.quarantine();
             return Err(CoreError::KeyMismatch);
         }
-        let srv_vk = Mldsa87VerifyingKey::from_bytes(&srv_pk).map_err(|e| {
+        let srv_vk = Mldsa87VerifyingKey::from_bytes(&srv_pk).inspect_err(|_| {
             self.quarantine();
-            e
         })?;
         if srv_vk
             .verify(DOMAIN_SIG_RESP, &h_for_verify, &srv_sig)
@@ -716,9 +709,8 @@ impl Handshake {
             self.quarantine();
             return Err(CoreError::KeyMismatch);
         }
-        let cli_vk = Mldsa87VerifyingKey::from_bytes(&cli_pk).map_err(|e| {
+        let cli_vk = Mldsa87VerifyingKey::from_bytes(&cli_pk).inspect_err(|_| {
             self.quarantine();
-            e
         })?;
         if cli_vk
             .verify(DOMAIN_SIG_INIT, &h_for_verify, &cli_sig)

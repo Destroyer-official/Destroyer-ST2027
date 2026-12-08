@@ -1122,6 +1122,10 @@ class OperatorSiloNode:
         Returns:
             PartialSignature object.
         """
+        if simulated_timestamp is not None and is_production():
+            raise NC3SecurityError(
+                "SECURITY VIOLATION: simulated_timestamp is prohibited in production/TS posture (fail-closed)"
+            )
         verified_data = self.verify_payload(payload)
         digest = _canonical_payload_digest(verified_data)
 

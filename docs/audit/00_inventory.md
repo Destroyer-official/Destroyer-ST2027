@@ -71,7 +71,7 @@ Line counts are computed from the tracked bytes; a file without a trailing newli
 | `compliance_reports/cmvp_fips140_3_submittal.json` | JSON | 62 | JSON object; top-level keys: document_kind, revision_note_20260921, cmvp_submittal_metadata, fips_140_3_security_levels_by_section, cryptographic_boundary, roles_and_services, cavp_validation_refer... | `compliance_artifacts` |
 | `compliance_reports/cmvp_fips140_3_submittal.json.mldsa87.pub` | Binary | 20 | Binary file (2592 bytes, SHA-256 0b1c503c08e27085...). | `compliance_artifacts` |
 | `compliance_reports/cmvp_fips140_3_submittal.json.mldsa87.sig` | Binary | 38 | Binary file (4627 bytes, SHA-256 c3d00f7864d4b413...). | `compliance_artifacts` |
-| `compliance_reports/conops_operational_profile.json` | JSON | 99 | JSON object; top-level keys: $schema, conops_metadata, operational_environments, operational_roles, operational_modes | `compliance_artifacts` |
+| `compliance_reports/conops_operational_profile.json` | JSON | 99 | JSON object; top-level keys: `$schema`, conops_metadata, operational_environments, operational_roles, operational_modes | `compliance_artifacts` |
 | `compliance_reports/crypto_agility_audit.json` | JSON | 53 | JSON object; top-level keys: crypto_agility_maturity_audit | `compliance_artifacts` |
 | `compliance_reports/crypto_agility_audit.json.mldsa87.pub` | Binary | 22 | Binary file (2592 bytes, SHA-256 9bdb17282d72b87d...). | `compliance_artifacts` |
 | `compliance_reports/crypto_agility_audit.json.mldsa87.sig` | Binary | 42 | Binary file (4627 bytes, SHA-256 27dfcb183d6ed7e9...). | `compliance_artifacts` |
@@ -82,7 +82,7 @@ Line counts are computed from the tracked bytes; a file without a trailing newli
 | `compliance_reports/csrmc_phase5_drill_report.json.mldsa87.pub` | Binary | 28 | Binary file (2592 bytes, SHA-256 750894936f94716d...). | `compliance_artifacts` |
 | `compliance_reports/csrmc_phase5_drill_report.json.mldsa87.sig` | Binary | 41 | Binary file (4627 bytes, SHA-256 e6c52dd173ead8e4...). | `compliance_artifacts` |
 | `compliance_reports/cve_scan_offline.json` | JSON | 34 | JSON document. | `compliance_artifacts` |
-| `compliance_reports/cyclonedx_cbom.json` | JSON | 323 | JSON object; top-level keys: $schema, bomFormat, specVersion, serialNumber, version, metadata, components | `compliance_artifacts` |
+| `compliance_reports/cyclonedx_cbom.json` | JSON | 323 | JSON object; top-level keys: `$schema`, bomFormat, specVersion, serialNumber, version, metadata, components | `compliance_artifacts` |
 | `compliance_reports/cyclonedx_cbom.json.mldsa87.pub` | Binary | 20 | Binary file (2592 bytes, SHA-256 86b234cb7a92c7a6...). | `compliance_artifacts` |
 | `compliance_reports/cyclonedx_cbom.json.mldsa87.sig` | Binary | 38 | Binary file (4627 bytes, SHA-256 9abf8b7898dffb60...). | `compliance_artifacts` |
 | `compliance_reports/cyclonedx_sbom.json` | JSON | 233 | JSON object; top-level keys: bomFormat, specVersion, serialNumber, version, metadata, components | `compliance_artifacts` |
@@ -100,7 +100,7 @@ Line counts are computed from the tracked bytes; a file without a trailing newli
 | `compliance_reports/independent_redteam_assessment.json` | JSON | 122 | JSON object; top-level keys: assessment_kind, revision_note_20260921, handling, assessment_metadata, executive_summary, adversarial_test_vectors, dod_zero_trust_7_pillars_evaluation, adversary_cost... | `compliance_artifacts` |
 | `compliance_reports/independent_redteam_assessment.json.mldsa87.pub` | Binary | 23 | Binary file (2592 bytes, SHA-256 026729a4fbfe2153...). | `compliance_artifacts` |
 | `compliance_reports/independent_redteam_assessment.json.mldsa87.sig` | Binary | 39 | Binary file (4627 bytes, SHA-256 ec828825973dc00f...). | `compliance_artifacts` |
-| `compliance_reports/key_management_plan.json` | JSON | 61 | JSON object; top-level keys: $schema, kmp_metadata, key_inventory, lifecycle_rules | `compliance_artifacts` |
+| `compliance_reports/key_management_plan.json` | JSON | 61 | JSON object; top-level keys: `$schema`, kmp_metadata, key_inventory, lifecycle_rules | `compliance_artifacts` |
 | `compliance_reports/niap_common_criteria_matrix.json` | JSON | 110 | JSON object; top-level keys: matrix_metadata, security_functional_requirements, security_assurance_requirements | `compliance_artifacts` |
 | `compliance_reports/niap_common_criteria_matrix.json.mldsa87.pub` | Binary | 23 | Binary file (2592 bytes, SHA-256 84e1600f87087a6f...). | `compliance_artifacts` |
 | `compliance_reports/niap_common_criteria_matrix.json.mldsa87.sig` | Binary | 45 | Binary file (4627 bytes, SHA-256 89eb01243ede41ec...). | `compliance_artifacts` |

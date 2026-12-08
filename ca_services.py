@@ -37,14 +37,14 @@ from cnsa_crypto_gateway import (
 )
 
 class NISTLevel5PolicyEngine:
-    """NIST Level 5+ Security Policy Engine"""
+    """NIST Level 5+ / NSA CNSA 2.0 Security Policy Engine"""
     
     MINIMUM_SECURITY_BITS = 256
     ALLOWED_ALGORITHMS = {
-        'symmetric': ['AES-256-GCM', 'ChaCha20-Poly1305'],
-        'asymmetric': ['ML-KEM-1024', 'McEliece-8192128f', 'ML-DSA-87', 'FALCON-1024', 'SLH-DSA-256f'],
-        'hash': ['SHA3-512', 'BLAKE2b-512', 'SHA-512'],
-        'kdf': ['HKDF-SHA512', 'Argon2id']
+        'symmetric': ['AES-256-GCM'],
+        'asymmetric': ['ML-KEM-1024', 'ML-DSA-87', 'SLH-DSA-256f'],
+        'hash': ['SHA-384', 'SHA-512', 'SHA3-512'],
+        'kdf': ['HKDF-SHA384', 'HKDF-SHA512']
     }
     
     @classmethod
@@ -101,7 +101,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 # Note: RSA is completely omitted (prohibited under CNSA 2.0 / NIST Level 5 policy)
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.x509.extensions import TLSFeature, TLSFeatureType
 from cryptography.x509 import ocsp
 
@@ -323,10 +323,10 @@ class SecureKeyStorage:
 
         with self._lock:
             try:
-                # Encrypt data before storing
+                # Encrypt data before storing (CNSA 2.0 AES-256-GCM)
                 encryption_key = secrets.token_bytes(32)
-                cipher = XChaCha20Poly1305(encryption_key)
-                encrypted = cipher.encrypt(data)
+                nonce = secrets.token_bytes(12)
+                encrypted = nonce + AESGCM(encryption_key).encrypt(nonce, data, None)
 
                 self._storage[key_id] = {
                     'data': encrypted,
@@ -356,8 +356,10 @@ class SecureKeyStorage:
 
             try:
                 stored = self._storage[key_id]
-                cipher = XChaCha20Poly1305(stored['key'])
-                data = cipher.decrypt(stored['data'])
+                raw_blob = stored['data']
+                if len(raw_blob) < 28:
+                    raise MemorySecurityError("Corrupted encrypted storage blob")
+                data = AESGCM(stored['key']).decrypt(raw_blob[:12], raw_blob[12:], None)
 
                 # Check if rotation needed
                 if time.time() - self._key_times[key_id] > self._rotation_interval:
@@ -485,7 +487,8 @@ class CAExchange:
         self.local_cert_fingerprint = None
         self.hpkp_pins = {}
         self.ocsp_response_cache = {}
-        self.xchacha_cipher = None
+        self._exchange_cipher = None
+        self._exchange_nonce_mgr = None
         self.mlkem = None
 
         # Authorized peers whitelist (mutual certificate pinning)
@@ -554,21 +557,18 @@ class CAExchange:
 
         self.mlkem = EnhancedMLKEM_1024()
         self.exchange_key = None  # Will be derived dynamically
-        self.xchacha_cipher = None
-        if self.secure_exchange:
-            try:
-                # Initialize with a temporary key that will be replaced during key agreement
-                temp_key = secrets.token_bytes(32)
-                self.xchacha_cipher = XChaCha20Poly1305(temp_key)
-                # Securely clear the temporary key
-                temp_key_array = bytearray(temp_key)
-                for i in range(len(temp_key_array)):
-                    temp_key_array[i] = 0
-            except Exception as e:
-                ca_logger.error(f"Failed to initialize XChaCha20Poly1305: {e}")
-                raise SecurityError("Cannot initialize secure exchange cipher")
+        self._exchange_cipher = None
+        self._exchange_nonce_mgr = CounterBasedNonceManager(counter_size=8, salt_size=4, nonce_size=12)
 
         self.cert_store: Dict[str, bytes] = {}
+
+    def rotate_exchange_key(self, new_key: bytes) -> None:
+        """Install or rotate the 256-bit CNSA 2.0 AES-256-GCM exchange key and reset the nonce counter."""
+        if not isinstance(new_key, (bytes, bytearray)) or len(new_key) != 32:
+            raise SecurityError("Exchange key must be 32 bytes for AES-256-GCM")
+        self.exchange_key = bytes(new_key)
+        self._exchange_cipher = AESGCM(self.exchange_key)
+        self._exchange_nonce_mgr = CounterBasedNonceManager(counter_size=8, salt_size=4, nonce_size=12)
 
     def add_authorized_fingerprint(self, fingerprint: str) -> None:
         """Add an authorized peer SHA3-512 fingerprint to the certificate pin whitelist."""
@@ -952,82 +952,49 @@ class CAExchange:
         return key_pem_bytes, cert_pem_bytes
 
     def _encrypt_data(self, data: bytes, associated_data: Optional[bytes] = None) -> bytes:
-        """Encrypts data using XChaCha20-Poly1305 AEAD with derived exchange key.
-
-        This method provides authenticated encryption with associated data (AEAD)
-        using the XChaCha20-Poly1305 cipher. The encryption key is derived from
-        the ML-KEM-1024 shared secret using HKDF-sha3_512 key derivation.
-
-        Security Properties:
-        - Confidentiality: XChaCha20 stream cipher with 256-bit key
-        - Integrity: Poly1305 MAC provides authentication
-        - Associated Data: Additional data is authenticated but not encrypted
-        - Nonce Safety: 192-bit nonces prevent collision attacks
-        - Forward Secrecy: Keys are derived from ephemeral ML-KEM exchange
-
-        Args:
-            data: The plaintext data to encrypt (max 2^38 bytes per RFC 8439)
-            associated_data: Optional additional authenticated data (not encrypted)
+        """Encrypts data using CNSA 2.0 AES-256-GCM AEAD with derived exchange key.
 
         Returns:
-            bytes: Encrypted data with 24-byte nonce prepended and 16-byte tag appended
-
-        Raises:
-            SecurityError: If encryption fails or cipher is not properly initialized
-            ValueError: If data exceeds maximum size limits
-
-        Security Guarantees:
-        - Uses NIST-approved cryptographic primitives
-        - Provides IND-CCA2 security under chosen-ciphertext attacks
-        - Resistant to timing and side-channel attacks
-        - Memory is securely cleared after encryption operations
-
-        NIST References:
-        - NIST SP 800-38D: AEAD cipher mode recommendations
-        - RFC 8439: ChaCha20-Poly1305 AEAD construction
+            bytes: Encrypted data with 12-byte counter+salt nonce prepended and 16-byte GCM tag appended
         """
         if not self.exchange_key or not self.secure_exchange:
             ca_logger.critical("Security violation: Exchange key missing or secure_exchange is False. Plaintext transmission is prohibited.")
             raise SecurityError("Encrypted exchange is mandatory. Plaintext transmission is prohibited.")
 
-        if not self.xchacha_cipher:
-            raise SecurityError("XChaCha20Poly1305 cipher not initialized. Cannot perform secure exchange.")
+        cipher = self._exchange_cipher
+        if cipher is None:
+            cipher = AESGCM(bytes(self.exchange_key))
+            self._exchange_cipher = cipher
+        if self._exchange_nonce_mgr is None:
+            self._exchange_nonce_mgr = CounterBasedNonceManager(counter_size=8, salt_size=4, nonce_size=12)
 
         try:
-            ca_logger.debug(f"Encrypting with XChaCha20Poly1305. AAD: {associated_data is not None}")
-            return self.xchacha_cipher.encrypt(data=data, associated_data=associated_data)
+            ca_logger.debug(f"Encrypting with AES-256-GCM. AAD: {associated_data is not None}")
+            nonce = self._exchange_nonce_mgr.generate_nonce()
+            return nonce + cipher.encrypt(nonce, data, associated_data)
         except Exception as e:
-            ca_logger.error(f"XChaCha20Poly1305 encryption failed (AAD: {associated_data is not None}): {e}")
+            ca_logger.error(f"AES-256-GCM encryption failed (AAD: {associated_data is not None}): {e}")
             raise SecurityError(f"Encryption failed during certificate exchange: {e}")
 
     def _decrypt_data(self, data: bytes, associated_data: Optional[bytes] = None) -> bytes:
-        """Decrypts data using XChaCha20-Poly1305 AEAD with derived exchange key.
-
-        Args:
-            data: Ciphertext with 24-byte nonce prepended and 16-byte Poly1305 tag
-            associated_data: Optional additional authenticated data
-
-        Returns:
-            bytes: Decrypted plaintext
-
-        Raises:
-            SecurityError: If decryption or authentication fails
-        """
-        if data is None or len(data) == 0:
-            raise SecurityError("Cannot decrypt null or empty ciphertext during certificate exchange.")
+        """Decrypts data encrypted with CNSA 2.0 AES-256-GCM AEAD (12-byte nonce prefix + ciphertext + 16-byte tag)."""
+        if data is None or len(data) < 28:
+            raise SecurityError("Cannot decrypt null, empty, or truncated ciphertext during certificate exchange.")
 
         if not self.exchange_key or not self.secure_exchange:
             ca_logger.critical("Security violation: Exchange key missing or secure_exchange is False. Plaintext reception is prohibited.")
             raise SecurityError("Encrypted exchange is mandatory. Plaintext reception is prohibited.")
 
-        if not self.xchacha_cipher:
-            raise SecurityError("XChaCha20Poly1305 cipher not initialized. Cannot perform secure exchange.")
+        cipher = self._exchange_cipher
+        if cipher is None:
+            cipher = AESGCM(bytes(self.exchange_key))
+            self._exchange_cipher = cipher
 
         try:
-            ca_logger.debug(f"Decrypting with XChaCha20Poly1305. AAD: {associated_data is not None}")
-            return self.xchacha_cipher.decrypt(data=data, associated_data=associated_data)
+            ca_logger.debug(f"Decrypting with AES-256-GCM. AAD: {associated_data is not None}")
+            return cipher.decrypt(data[:12], data[12:], associated_data)
         except Exception as e:
-            ca_logger.error(f"XChaCha20Poly1305 decryption failed (AAD: {associated_data is not None}): {e}")
+            ca_logger.error(f"AES-256-GCM decryption failed (AAD: {associated_data is not None}): {e}")
             raise SecurityError(f"Decryption failed during certificate exchange: {e}")
 
     # Pre-auth wire caps for the certificate-exchange channel (HIGH 10).
@@ -1332,19 +1299,15 @@ class CAExchange:
                         ct_len_bytes = len(ct).to_bytes(4, 'big')
                         peer_sock.sendall(b'PQC1' + ct_len_bytes + ct)
 
-                    # Derive exchange_key
+                    # Derive CNSA 2.0 AES-256-GCM exchange_key via HKDF-SHA384
                     hkdf = HKDF(
-                        algorithm=hashes.SHA3_512(),
+                        algorithm=hashes.SHA384(),
                         length=32,
-                        salt=b'p2p-cert-exchange-salt-v2',
-                        info=b'xchacha20poly1305-exchange-key',
+                        salt=b'p2p-cert-exchange-salt-v3',
+                        info=b'cnsa2-aes256gcm-exchange-key',
                     )
-                    self.exchange_key = hkdf.derive(ss)
-                    if self.xchacha_cipher is None:
-                        self.xchacha_cipher = XChaCha20Poly1305(self.exchange_key)
-                    else:
-                        self.xchacha_cipher.rotate_key(self.exchange_key)
-                    ca_logger.debug("PQC key agreement completed and key derived.")
+                    self.rotate_exchange_key(hkdf.derive(ss))
+                    ca_logger.debug("PQC key agreement completed and AES-256-GCM exchange key derived.")
 
                 cert_data = self.local_cert_pem
                 if self.secure_exchange:
@@ -1979,9 +1942,8 @@ class CAExchange:
 
             # Clear other sensitive data
             try:
-                if getattr(self, 'xchacha_cipher', None):
-                    self.xchacha_cipher.rotate_key(secrets.token_bytes(32))  # Randomize before cleanup
-                    self.xchacha_cipher = None
+                self._exchange_cipher = None
+                self._exchange_nonce_mgr = None
 
                 # Clear certificate material
                 self.local_cert_pem = None

@@ -2,9 +2,9 @@
 CJADC2 Keyed-Blinded Cross-Domain Guard (Phase J - Agent 10)
 DoD 5200.01 / CNSSI 1253 Bell-LaPadula Multilevel Security (MLS) Model.
 
-Evaluates Bell-LaPadula clearance dominance on SHA-256 hash-committed
+Evaluates Bell-LaPadula clearance dominance on CNSA 2.0 SHA-384 hash-committed
 classification levels/compartments and matches prohibited dictionary terms
-using keyed HMAC-SHA256 trapdoor tokens without exposing plaintext payload
+using keyed HMAC-SHA384 trapdoor tokens without exposing plaintext payload
 ciphertexts to the guard (keyed HMAC matching only; not FHE or regex).
 """
 
@@ -79,10 +79,10 @@ class BlindedClearanceToken:
         self.salt = salt if salt is not None else secrets.token_bytes(32)
         if len(self.salt) != 32:
             raise ValueError("BlindedClearanceToken salt must be 32 bytes")
-        self.level_commitment = hashlib.sha256(
+        self.level_commitment = hashlib.sha384(
             b"BLINDED_CDS_LEVEL_V1" + bytes([int(level)]) + self.salt
         ).digest()
-        self.compartment_commitment = hashlib.sha256(
+        self.compartment_commitment = hashlib.sha384(
             b"BLINDED_CDS_COMPARTMENT_V1" + int(compartments).to_bytes(4, "big") + self.salt
         ).digest()
 
@@ -91,10 +91,10 @@ class BlindedClearanceToken:
         import hmac
         if len(self.salt) != 32:
             return False
-        exp_lvl = hashlib.sha256(
+        exp_lvl = hashlib.sha384(
             b"BLINDED_CDS_LEVEL_V1" + bytes([int(self.level)]) + self.salt
         ).digest()
-        exp_comp = hashlib.sha256(
+        exp_comp = hashlib.sha384(
             b"BLINDED_CDS_COMPARTMENT_V1" + int(self.compartments).to_bytes(4, "big") + self.salt
         ).digest()
         return hmac.compare_digest(exp_lvl, self.level_commitment) and hmac.compare_digest(
@@ -115,8 +115,8 @@ class BlindedCrossDomainGuard:
         import hashlib
         self.guard_id = guard_id
         self.filter_key = filter_key if filter_key is not None else secrets.token_bytes(32)
-        self._token_key = hashlib.sha256(b"BLINDED_CDS_TOKEN_KEY_V1" + self.filter_key).digest()
-        self._attest_key = hashlib.sha256(b"BLINDED_CDS_ATTEST_KEY_V1" + self.filter_key).digest()
+        self._token_key = hashlib.sha384(b"BLINDED_CDS_TOKEN_KEY_V1" + self.filter_key).digest()
+        self._attest_key = hashlib.sha384(b"BLINDED_CDS_ATTEST_KEY_V1" + self.filter_key).digest()
         if IS_NATIVE:
             self._core = CoreBlindedCds(guard_id, list(self.filter_key))
         else:
@@ -137,7 +137,7 @@ class BlindedCrossDomainGuard:
         else:
             import hmac
             import hashlib
-            return hmac.new(self._token_key, token.strip().lower().encode("utf-8"), hashlib.sha256).digest()
+            return hmac.new(self._token_key, token.strip().lower().encode("utf-8"), hashlib.sha384).digest()
 
     def tokenize_and_blind(self, text: str) -> List[bytes]:
         """
@@ -232,7 +232,7 @@ class BlindedCrossDomainGuard:
         # Generate attestation under domain-separated attestation subkey
         import hashlib
         import hmac
-        payload_hash = hashlib.sha256(payload_ciphertext).digest()
+        payload_hash = hashlib.sha384(payload_ciphertext).digest()
         src_b = source_enclave.encode("utf-8")
         dst_b = target_enclave.encode("utf-8")
         mac = hmac.new(
@@ -245,11 +245,11 @@ class BlindedCrossDomainGuard:
             + dst_b
             + bytes([int(target_clearance.level)])
             + ts.to_bytes(8, "big"),
-            hashlib.sha256,
+            hashlib.sha384,
         ).digest()
 
         attestation = {
-            "payload_sha256": list(payload_hash),
+            "payload_sha384": list(payload_hash),
             "source_enclave_id": source_enclave,
             "target_enclave_id": target_enclave,
             "clearance_level": int(target_clearance.level),
@@ -271,8 +271,8 @@ class BlindedCrossDomainGuard:
                 now = int(time.time())
                 if ts <= 0 or ts > now + 5 or (now - ts) > max_age_secs:
                     return False
-                actual_hash = hashlib.sha256(payload_ciphertext).digest()
-                if not hmac.compare_digest(bytes(att["payload_sha256"]), actual_hash):
+                actual_hash = hashlib.sha384(payload_ciphertext).digest()
+                if not hmac.compare_digest(bytes(att["payload_sha384"]), actual_hash):
                     return False
                 src_b = str(att["source_enclave_id"]).encode("utf-8")
                 dst_b = str(att["target_enclave_id"]).encode("utf-8")
@@ -286,7 +286,7 @@ class BlindedCrossDomainGuard:
                     + dst_b
                     + bytes([int(att["clearance_level"])])
                     + ts.to_bytes(8, "big"),
-                    hashlib.sha256,
+                    hashlib.sha384,
                 ).digest()
                 if not hmac.compare_digest(expected_mac, bytes(att["guard_hmac_attestation"])):
                     return False
@@ -294,7 +294,7 @@ class BlindedCrossDomainGuard:
                 if replay_cache is None:
                     replay_cache = set()
                     self._seen_attestations = replay_cache
-                att_digest = hashlib.sha256(attestation_bytes).digest()
+                att_digest = hashlib.sha384(attestation_bytes).digest()
                 if att_digest in replay_cache:
                     return False
                 if len(replay_cache) > 4096:

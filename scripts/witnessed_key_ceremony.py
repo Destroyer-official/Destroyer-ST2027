@@ -85,16 +85,15 @@ class WitnessedKeyCeremony:
         print(f"  [STEP {step_record['step_index']:02d}] {step_name} -> {new_hash.hex()[:16]}...")
         return new_hash.hex()
 
-    def register_custodians(self, custodian_list: list = None) -> bool:
-        """Registers custodians, each with a real Ed25519 approval keypair.
+    def register_custodians(self, custodian_list: list = None, scheme: Optional[str] = None) -> bool:
+        """Registers custodians with ML-DSA-87 (CNSA 2.0 default in production) or Ed25519 approval keys.
 
-        The public half is the on-record identity; approvals are Ed25519
-        signatures over the ceremony Merkle root (see approve()). Private
-        halves stay harness-side for lab use only -- production custodians
-        sign offline.
+        The public half is the on-record identity; approvals are signatures over
+        the ceremony Merkle root (see approve()). Private halves stay harness-side
+        for lab use only -- production custodians sign offline.
         """
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-        print(f"\n[*] Initializing Custodian Quorum ({self.quorum_m}-of-{self.total_n})...")
+        chosen_scheme = scheme or ("ML-DSA-87" if self._is_prod() else "Ed25519")
+        print(f"\n[*] Initializing Custodian Quorum ({self.quorum_m}-of-{self.total_n}, scheme={chosen_scheme})...")
         if not custodian_list:
             custodian_list = [
                 {"id": "CUSTODIAN-01", "role": "Master Security Officer", "name": "Cryptographic Officer Alpha"},
@@ -103,17 +102,24 @@ class WitnessedKeyCeremony:
             ]
 
         for cust in custodian_list[:self.total_n]:
-            priv = Ed25519PrivateKey.generate()
-            pub = priv.public_key()
-            from cryptography.hazmat.primitives import serialization
-            pub_raw = pub.public_bytes(
-                encoding=serialization.Encoding.Raw,
-                format=serialization.PublicFormat.Raw)
+            if chosen_scheme == "ML-DSA-87":
+                from pqc_algorithms import EnhancedMLDSA_87
+                pub_raw, priv = EnhancedMLDSA_87().keygen()
+            elif chosen_scheme == "Ed25519":
+                from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+                from cryptography.hazmat.primitives import serialization
+                priv = Ed25519PrivateKey.generate()
+                pub_raw = priv.public_key().public_bytes(
+                    encoding=serialization.Encoding.Raw,
+                    format=serialization.PublicFormat.Raw)
+            else:
+                raise ValueError(f"Unsupported custodian approval scheme: {chosen_scheme}")
             self._custodian_private[cust["id"]] = priv
             cust_entry = {
                 "id": cust["id"],
                 "name": cust["name"],
                 "role": cust["role"],
+                "scheme": chosen_scheme,
                 "public_key_b64": base64.b64encode(pub_raw).decode('utf-8'),
                 "verified": False  # set True only by a valid approve() below
             }
@@ -122,7 +128,7 @@ class WitnessedKeyCeremony:
         self.log_ceremony_step("CUSTODIAN_QUORUM_VERIFIED", {
             "quorum_required": self.quorum_m,
             "total_registered": len(self.custodians),
-            "custodians": [{"id": c["id"], "role": c["role"]} for c in self.custodians]
+            "custodians": [{"id": c["id"], "role": c["role"], "scheme": c["scheme"]} for c in self.custodians]
         })
         return len(self.custodians) >= self.quorum_m
 
@@ -138,36 +144,37 @@ class WitnessedKeyCeremony:
     def approve(self, custodian_id: str, signature: bytes) -> bool:
         """Record one custodian's approval of the CURRENT Merkle root.
 
-        Verifies the Ed25519 signature against the registered custodian
+        Verifies the ML-DSA-87 or Ed25519 signature against the registered custodian
         public key before recording. Unknown custodians, bad signatures,
         and stale roots are rejected (return False, never raise).
         """
         try:
-            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-            from cryptography.hazmat.primitives import serialization
             entry = next((c for c in self.custodians if c["id"] == custodian_id), None)
             if entry is None:
                 logger.warning(f"Ceremony approve: unknown custodian {custodian_id!r}")
                 return False
-            pub = Ed25519PublicKey.from_public_bytes(
-                base64.b64decode(entry["public_key_b64"]))
+            scheme = entry.get("scheme", "Ed25519")
+            pub_bytes = base64.b64decode(entry["public_key_b64"])
             root_hex = self.current_hash.hex()
-            pub.verify(bytes(signature),
-                       self._approval_message(custodian_id, root_hex))
+            msg = self._approval_message(custodian_id, root_hex)
+            if scheme == "ML-DSA-87":
+                from pqc_algorithms import EnhancedMLDSA_87
+                if not EnhancedMLDSA_87().verify(pub_bytes, msg, bytes(signature)):
+                    raise ValueError("ML-DSA-87 verification failed")
+            else:
+                from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+                Ed25519PublicKey.from_public_bytes(pub_bytes).verify(bytes(signature), msg)
         except Exception as e:
             logger.warning(f"Ceremony approve rejected for {custodian_id!r}: {e}")
             return False
         import base64 as _b64
         self._approvals[custodian_id] = {
             "merkle_root": root_hex,
+            "scheme": scheme,
             "signature_b64": _b64.b64encode(bytes(signature)).decode('utf-8'),
         }
         entry["verified"] = True
-        # NOTE: deliberately NOT a Merkle-chained step -- approvals must all
-        # cover the FINAL root, and chaining here would mutate it under
-        # subsequent approvers. The receipt below commits the full approval
-        # set; auditors re-verify every signature against the final root.
-        print(f"  [APPROVAL] {custodian_id} approved root {root_hex[:16]}...")
+        print(f"  [APPROVAL] {custodian_id} ({scheme}) approved root {root_hex[:16]}...")
         return True
 
     def _lab_self_approve(self) -> None:
@@ -188,7 +195,13 @@ class WitnessedKeyCeremony:
             "LAB MODE: custodians auto-approved by the harness; this is not "
             "a two-person ceremony and must never run operationally.")
         for cid, priv in self._custodian_private.items():
-            sig = priv.sign(self._approval_message(cid, self.current_hash.hex()))
+            entry = next((c for c in self.custodians if c["id"] == cid), {})
+            msg = self._approval_message(cid, self.current_hash.hex())
+            if entry.get("scheme") == "ML-DSA-87":
+                from pqc_algorithms import EnhancedMLDSA_87
+                sig = EnhancedMLDSA_87().sign(priv, msg)
+            else:
+                sig = priv.sign(msg)
             self.approve(cid, bytes(sig))
 
     def _quorum_met(self) -> bool:
@@ -379,12 +392,18 @@ class WitnessedKeyCeremony:
                         continue
                     if s.get("ceremony_merkle_root") != root_hex:
                         continue
-                    if s.get("scheme", "Ed25519") != "Ed25519":
-                        continue
-                    pub = Ed25519PublicKey.from_public_bytes(
-                        base64.b64decode(s.get("public_key_b64", "")))
+                    scheme = s.get("scheme", "Ed25519")
+                    pub_raw = base64.b64decode(s.get("public_key_b64", ""))
+                    sig_raw = base64.b64decode(s.get("signature", ""))
                     msg = (f"CEREMONY-APPROVAL-v1:{cid}:{root_hex}").encode('utf-8')
-                    pub.verify(base64.b64decode(s.get("signature", "")), msg)
+                    if scheme == "ML-DSA-87":
+                        from pqc_algorithms import EnhancedMLDSA_87
+                        if not EnhancedMLDSA_87().verify(pub_raw, msg, sig_raw):
+                            continue
+                    elif scheme == "Ed25519":
+                        Ed25519PublicKey.from_public_bytes(pub_raw).verify(sig_raw, msg)
+                    else:
+                        continue
                     seen.add(cid)
                 # AUDITED (B112): intentional best-effort loop guard; no security decision swallowed (triaged 2026-09 waves)
                 except Exception:  # nosec: B112
@@ -429,7 +448,7 @@ class WitnessedKeyCeremony:
                 "ceremony_merkle_root": self.current_hash.hex(),
                 "public_key_b64": cust["public_key_b64"],
                 "signature": ap["signature_b64"],
-                "scheme": "Ed25519",
+                "scheme": ap.get("scheme", cust.get("scheme", "Ed25519")),
                 "signed_at": datetime.now(timezone.utc).isoformat()
             })
 

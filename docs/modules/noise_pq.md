@@ -26,7 +26,11 @@ This module implements **Pillar 3: Cryptography & Protocol Architecture** for th
 ### 2.1. Hybrid Handshake: `Noise_XXhfs` (`noise_pq.py`)
 - **Protocol Pattern:** Noise Protocol Framework `XXhfs` pattern (mutual authentication, both parties transmit ephemeral and static keys, hybrid forward secrecy).
 - **Key Encapsulation:** Dual hybrid combining `SecP384r1` (classical NIST P-384 ECDH) with `ML-KEM-1024` (NIST FIPS 203) conforming to RFC 10024 Level 5 Profile (`rust_data_plane/src/kem.rs`, `handshake.rs`):
-  $$\text{session\_key} = \text{HKDF-SHA384}(\text{salt}=\text{PSK?},\ \text{IKM}=SS_{\text{ML-KEM-1024}} \mathbin{\Vert} SS_{\text{P-384}},\ \text{info}=\text{"ST2027-KEX-v2::session"} \mathbin{\Vert} \text{auth\_binding})$$
+
+$$
+\text{session\_key} = \text{HKDF-SHA384}(\text{salt}=\text{PSK?},\ \text{IKM}=SS_{\text{ML-KEM-1024}} \mathbin{\Vert} SS_{\text{P-384}},\ \text{info}=\text{"ST2027-KEX-v2::session"} \mathbin{\Vert} \text{auth\_binding})
+$$
+
 - **Transcript Binding:** Handshake hash $h$ binds every exchanged public key, ciphertext, and identity certificate.
 - **Identity Authentication:** Static public keys are signed and verified using `ML-DSA-87` (NIST FIPS 204).
 

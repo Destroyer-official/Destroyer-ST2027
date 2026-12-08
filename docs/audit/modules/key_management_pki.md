@@ -125,8 +125,14 @@
    - Validity `not_before`: 8 bytes (uint64 big-endian, `struct.pack(">Q", ...)`)
    - Validity `not_after`: 8 bytes (uint64 big-endian, `struct.pack(">Q", ...)`)
    - **Arithmetic Sum:**
-     $$	ext{Total Fixed Overhead} = 10 + 16 + 2592 + 8 + 8 = 2634	ext{ bytes}$$
-     $$	ext{Total TBS Size} = 2634 + S	ext{ bytes}$$
+
+$$
+\text{Total Fixed Overhead} = 10 + 16 + 2592 + 8 + 8 = 2634\text{ bytes}
+$$
+
+$$
+\text{Total TBS Size} = 2634 + S\text{ bytes}
+$$
 
 2. **Revocation Order Wire Format (`revoke_bytes` at `:176-186`):**
    - Header Domain: `b"CA-REVOKE-v1"` = 12 bytes (`_REVOKE_DOMAIN`)
@@ -135,14 +141,20 @@
    - Timestamp (ms): 8 bytes (uint64 big-endian, `struct.pack(">Q", int(ts * 1000))`)
    - Monotonic Sequence: 8 bytes (uint64 big-endian, `struct.pack(">Q", seq)`)
    - **Arithmetic Sum:**
-     $$	ext{Total Fixed Overhead} = 12 + 16 + 8 + 8 = 44	ext{ bytes}$$
-     $$	ext{Total Revocation Order Size} = 44 + R	ext{ bytes}$$
+
+$$
+\text{Total Fixed Overhead} = 12 + 16 + 8 + 8 = 44\text{ bytes}
+$$
+
+$$
+\text{Total Revocation Order Size} = 44 + R\text{ bytes}
+$$
 
 3. **Certificate Signature Wire Layout:**
    - Signatures are represented as a dictionary or sequence of `CertSig(custodian: str, sig: bytes)`.
    - Each ML-DSA-87 signature is exactly 4627 bytes.
-   - For a valid quorum of $k=3$ signatures, signature payload sum = $3 	imes 4627 = 13881$ bytes.
-   - For all $n=5$ signatures, signature payload sum = $5 	imes 4627 = 23135$ bytes.
+   - For a valid quorum of $k=3$ signatures, signature payload sum = $3 \times 4627 = 13881$ bytes.
+   - For all $n=5$ signatures, signature payload sum = $5 \times 4627 = 23135$ bytes.
 
 ### 3.2. `key_fill_import.py` Package Structure
 - **Container Format:** JSON text document capped at 65536 bytes (`MAX_FILL_BYTES = 64 * 1024` at `:35`).
@@ -187,7 +199,7 @@
 
 2. **Scrypt Key Derivation Function (RFC 7914):**
    - Implemented in `key_fill_import.py:60-64` via Python standard library `hashlib.scrypt`.
-   - Parameters: $N = 131072$ ($2^{17}$), $r = 8$, $p = 1$, $	ext{dklen} = 32$, $	ext{maxmem} = 256	ext{ MB}$.
+   - Parameters: $N = 131072$ ($2^{17}$), $r = 8$, $p = 1$, $\text{dklen} = 32$, $\text{maxmem} = 256\text{ MB}$.
 
 3. **AES-256-GCM (NIST SP 800-38D):**
    - Implemented via `cryptography.hazmat.primitives.ciphers.aead.AESGCM` in `key_fill_import.py` and `ca_services.py`, and via Windows BCrypt (`cng_crypto.py`).
@@ -238,9 +250,7 @@
    - Lifetime Exceeded: If $not\_after - not\_before > 172800$ seconds (48 hours), raises `TrustError("trust rejected")` (`:220`).
    - Clock Skew Violation: If $not\_before > now + 5.0$ seconds, raises `TrustError("trust rejected")` (`:247`).
    - Revocation: If certificate serial appears in revocation list, raises `TrustError("trust rejected")` (`:265`).
-   - Malformed Inputs: If serial length $
-e 16$ or public key length $
-e 2592$, raises `TrustError("trust rejected")` (`:165`).
+   - Malformed Inputs: If serial length $\ne 16$ or public key length $\ne 2592$, raises `TrustError("trust rejected")` (`:165`).
 
 2. **`cng_platform.py`:**
    - Non-Windows Platform: Raises `CngError("CNG platform provider is Windows-only")` (`:57`).
@@ -296,7 +306,7 @@ e 2592$, raises `TrustError("trust rejected")` (`:165`).
 
 ### 8.1. Tests Covered (Directly Executed and Verified)
 - `tests/test_trust_anchor.py` (10 passed in 10.2s):
-  - Validates 3-of-5 threshold issuance, multi-signature verification, invalid signature rejection, lifetime cap ($48	ext{ h}$), future clock skew rejection ($> 5.0	ext{ s}$), and revocation orders.
+  - Validates 3-of-5 threshold issuance, multi-signature verification, invalid signature rejection, lifetime cap ($48\text{ h}$), future clock skew rejection ($> 5.0\text{ s}$), and revocation orders.
 - `tests/test_key_fill_import.py` (10 passed in 4.8s):
   - Validates dual-officer passphrase encryption, scrypt KEK derivation, ML-DSA-87 signature authentication, anti-replay single-use registry, and corrupt package rejection.
 - `tests/test_tpm_quote.py` (11 passed in 4.5s):

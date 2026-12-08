@@ -71,6 +71,14 @@ class TacticalIdentity:
     serial_number: str
     clearance_level: ClearanceLevel
     public_key_fingerprint: bytes  # 32 bytes SHA3-256 of node ML-DSA-87 public key
+    ring_secret_key: Optional[bytes] = None
+    ring_public_key: Optional[bytes] = None
+
+    def __post_init__(self) -> None:
+        if self.ring_secret_key is None or self.ring_public_key is None:
+            sk, pk = CorePqZkp.generate_ring_keypair()
+            self.ring_secret_key = bytes(sk)
+            self.ring_public_key = bytes(pk)
 
     def leaf_hash(self) -> bytes:
         """Computes canonical leaf hash for the STRATCOM accumulator."""
@@ -121,10 +129,8 @@ class StratcomIdentityAccumulator:
             return
         records = [
             (
-                id_rec.callsign,
-                id_rec.serial_number,
                 int(id_rec.clearance_level),
-                id_rec.public_key_fingerprint,
+                bytes(id_rec.ring_public_key or b""),
             )
             for id_rec in self._identities
         ]
@@ -203,19 +209,15 @@ class PqZkpIdentityProver:
         # Generate sound Ristretto255 bLSAG proof via native Rust data plane CorePqZkp
         records = [
             (
-                id_rec.callsign,
-                id_rec.serial_number,
                 int(id_rec.clearance_level),
-                id_rec.public_key_fingerprint,
+                bytes(id_rec.ring_public_key or b""),
             )
             for id_rec in self.accumulator._identities
         ]
         try:
             wire_bytes = CorePqZkp.prove_identity(
-                self.identity.callsign,
-                self.identity.serial_number,
                 int(self.identity.clearance_level),
-                self.identity.public_key_fingerprint,
+                bytes(self.identity.ring_secret_key or b""),
                 records,
                 int(claimed_min_clearance),
                 epoch_id,
@@ -243,7 +245,7 @@ class PqZkpIdentityVerifier:
             from production_gate import is_production
             _prod = is_production()
         except Exception:
-            _prod = False
+            _prod = True
         self.strict_pq = bool(strict_pq) or _prod
         self._epoch_nullifiers: Dict[bytes, Set[bytes]] = {}
         self._lock = threading.Lock()

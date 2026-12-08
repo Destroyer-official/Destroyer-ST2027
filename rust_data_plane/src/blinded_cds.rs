@@ -1,18 +1,18 @@
 //! Keyed-Blinded Cross-Domain Guard (Phase J - Agent 10)
 //! DoD 5200.01 / CNSSI 1253 Bell-LaPadula Multilevel Security (MLS) Model
 //!
-//! Evaluates Bell-LaPadula clearance dominance on SHA-256 hash-committed
+//! Evaluates Bell-LaPadula clearance dominance on SHA-384 hash-committed
 //! classification levels/compartments and matches prohibited exact tokens via
-//! keyed HMAC-SHA256 trapdoors without decrypting ciphertext payloads
+//! keyed HMAC-SHA384 trapdoors without decrypting ciphertext payloads
 //! (keyed HMAC matching only; not homomorphic encryption / FHE).
 
 use hmac::{Hmac, KeyInit, Mac};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha384};
 use std::collections::HashSet;
 use std::fmt;
 use subtle::ConstantTimeEq;
 
-type HmacSha256 = Hmac<Sha256>;
+type HmacSha384 = Hmac<Sha384>;
 
 /// DoD 5200.01 Classification / Clearance Levels
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -81,11 +81,11 @@ impl fmt::Display for BlindedCdsError {
 
 impl std::error::Error for BlindedCdsError {}
 
-/// Blinded Clearance Commitment
+/// Blinded Clearance Commitment (CNSA 2.0 SHA-384)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlindedClearanceToken {
-    pub level_commitment: [u8; 32],
-    pub compartment_commitment: [u8; 32],
+    pub level_commitment: [u8; 48],
+    pub compartment_commitment: [u8; 48],
     pub declared_level: u8,
     pub declared_compartments: u32,
     pub blinding_salt: [u8; 32],
@@ -93,17 +93,17 @@ pub struct BlindedClearanceToken {
 
 impl BlindedClearanceToken {
     pub fn create(level: SecurityLevel, compartments: u32, salt: [u8; 32]) -> Self {
-        let mut hasher_lvl = Sha256::new();
+        let mut hasher_lvl = Sha384::new();
         hasher_lvl.update(b"BLINDED_CDS_LEVEL_V1");
         hasher_lvl.update([level as u8]);
         hasher_lvl.update(salt);
-        let level_commitment: [u8; 32] = hasher_lvl.finalize().into();
+        let level_commitment: [u8; 48] = hasher_lvl.finalize().into();
 
-        let mut hasher_comp = Sha256::new();
+        let mut hasher_comp = Sha384::new();
         hasher_comp.update(b"BLINDED_CDS_COMPARTMENT_V1");
         hasher_comp.update(compartments.to_be_bytes());
         hasher_comp.update(salt);
-        let compartment_commitment: [u8; 32] = hasher_comp.finalize().into();
+        let compartment_commitment: [u8; 48] = hasher_comp.finalize().into();
 
         Self {
             level_commitment,
@@ -115,40 +115,40 @@ impl BlindedClearanceToken {
     }
 
     pub fn verify_commitment(&self) -> bool {
-        let mut hasher_lvl = Sha256::new();
+        let mut hasher_lvl = Sha384::new();
         hasher_lvl.update(b"BLINDED_CDS_LEVEL_V1");
         hasher_lvl.update([self.declared_level]);
         hasher_lvl.update(self.blinding_salt);
-        let expected_lvl: [u8; 32] = hasher_lvl.finalize().into();
+        let expected_lvl: [u8; 48] = hasher_lvl.finalize().into();
 
-        let mut hasher_comp = Sha256::new();
+        let mut hasher_comp = Sha384::new();
         hasher_comp.update(b"BLINDED_CDS_COMPARTMENT_V1");
         hasher_comp.update(self.declared_compartments.to_be_bytes());
         hasher_comp.update(self.blinding_salt);
-        let expected_comp: [u8; 32] = hasher_comp.finalize().into();
+        let expected_comp: [u8; 48] = hasher_comp.finalize().into();
 
         expected_lvl.ct_eq(&self.level_commitment).into()
             && expected_comp.ct_eq(&self.compartment_commitment).into()
     }
 }
 
-/// Cross-Domain Egress Attestation Token (Signed by Guard)
+/// Cross-Domain Egress Attestation Token (Signed by Guard via CNSA 2.0 SHA-384 / HMAC-SHA384)
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CdsEgressAttestation {
-    pub payload_sha256: [u8; 32],
+    pub payload_sha384: Vec<u8>,
     pub source_enclave_id: String,
     pub target_enclave_id: String,
     pub clearance_level: u8,
     pub timestamp_epoch_secs: u64,
-    pub guard_hmac_attestation: [u8; 32],
+    pub guard_hmac_attestation: Vec<u8>,
 }
 
 /// Blinded Cross-Domain Guard Engine
 pub struct BlindedCdsGuard {
     guard_id: String,
-    token_key: [u8; 32],
-    attestation_key: [u8; 32],
-    dirty_word_hashes: HashSet<[u8; 32]>,
+    token_key: [u8; 48],
+    attestation_key: [u8; 48],
+    dirty_word_hashes: HashSet<[u8; 48]>,
 }
 
 impl Drop for BlindedCdsGuard {
@@ -160,8 +160,8 @@ impl Drop for BlindedCdsGuard {
 }
 
 impl BlindedCdsGuard {
-    fn derive_subkey(domain: &[u8], master_key: &[u8; 32]) -> [u8; 32] {
-        let mut h = Sha256::new();
+    fn derive_subkey(domain: &[u8], master_key: &[u8; 32]) -> [u8; 48] {
+        let mut h = Sha384::new();
         h.update(domain);
         h.update(master_key);
         h.finalize().into()
@@ -187,23 +187,23 @@ impl BlindedCdsGuard {
     /// Register a prohibited dirty word / regex into the guard's blinded dictionary.
     pub fn add_prohibited_pattern(&mut self, pattern: &str) {
         let canonical = pattern.trim().to_lowercase();
-        let mut mac = HmacSha256::new_from_slice(&self.token_key).expect("HMAC-SHA256 valid key");
+        let mut mac = HmacSha384::new_from_slice(&self.token_key).expect("HMAC-SHA384 valid key");
         mac.update(canonical.as_bytes());
-        let hash: [u8; 32] = mac.finalize().into_bytes().into();
+        let hash: [u8; 48] = mac.finalize().into_bytes().into();
         self.dirty_word_hashes.insert(hash);
     }
 
     /// Compute blinded token for a word using the domain-separated token filter subkey.
-    pub fn blind_token(&self, word: &str) -> [u8; 32] {
+    pub fn blind_token(&self, word: &str) -> [u8; 48] {
         let canonical = word.trim().to_lowercase();
-        let mut mac = HmacSha256::new_from_slice(&self.token_key).expect("HMAC-SHA256 valid key");
+        let mut mac = HmacSha384::new_from_slice(&self.token_key).expect("HMAC-SHA384 valid key");
         mac.update(canonical.as_bytes());
         mac.finalize().into_bytes().into()
     }
 
     /// Scans a stream of blinded tokens without ever seeing plaintext words.
     /// Returns Ok(()) if no dirty words found, or Err with detected hash.
-    pub fn scan_blinded_tokens(&self, tokens: &[[u8; 32]]) -> Result<(), BlindedCdsError> {
+    pub fn scan_blinded_tokens(&self, tokens: &[[u8; 48]]) -> Result<(), BlindedCdsError> {
         for token in tokens {
             if self.dirty_word_hashes.contains(token) {
                 let hex_repr = hex::encode(&token[..8]);
@@ -255,7 +255,7 @@ impl BlindedCdsGuard {
         target_enclave: &str,
         source_token: &BlindedClearanceToken,
         target_token: &BlindedClearanceToken,
-        blinded_tokens: &[[u8; 32]],
+        blinded_tokens: &[[u8; 48]],
         payload_ciphertext: &[u8],
         timestamp_epoch_secs: u64,
     ) -> Result<CdsEgressAttestation, BlindedCdsError> {
@@ -265,31 +265,31 @@ impl BlindedCdsGuard {
         // 2. Blinded Dirty-Word Scan
         self.scan_blinded_tokens(blinded_tokens)?;
 
-        // 3. Compute ciphertext hash
-        let mut hasher = Sha256::new();
+        // 3. Compute ciphertext SHA-384 digest
+        let mut hasher = Sha384::new();
         hasher.update(payload_ciphertext);
-        let payload_sha256: [u8; 32] = hasher.finalize().into();
+        let payload_sha384: [u8; 48] = hasher.finalize().into();
 
-        // 4. Generate Guard HMAC Attestation under domain-separated attestation subkey
-        let mut mac = HmacSha256::new_from_slice(&self.attestation_key)
+        // 4. Generate Guard HMAC-SHA384 Attestation under domain-separated attestation subkey
+        let mut mac = HmacSha384::new_from_slice(&self.attestation_key)
             .map_err(|_| BlindedCdsError::AttestationVerificationFailed)?;
         mac.update(b"CDS_EGRESS_ATTESTATION_V2");
-        mac.update(&payload_sha256);
+        mac.update(&payload_sha384);
         mac.update(&(source_enclave.len() as u32).to_be_bytes());
         mac.update(source_enclave.as_bytes());
         mac.update(&(target_enclave.len() as u32).to_be_bytes());
         mac.update(target_enclave.as_bytes());
         mac.update(&[target_token.declared_level]);
         mac.update(&timestamp_epoch_secs.to_be_bytes());
-        let guard_hmac: [u8; 32] = mac.finalize().into_bytes().into();
+        let guard_hmac: [u8; 48] = mac.finalize().into_bytes().into();
 
         Ok(CdsEgressAttestation {
-            payload_sha256,
+            payload_sha384: payload_sha384.to_vec(),
             source_enclave_id: source_enclave.to_string(),
             target_enclave_id: target_enclave.to_string(),
             clearance_level: target_token.declared_level,
             timestamp_epoch_secs,
-            guard_hmac_attestation: guard_hmac,
+            guard_hmac_attestation: guard_hmac.to_vec(),
         })
     }
 
@@ -299,30 +299,33 @@ impl BlindedCdsGuard {
         attestation: &CdsEgressAttestation,
         payload_ciphertext: &[u8],
     ) -> Result<(), BlindedCdsError> {
-        if attestation.timestamp_epoch_secs == 0 {
+        if attestation.timestamp_epoch_secs == 0
+            || attestation.payload_sha384.len() != 48
+            || attestation.guard_hmac_attestation.len() != 48
+        {
             return Err(BlindedCdsError::AttestationVerificationFailed);
         }
-        let mut hasher = Sha256::new();
+        let mut hasher = Sha384::new();
         hasher.update(payload_ciphertext);
-        let actual_hash: [u8; 32] = hasher.finalize().into();
+        let actual_hash: [u8; 48] = hasher.finalize().into();
 
-        if !bool::from(actual_hash.ct_eq(&attestation.payload_sha256)) {
+        if !bool::from(actual_hash.ct_eq(attestation.payload_sha384.as_slice())) {
             return Err(BlindedCdsError::AttestationVerificationFailed);
         }
 
-        let mut mac = HmacSha256::new_from_slice(&self.attestation_key)
+        let mut mac = HmacSha384::new_from_slice(&self.attestation_key)
             .map_err(|_| BlindedCdsError::AttestationVerificationFailed)?;
         mac.update(b"CDS_EGRESS_ATTESTATION_V2");
-        mac.update(&attestation.payload_sha256);
+        mac.update(&attestation.payload_sha384);
         mac.update(&(attestation.source_enclave_id.len() as u32).to_be_bytes());
         mac.update(attestation.source_enclave_id.as_bytes());
         mac.update(&(attestation.target_enclave_id.len() as u32).to_be_bytes());
         mac.update(attestation.target_enclave_id.as_bytes());
         mac.update(&[attestation.clearance_level]);
         mac.update(&attestation.timestamp_epoch_secs.to_be_bytes());
-        let expected_hmac: [u8; 32] = mac.finalize().into_bytes().into();
+        let expected_hmac: [u8; 48] = mac.finalize().into_bytes().into();
 
-        if !bool::from(expected_hmac.ct_eq(&attestation.guard_hmac_attestation)) {
+        if !bool::from(expected_hmac.ct_eq(attestation.guard_hmac_attestation.as_slice())) {
             return Err(BlindedCdsError::AttestationVerificationFailed);
         }
 

@@ -99,7 +99,7 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
         return Err(());
     }
     let mut out = Vec::with_capacity((raw.len() / 4) * 3 - pad_count);
-    for (chunk_idx, chunk) in raw.chunks_exact(4).enumerate() {
+    for (chunk_idx, chunk) in raw.as_chunks::<4>().0.iter().enumerate() {
         let is_last = (chunk_idx + 1) * 4 == raw.len();
         let b0 = base64_val(chunk[0])?;
         let b1 = base64_val(chunk[1])?;
@@ -170,7 +170,7 @@ fn hex_decode_fixed(hex: &str, out: &mut [u8]) -> Result<(), CoreError> {
     if s.len() != out.len() * 2 {
         return Err(CoreError::Malformed);
     }
-    for (i, chunk) in s.as_bytes().chunks_exact(2).enumerate() {
+    for (i, chunk) in s.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let pair = core::str::from_utf8(chunk).map_err(|_| CoreError::Malformed)?;
         out[i] = u8::from_str_radix(pair, 16).map_err(|_| CoreError::Malformed)?;
     }

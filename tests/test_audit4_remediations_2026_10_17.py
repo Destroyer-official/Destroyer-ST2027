@@ -295,7 +295,7 @@ class TestA4WebConsole:
 
         handler2, wfile2 = _web_handler("POST", "/api/zeroize", {"confirm": "ZEROIZE-ALL"})
         handler2._handle_api_zeroize({"confirm": "ZEROIZE-ALL"})
-        assert _web_response(wfile2)["status"] in ("PURGE_COMPLETE", "PURGE_SIMULATED")
+        assert _web_response(wfile2)["status"] in ("PURGE_COMPLETE", "NO_VOLATILE_STATE_FOUND")
 
 
 class TestA4NetworkHardening:

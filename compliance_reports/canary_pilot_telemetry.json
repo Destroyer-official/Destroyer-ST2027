@@ -1,11 +1,11 @@
 {
-  "deployment_id": "CANARY-1791741392",
+  "deployment_id": "CANARY-1796747062",
   "standards": [
     "NIST SP 800-137 (ISCM)",
     "DoD cATO Active Cyber Defense",
     "NSA CNSA 2.0"
   ],
-  "timestamp_utc": "2026-10-11T17:56:32.250562+00:00",
+  "timestamp_utc": "2026-12-08T16:24:22.339139+00:00",
   "nodes": [
     "CANARY-ALPHA",
     "CANARY-BRAVO"

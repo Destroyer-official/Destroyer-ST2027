@@ -117,11 +117,11 @@ pub fn inspect_content_rtb(payload: &[u8]) -> Result<(), &'static str> {
         if low.is_ascii_alphanumeric() {
             norm.push(low);
             last_sep = false;
-        } else if matches!(low, b' ' | b'\t' | b'\r' | b'\n' | b'-' | b'_' | b'/' | b'.') {
-            if !last_sep {
-                norm.push(b' ');
-                last_sep = true;
-            }
+        } else if matches!(low, b' ' | b'\t' | b'\r' | b'\n' | b'-' | b'_' | b'/' | b'.')
+            && !last_sep
+        {
+            norm.push(b' ');
+            last_sep = true;
         }
     }
     const DIRTY_WORDS: [(&[u8], &str); 4] = [

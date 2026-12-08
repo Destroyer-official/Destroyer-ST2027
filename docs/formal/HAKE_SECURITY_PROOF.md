@@ -40,13 +40,28 @@ Let $\mathcal{H}$ be SHA-384, and $\text{HKDF}$ be $\text{HKDF-SHA384}$ per RFC 
 Let $\mathcal{E}$ be $\text{AES-256-GCM}$ per NIST SP 800-38D.
 
 #### Protocol Constants & Domain Separators
-$$\text{PROTOCOL\_NAME} = \text{"Noise\_XXhfs\_P384\_MLKEM1024\_MLDSA87\_AES256GCM\_SHA384"}$$
-$$\text{DOMAIN\_SIG\_RESPONDER} = \text{"ST2027-Noise-XXhfs-MLDSA87-v1-Responder\textbackslash{}0"}$$
-$$\text{DOMAIN\_SIG\_INITIATOR} = \text{"ST2027-Noise-XXhfs-MLDSA87-v1-Initiator\textbackslash{}0"}$$
+
+$$
+\text{PROTOCOL\_NAME} = \text{"Noise\_XXhfs\_P384\_MLKEM1024\_MLDSA87\_AES256GCM\_SHA384"}
+$$
+
+$$
+\text{DOMAIN\_SIG\_RESPONDER} = \text{"ST2027-Noise-XXhfs-MLDSA87-v1-Responder\textbackslash{}0"}
+$$
+
+$$
+\text{DOMAIN\_SIG\_INITIATOR} = \text{"ST2027-Noise-XXhfs-MLDSA87-v1-Initiator\textbackslash{}0"}
+$$
 
 #### Transcript Initialization
-$$h_0 = \mathcal{H}(\text{PROTOCOL\_NAME})$$
-$$ck_0 = h_0$$
+
+$$
+h_0 = \mathcal{H}(\text{PROTOCOL\_NAME})
+$$
+
+$$
+ck_0 = h_0
+$$
 
 ```
   Initiator (I)                                                 Responder (R)
@@ -130,7 +145,10 @@ The adversary $\mathcal{A}$ controls all communications on the wire (Dolev-Yao m
 5. $\text{Test}(sid)$: If session $sid$ is clean (uncompromised session and clean partner), toss a fair coin $b \in \{0, 1\}$. If $b = 1$, return true session keys; if $b = 0$, return uniform random keys of equal length.
 
 The adversary wins if it guesses $b$ with non-negligible advantage:
-$$\text{Adv}_{\mathcal{A}}^{\text{HAKE}} = \left| \Pr[\mathcal{A} \text{ outputs } b] - \frac{1}{2} \right|$$
+
+$$
+\text{Adv}_{\mathcal{A}}^{\text{HAKE}} = \left| \Pr[\mathcal{A} \text{ outputs } b] - \frac{1}{2} \right|
+$$
 
 ---
 
@@ -140,10 +158,20 @@ $$\text{Adv}_{\mathcal{A}}^{\text{HAKE}} = \left| \Pr[\mathcal{A} \text{ outputs
 *Conforming to NIST SP 800-227 and NIST SP 800-56C Rev 2.*
 
 Let $\text{KDF}(ss_{ecdh}, ss_{kem})$ be defined as:
-$$ck_1 = \text{HKDF-Extract}(ck_0, ss_{ecdh})$$
-$$ck_2 = \text{HKDF-Extract}(ck_1, ss_{kem})$$
+
+$$
+ck_1 = \text{HKDF-Extract}(ck_0, ss_{ecdh})
+$$
+
+$$
+ck_2 = \text{HKDF-Extract}(ck_1, ss_{kem})
+$$
+
 If $\text{HKDF-Extract}$ is modeled as a dual-PRF combiner (Bindel et al., PQCrypto 2019):
-$$\text{Adv}_{\mathcal{A}}^{\text{Comb}} \le \min\left( \text{Adv}_{\mathcal{A}}^{\text{CDH}}(\text{P-384}), \text{Adv}_{\mathcal{A}}^{\text{IND-CCA2}}(\text{ML-KEM-1024}) \right) + \text{negl}(\lambda)$$
+
+$$
+\text{Adv}_{\mathcal{A}}^{\text{Comb}} \le \min\left( \text{Adv}_{\mathcal{A}}^{\text{CDH}}(\text{P-384}), \text{Adv}_{\mathcal{A}}^{\text{IND-CCA2}}(\text{ML-KEM-1024}) \right) + \text{negl}(\lambda)
+$$
 
 **Proof:**
 Suppose an adversary $\mathcal{A}$ breaches session key confidentiality without breaking HKDF.
@@ -155,9 +183,17 @@ Suppose an adversary $\mathcal{A}$ breaches session key confidentiality without 
 *Collision resistance and session uniqueness.*
 
 The running transcript hash $h_i$ incorporates every byte transmitted over the wire:
-$$h_6 = \mathcal{H}(h_0 \parallel X \parallel ek_I \parallel Y \parallel ct_R \parallel c\_pk_R \parallel c\_sig_R \parallel c\_pk_I \parallel c\_sig_I)$$
+
+$$
+h_6 = \mathcal{H}(h_0 \parallel X \parallel ek_I \parallel Y \parallel ct_R \parallel c\_pk_R \parallel c\_sig_R \parallel c\_pk_I \parallel c\_sig_I)
+$$
+
 Since $\mathcal{H}$ is SHA-384, collision resistance implies that two sessions share the same transcript hash if and only if all ephemeral public keys, ciphertexts, and identity payloads are byte-identical:
-$$\Pr[\text{Collision}] \le \frac{q_H^2}{2^{384}}$$
+
+$$
+\Pr[\text{Collision}] \le \frac{q_H^2}{2^{384}}
+$$
+
 Because ephemeral keys $(X, ek_I)$ and $(Y, ct_R)$ are generated with fresh high-entropy random seeds ($>256$ bits of hardware entropy), the probability that two distinct honest sessions share transcript parameters is bounded by $2^{-256}$. This rules out replay attacks and cross-session key reflection. $\blacksquare$
 
 #### Lemma 3 (Mutual Entity Authentication via SIGMA-I)
@@ -168,7 +204,10 @@ Authentication in HAKE-2027 operates under the SIGMA-I (Sign-and-MAC-Initiator) 
 2. Initiator $I$ signs $( \text{DOMAIN\_SIG\_INITIATOR} \parallel h_4 )$.
 
 Both parties verify signatures before deriving the final transport keys:
-$$\text{Adv}_{\mathcal{A}}^{\text{Auth}} \le 2 \cdot \text{Adv}_{\mathcal{A}}^{\text{EUF-CMA}}(\text{ML-DSA-87}) + \text{Adv}_{\mathcal{A}}^{\text{AEAD}}(\text{AES-256-GCM}) + \text{negl}(\lambda)$$
+
+$$
+\text{Adv}_{\mathcal{A}}^{\text{Auth}} \le 2 \cdot \text{Adv}_{\mathcal{A}}^{\text{EUF-CMA}}(\text{ML-DSA-87}) + \text{Adv}_{\mathcal{A}}^{\text{AEAD}}(\text{AES-256-GCM}) + \text{negl}(\lambda)
+$$
 
 **Proof:**
 Suppose an adversary $\mathcal{A}$ impersonates Responder $R$ to Initiator $I$.

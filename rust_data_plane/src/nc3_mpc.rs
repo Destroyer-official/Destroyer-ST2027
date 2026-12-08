@@ -607,7 +607,8 @@ pub fn verify_threshold_mpc(
     }
 
     // Build certified roster lookup map (index -> (silo_id, Q_i, pinned ML-DSA-87 pk))
-    let mut roster_map: HashMap<u32, (&str, Vec<u8>, Option<Vec<u8>>)> =
+    type RosterEntry<'a> = (&'a str, Vec<u8>, Option<Vec<u8>>);
+    let mut roster_map: HashMap<u32, RosterEntry<'_>> =
         HashMap::with_capacity(sig.silo_roster.len());
     for r in &sig.silo_roster {
         let qb = hex_decode_bytes(&r.q_hex)?;

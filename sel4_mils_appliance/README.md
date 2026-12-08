@@ -56,13 +56,25 @@ The **seL4 MILS Appliance** enforces physical and mathematical isolation across 
 ### 1.1 Strict Mathematical Isolation Invariants
 
 1. **Zero RED-to-BLACK Channel (Non-Bypassability)**:
-   $$\text{Endpoints}(\text{RED}) \cap \text{Endpoints}(\text{BLACK}) = \emptyset$$
+
+$$
+\text{Endpoints}(\text{RED}) \cap \text{Endpoints}(\text{BLACK}) = \emptyset
+$$
+
    The seL4 capability system assigns zero shared memory and zero IPC notification endpoints between the RED domain and the BLACK domain. Under the seL4 kernel isolation proof and a verified `system.xml` capability configuration, direct data transmission between RED and BLACK is disallowed by construction.
 2. **Shared Memory Partitioning**:
-   $$\text{Map}(\text{RED}) \cap \text{Map}(\text{BLACK}) = \emptyset$$
+
+$$
+\text{Map}(\text{RED}) \cap \text{Map}(\text{BLACK}) = \emptyset
+$$
+
    RED maps only `red_crypto_ring`. BLACK maps only `crypto_black_ring`. No physical memory frame is simultaneously mapped into both domains.
 3. **Key Material Quarantine**:
-   $$\text{Map}(\text{crypto\_locked\_keys}) = \{\text{CRYPTO}\}$$
+
+$$
+\text{Map}(\text{crypto\_locked\_keys}) = \{\text{CRYPTO}\}
+$$
+
    Secret cryptographic keys exist solely within the locked memory region (`0x30000000`) of the CRYPTO domain with `cached="false"`. Neither RED nor BLACK possesses read or write capabilities to this memory.
 4. **Complete Mediation**:
    Every packet traversing from user to network (or network to user) is forced through the CRYPTO domain's cryptographic transformation pipeline.

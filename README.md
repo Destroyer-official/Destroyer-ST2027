@@ -25,6 +25,7 @@ Evaluation Status     : CONTROLLED PRE-EVALUATION ENGINEERING BASELINE (Software
 
 | Baseline | Scope & Engineering Changes | Control Authority |
 | :--- | :--- | :--- |
+| `Baseline 2027.2+` (`2026-12-08`) | Completed live two-terminal Stream (`192.168.31.182`, `Tamaraw-L=8`, Poisson pacing, signed `/rekey`, SHA-384 `/doc`, NSA RTB ingress block, NC3 gate) & Tor v3 (`ClientAuthV3`) verification; fixed `cmd_stream_node` signed `ML-DSA-87` `/rekey` and Tamaraw `L`-batch exit/EOF tail padding (`align_tamaraw_tail`), aligned `CorePqZkp` Ristretto255 FFI verifier, upgraded `blinded_cds` (`SHA-384`/`HMAC-SHA-384`), `CAExchange` (`AES-256-GCM`+`HKDF-SHA384`), witnessed key ceremony (`ML-DSA-87`), and WinSCard/OpenSC dual-token card-presence filtering (`verify_hardware_tokens.py`); normalized GitHub Markdown display math blocks across docs. | Pre-Evaluation Engineering Control Board |
 | `Baseline 2027.2+` (`607b792`) | Enforced universal `--production` CLI promotion & `reject_forbidden_cli` at dispatch (`main.rs`), fail-closed `dumps_suppressed` checks across 16+ secret-handling commands, Verify-Before-Decapsulate ordering in `kex-listen`, bounded non-symlink file I/O & `ct::ct_eq` root digest verification; added `cnsa2_policy_engine.py` 2027–2031 phase milestones & SP 800-208 firmware rules, `crypto_agility_2027.py` `AEADProvider`, `AES-256-GCM` across CJADC2/Onion/Multi-Device/TLS, `ENC_SHARE\x03` SHA-384 & audit HMAC-SHA384 upgrades, `Hkdf::<Sha384>`, web mTLS `do_GET()`, and `cargo deny check` across all 4 crates. | Pre-Evaluation Engineering Control Board |
 | `Baseline 2027.2` | Added `BP7AN1` anonymous DTN dead-drops, `STMIX1` 1..4-hop PQ mixnet, `PIRQ1`/`PIRR1` IT-XOR-PIR (`pir-pack`), Conflux `--tor-circuits 2..4` bridge, Windows OpenSSL 3.5.9 FIPS / `libykcs11.dll` / `SoftHSM2` lab boundary docs, and MIL-STD-961E VCRM, Order of Precedence & Acronyms appendix. | Pre-Evaluation Engineering Control Board |
 
@@ -97,7 +98,7 @@ Every security control in ST2027 is documented below by layer: **what is impleme
 | **6** | **CNSA 2.0 AEAD Record Layer, Whitening & Nonce Durability** | `rust_data_plane/src/aead.rs`, `frame.rs`, `pad.rs`, `cnsa_crypto_gateway.py` (`AES-256-GCM`, `STSTATE3` `328B` + `.seqlog`) | Non-CNSA ciphers violate cipher uniformity, random 96-bit GCM nonces face collision bounds, unpersisted counters reuse nonces after crashes, and cleartext headers reveal sequence/control types. Native Rust structurally excludes ChaCha20/Poly1305, reserves monotonic `seq` in HMAC-SHA384 `STSTATE3` + `fs2` lock **before** sealing (`Uint64BE(seq) \|\| dir \|\| 0`), masks the 11B header using `SHA384(hp_key \|\| tag)` (authenticating *unmasked* AAD), and pads cells to `{256, 512, 1232}`B quanta. | Python envelopes rely on `fsync`-persisted SQLite `gcm_nonce_ledger.db`; protection against disk-image rollback across reboots requires Layer 3 TPM 2.0 NV counters. |
 | **7** | **Anti-Replay Window, Anti-DoS & Constant-Time Ops** | `rust_data_plane/src/replay.rs` (RFC 6479 1024-pkt circular bitmap), `cookie.rs`, `ct.rs`, `net.rs`, `tests/dudect_ct.rs` | Naive replay windows corrupted by unauthenticated packets enable trivial DoS, stateful handshakes suffer CPU exhaustion from `ML-KEM` floods, error replies aid RF/network scanning, and secret-dependent branches leak keys. Decoupling `check(S)` before AEAD from `mark(S)` post-GHASH stops window spoofing; stateless HMAC cookies block floods before RAM allocation; silent drops emit zero ICMP/RST probes; and branchless `ct.rs` passes DudeCT $\|t\| < 4.5$. | DudeCT detects timing variance over sample sweeps cleanly in CI, not a formal microarchitectural hardware guarantee. |
 | **8** | **Metadata Defense, Embedded Tor v3, Mixnet, DTN & PIR** | `tor_transport/src/main.rs` (`arti-client 0.48.0`, `ClientAuthV3`, `vanguards = Full`, `--tor-circuits 1..4`), `shaper.rs`, `mixnet.rs` (`STMIX1`), `dtn_bundle.rs` (`BP7AN1`), `pir.rs` | External Tor SOCKS5 ports risk localhost leaks and disk key traces; standard KEX/typing leaks traffic bursts and keystroke cadence (Song et al.); single Tor circuits correlate under flow bursts; and board downloads expose message index. In-process stdin/stdout Arti keeps keys RAM-only; `496B` Tamaraw cells pace KEX from byte 0; FIFO keystroke decoupling + Poisson chaff mask local patterns; `--tor-circuits 2..4` stripes across isolated circuits; `STMIX1` (`32 KiB`) + `BP7AN1` (`>=16 KiB` IK-CCA) decouple async delivery; and `2..8`-mirror IT-XOR-PIR hides read indices. | Bounded by the Anonymity Trilemma: low-latency bidirectional transport cannot defeat an omniscient GPA watching both endpoints; async `STMIX1`/IT-PIR secrecy needs independent live mix cover and $\ge 2$ non-colluding mirrors. |
-| **9** | **Cross-Domain Diodes, RED/BLACK Binding & MLS Guard** | `rust_data_plane/src/diode.rs`, `fec.rs` (Cauchy-RS over $GF(2^8)$, $K=8, M=4$), `ts_hw_layer.py` (`verify_red_black`), `blinded_cds.rs`, `cjadc2_blinded_guard.py` | Bidirectional TCP links permit reverse command/exfiltration paths back into a higher-classification enclave, wildcard binds (`0.0.0.0`/`::`) mix cleartext RED and external BLACK networks, and standard proxies decrypt payloads at boundaries. Simplex write-only sockets (`SO_RCVBUF=0`) + Cauchy-RS FEC reconstruct exact files from any $K$ of $K+M$ frames (up to 33.3% loss) with zero reverse ACK packets; RED/BLACK adapter checks enforce NIC separation; and `blinded_cds` evaluates hash-committed Bell-LaPadula dominance + keyed HMAC-SHA256 trapdoor word filters without payload decryption. | Physical unidirectionality strictly requires single-strand optical diode hardware; `blinded_cds.rs` uses keyed HMAC exact-token matching (not FHE). |
+| **9** | **Cross-Domain Diodes, RED/BLACK Binding & MLS Guard** | `rust_data_plane/src/diode.rs`, `fec.rs` (Cauchy-RS over $GF(2^8)$, $K=8, M=4$), `ts_hw_layer.py` (`verify_red_black`), `blinded_cds.rs`, `cjadc2_blinded_guard.py` | Bidirectional TCP links permit reverse command/exfiltration paths back into a higher-classification enclave, wildcard binds (`0.0.0.0`/`::`) mix cleartext RED and external BLACK networks, and standard proxies decrypt payloads at boundaries. Simplex write-only sockets (`SO_RCVBUF=0`) + Cauchy-RS FEC reconstruct exact files from any $K$ of $K+M$ frames (up to 33.3% loss) with zero reverse ACK packets; RED/BLACK adapter checks enforce NIC separation; and `blinded_cds` evaluates hash-committed Bell-LaPadula dominance + keyed HMAC-SHA-384 (`48`-byte token) trapdoor word filters without payload decryption. | Physical unidirectionality strictly requires single-strand optical diode hardware; `blinded_cds.rs` uses keyed HMAC exact-token matching (not FHE). |
 | **10** | **Active Defense, Tamper-Evident Audit, Supply Chain & Purge** | `rust_data_plane/src/acd.rs`, `zero_trust.rs`, `purge.rs`, `bin/verify_binaries.rs`, `audit_logging_system.py`, `scripts/verify_reproducible_build.py`, `scripts/audit_pins.py` | Unsigned native DLLs subvert Python crypto gates at startup, plain log files allow silent truncation after compromise, and `unlink()` leaves key blocks on disk. `verify-binaries` verifies SHA-384/SHA3-512 digests out-of-process alongside Ed25519 pins (`dependency_security_verifier.py`); `audit_logging_system.py` chains SHA3-256 digests with a keyed `.anchor` HMAC; ACD escalates replay/cookie anomalies through throttle/quarantine/ejection; and `purge.rs` performs NIST SP 800-88 3-pass wipe + `sync_all` + unlink plus ANSI `\x1b[2J\x1b[3J\x1b[H` console clear. | Software overwrite cannot reach SSD/NVMe controller wear-leveled spare blocks without hardware NVMe cryptographic erase; CI audits verify software pins/tests, not external ATO. |
 
 ---
@@ -194,7 +195,7 @@ ST2027 includes 12 modular defense subsystems spanning hardware custody, combine
 | **G** | **Asynchronous DTN & 0-RTT Mesh** | RFC 9171 Bundle Protocol v7 (`BP7PQC`) & Key-Private sealed-sender (`BP7AN1`, `>=16 KiB` buckets) 0-RTT `ML-KEM-1024` + `ML-DSA-87` envelopes for disrupted links. | [`rust_data_plane/src/dtn_bundle.rs`](rust_data_plane/src/dtn_bundle.rs)<br>[`network/dtn_mesh_router.py`](network/dtn_mesh_router.py) | `pytest tests/test_dtn_zero_rtt_mesh.py` |
 | **H** | **Ring-Signature Identity (`bLSAG`)** | Classical Ristretto255 `bLSAG` anonymous ring signatures with epoch nullifiers (`IS_POST_QUANTUM == false`; `verify_strict_pq()` refuses fail-closed until a PQ STARK/MPCitH prover is integrated). | [`rust_data_plane/src/pq_zkp.rs`](rust_data_plane/src/pq_zkp.rs)<br>[`identity/pq_zkp_verifier.py`](identity/pq_zkp_verifier.py) | `pytest tests/test_pq_zkp_identity.py` |
 | **I** | **Tactical SDR DSSS Baseband Codec** | Baseband `cf32`/`cs16` I/Q synthesis & despreading using Barker-13 sync + LFSR/Gold DSSS ($N \in \{127..1023\}$) + RRC pulse shaping ($\alpha=0.35$); requires external USRP/HackRF hardware. | [`rust_data_plane/src/sdr_dsss.rs`](rust_data_plane/src/sdr_dsss.rs)<br>[`tactical_sdr_controller.py`](tactical_sdr_controller.py) | `pytest tests/test_sdr_dsss_waveforms.py` |
-| **J** | **Keyed HMAC-Blinded CDS Guard** | Evaluates Bell-LaPadula clearance dominance on SHA-256 hash-committed labels/compartments and matches prohibited dictionary tokens via keyed HMAC-SHA256 trapdoors (not FHE or regex). | [`rust_data_plane/src/blinded_cds.rs`](rust_data_plane/src/blinded_cds.rs)<br>[`cjadc2_blinded_guard.py`](cjadc2_blinded_guard.py) | `pytest tests/test_blinded_cross_domain_guard.py` |
+| **J** | **Keyed HMAC-Blinded CDS Guard** | Evaluates Bell-LaPadula clearance dominance on SHA-384 hash-committed labels/compartments and matches prohibited dictionary tokens via keyed HMAC-SHA-384 (`48`-byte) trapdoors (not FHE or regex). | [`rust_data_plane/src/blinded_cds.rs`](rust_data_plane/src/blinded_cds.rs)<br>[`cjadc2_blinded_guard.py`](cjadc2_blinded_guard.py) | `pytest tests/test_blinded_cross_domain_guard.py` |
 | **K** | **Deductive Formal Code Contracts** | Kani/CBMC bounded harnesses (`rust_data_plane/tests/kani_harness.rs`), Z3 SMT contract verifier (`verify_mathematical_contracts.py`), and `formal_proofs.rs` invariant checks. | [`rust_data_plane/src/formal_proofs.rs`](rust_data_plane/src/formal_proofs.rs)<br>[`scripts/verify_mathematical_contracts.py`](scripts/verify_mathematical_contracts.py) | `pytest tests/test_formal_code_contracts.py` |
 | **L** | **Free-Space Optical (FSO) Codec** | Software rateless Luby Transform (`FountainPacket`) visual/optical framing + CRC-32 + LFSR (`0x80000057`) DC-balancing scrambler; physical TEMPEST attenuation requires accredited shielded optics. | [`rust_data_plane/src/fso_transceiver.rs`](rust_data_plane/src/fso_transceiver.rs)<br>[`hardware/visual_airgap_diode.py`](hardware/visual_airgap_diode.py) | `pytest tests/test_visual_airgap_transceiver.py` |
 
@@ -230,7 +231,9 @@ The ST2027 cryptographic architecture adheres strictly to the **NSA Commercial N
   Let $R_q = \mathbb{Z}_q[X]/(X^n + 1)$ denote the cyclotomic polynomial ring where degree $n = 256$ and prime modulus $q = 3329$. Let module rank $k = 4$.
   Centered binomial error distribution $\beta_\eta$ of parameter $\eta = 2$ samples polynomials $f(X) = \sum_{i=0}^{255} f_i X^i$ where:
 
-  $$f_i = \sum_{j=1}^{\eta} (a_j - b_j), \quad a_j, b_j \leftarrow_{\text{R}} \{0, 1\}$$
+$$
+f_i = \sum_{j=1}^{\eta} (a_j - b_j), \quad a_j, b_j \leftarrow_{\text{R}} \{0, 1\}
+$$
 
   The Module Learning With Errors ($\text{M-LWE}_{k, q, \eta}$) problem requires distinguishing pairs $(\mathbf{A}, \mathbf{A}\mathbf{s} + \mathbf{e})$ from uniform random pairs $(\mathbf{A}, \mathbf{u})$ over $R_q^{k \times k} \times R_q^k$, where secret vector $\mathbf{s} \leftarrow \beta_{\eta}^k$ and error vector $\mathbf{e} \leftarrow \beta_{\eta}^k$.
 
@@ -253,6 +256,7 @@ The ST2027 cryptographic architecture adheres strictly to the **NSA Commercial N
 $$
 \mathcal{H}_{\text{SVP}}(\beta) \approx 2^{0.292 \beta - o(\beta)} \text{ classical operations}
 $$
+
   Against quantum sieving algorithms, the security level exceeds $\beta \ge 850$, corresponding to $>2^{128}$ quantum gates and $>2^{256}$ classical gate operations, satisfying NIST Category 5 requirements.
 
 ---
@@ -267,7 +271,9 @@ To hedge against mathematical vulnerabilities in emerging post-quantum lattice p
 $$
 y^2 \equiv x^3 - 3x + b \pmod p
 $$
+
   where the NIST prime modulus $p$ is defined as:
+
 $$
 p = 2^{384} - 2^{128} - 2^{96} + 2^{32} - 1
 $$
@@ -316,9 +322,11 @@ Component pairing aligned with **CNSA 2.0 Level-5** (`SecP384r1MLKEM1024`; **IET
 #### Dual-PRF Security Reduction Theorem
 
 **Theorem (Hybrid Combiner IND-CCA2 Security):** Let $\mathcal{H} = \text{HKDF-Extract}$ be modeled as a dual pseudorandom function (dual-PRF). For any polynomial-time adversary $\mathcal{A}$ attacking the hybrid key exchange scheme:
+
 $$
 \mathbf{Adv}_{\text{Hybrid}}^{\text{IND-CCA2}}(\mathcal{A}) \le \min\left( \mathbf{Adv}_{\text{P384}}^{\text{CDH}}(\mathcal{A}_{\text{class}}), \mathbf{Adv}_{\text{ML-KEM-1024}}^{\text{IND-CCA2}}(\mathcal{A}_{\text{quant}}) \right) + \mathbf{Adv}_{\text{HKDF}}^{\text{dual-PRF}}(\mathcal{B})
 $$
+
 *Proof Outline:* If an adversary breaks the confidentiality of $K_{\text{session}}$, they must distinguish the output of $\text{HKDF-Extract}$ from uniform random. Since the input key material is $ss_{\text{ecdh}} \mathbin{\Vert} ss_{\text{kem}}$, by the dual-PRF property of HKDF, as long as *at least one* of $ss_{\text{ecdh}}$ or $ss_{\text{kem}}$ is computationally indistinguishable from uniform, the resulting pseudorandom key (PRK) remains statistically close to uniform, and all derived session keys maintain indistinguishability under chosen-ciphertext attack.
 
 ---
@@ -423,6 +431,7 @@ AES-256-GCM fails catastrophically if a nonce is repeated under the same key: tw
 $$
 IV_{96} = \mathrm{Uint64BE}(\mathrm{seq}) \mathbin{\Vert} \text{DirectionByte}_8 \mathbin{\Vert} 0x000000_{24}
 $$
+
   where `DIR_SEND = 0x00` and `DIR_RECV = 0x01`, and `seq` is reserved strictly monotonically before encryption via HMAC-SHA384-authenticated state (`STSTATE3`, 328 bytes), append-only `.seqlog` journaling, and optional hardware TPM 2.0 NV counters (`P2P_TPM_NV_INDEX`).
 
 - **Python Orchestration Durable Nonce Layout ([`cnsa_crypto_gateway.py`](cnsa_crypto_gateway.py)):**
@@ -430,6 +439,7 @@ $$
 $$
 IV_{96} = \text{FixedKeyBoundContext}_{32} \mathbin{\Vert} \mathrm{Uint32BE}(\text{durable\_epoch}) \mathbin{\Vert} \mathrm{Uint32BE}(\text{seq})
 $$
+
   backed by an `fsync`-persisted SQLite monotonic epoch ledger (`gcm_nonce_ledger.db`) across process restarts and forks (plus XAES-256-GCM domain separation).
 
 - **Mathematical Nonce Collision Proof:**
@@ -438,10 +448,13 @@ $$
 $$
 \forall i, j \in \{0, 1, \dots, N_{\max}\}, \; i \ne j \implies \mathrm{Uint64BE}(i) \ne \mathrm{Uint64BE}(j) \implies IV_i \ne IV_j
 $$
+
   Furthermore, across full-duplex communication channels:
+
 $$
 \text{DIR\_SEND} = 0x00 \ne 0x01 = \text{DIR\_RECV} \implies IV_{\text{send}} \cap IV_{\text{recv}} = \emptyset
 $$
+
   Therefore, the collision probability under single-direction counter invariants is zero ($P(\text{Nonce Collision}) = 0$). This eliminates the birthday-bound vulnerability of purely random 96-bit nonces ($P(\text{Collision}) \approx m^2 / 2^{97}$). When sequence space exhausts or the monotonic ledger detects rollback, the gate latches closed fail-closed.
 
 ---
@@ -456,6 +469,7 @@ For unidirectional optical data diodes and simplex tactical channels where rever
 $$
 p(X) = X^8 + X^4 + X^3 + X^2 + 1 \quad (\text{hex: } 0x11D)
 $$
+
   Field multiplication $a \otimes b$ and inversion $a^{-1}$ are computed in constant time using log/antilog tables or branchless carry-less multiplication (`CLMUL` / `pmull`).
 
 - **Cauchy Generator Matrix Construction:**
@@ -466,7 +480,9 @@ $$
 $$
 A_{i, j} = \frac{1}{x_i \oplus y_j}, \quad i \in \{0, \dots, M-1\}, \; j \in \{0, \dots, K-1\}
 $$
+
   The systematic generator matrix $\mathbf{G} \in \mathrm{GF}(2^8)^{N \times K}$ is:
+
 $$
 \mathbf{G} = \begin{bmatrix} \mathbf{I}_K \\ \mathbf{A} \end{bmatrix}
 $$
@@ -477,10 +493,13 @@ $$
 $$
 \det(\mathbf{A}_{\text{sub}}) = \frac{\prod_{i < i' \in I} (x_i \oplus x_{i'}) \prod_{j < j' \in J} (y_j \oplus y_{j'})}{\prod_{i \in I, j \in J} (x_i \oplus y_j)}
 $$
+
   Because all $\{x_i\}$ are pairwise distinct, all $\{y_j\}$ are pairwise distinct, and $X \cap Y = \emptyset$, every factor in the numerator is non-zero, and every denominator term is non-zero and finite. Consequently:
+
 $$
 \det(\mathbf{A}_{\text{sub}}) \ne 0
 $$
+
   **MDS Property:** Every $K \times K$ submatrix of $\mathbf{G}$ is non-singular. The receiver can reconstruct the complete original $K$ data blocks from *any* $K$ received blocks out of the $N = 12$ transmitted blocks via Gauss-Jordan matrix inversion over $\mathrm{GF}(2^8)$, tolerating up to $M = 4$ arbitrary dropped frames ($33.3\%$ packet erasure rate).
 
 ---
@@ -505,10 +524,13 @@ $$
 $$
 P(S = s \mid S_1 = s_1) = \frac{P(S_1 = s_1 \mid S = s) \cdot P(S = s)}{P(S_1 = s_1)} = \frac{2^{-256} \cdot P(S = s)}{2^{-256}} = P(S = s)
 $$
+
   Therefore, conditional entropy satisfies:
+
 $$
 H(S \mid S_1) = H(S) \iff I(S; S_1) = 0
 $$
+
   An adversary possessing Officer 1's smartcard gains zero Shannon mutual information regarding $S$; secrecy is information-theoretic ($I(S; S_1) = 0$) against any adversary restricted to one share.
 
 - **Temporal Hardware Window Verification:**
@@ -530,6 +552,7 @@ All secret-dependent comparisons (MAC tags, cryptographic keys, authentication t
 $$
 \mathrm{ct\_eq}(\mathbf{a}, \mathbf{b}) = 1 - \left( \left( \bigvee_{i=0}^{n-1} (a_i \oplus b_i) \right) \gg 7 \right)
 $$
+
   Executed with branchless SIMD or bitwise arithmetic; zero execution branches depend on secret operands.
 
 - **DudeCT Welch's $t$-Test Hypothesis Formulation:**
@@ -539,10 +562,13 @@ $$
 $$
 t = \frac{\bar{X}_0 - \bar{X}_1}{\sqrt{\frac{s_0^2}{n_0} + \frac{s_1^2}{n_1}}}
 $$
+
   Degrees of freedom $\nu$ are estimated via the Welch-Satterthwaite equation:
+
 $$
 \nu \approx \frac{\left( \frac{s_0^2}{n_0} + \frac{s_1^2}{n_1} \right)^2}{\frac{(s_0^2 / n_0)^2}{n_0 - 1} + \frac{(s_1^2 / n_1)^2}{n_1 - 1}}
 $$
+
   **Decision Rule:**
 
 - If $|t| < 4.5$: No statistically significant timing difference was detected at the $4.5\sigma$ Welch threshold over $N$ samples (empirical leakage regression passes; failing to reject $H_0$ is a statistical screen, not a formal proof of zero hardware leakage).
@@ -593,10 +619,13 @@ In 2001, Song, Wagner, and Tian demonstrated that interactive encrypted connecti
 $$
 f(t) = \lambda e^{-\lambda t}, \quad t \ge 0
 $$
+
 where $\lambda = 1000 / \text{interval}$ (mean frequency $\lambda$ Hz). Because exponential inter-arrivals satisfy the strict memoryless property:
+
 $$
 P(T > t + s \mid T > s) = P(T > t)
 $$
+
 an external adversary observing packet departure events learns zero statistical information about when the next packet will be emitted or whether a packet contains encrypted payload data or CSPRNG chaff.
 
 - **Chaff Injection (`FTYPE_CHAFF`):** If no operator keystrokes or data frames are queued when the tick fires, a fixed-quantum pseudorandom chaff frame (Type `0xFF`) is encrypted and transmitted (`1232B` UDP datagram / `496B` Tor-cell stream frame).
@@ -1271,7 +1300,7 @@ For full architectural traceability across all tracked crates, Python subsystems
   - *Wire Framing, AEAD, Anti-Replay & Anti-DoS:* `aead.rs` (`AES-256-GCM` + `STSTATE3` 328B monotonic state + tag-derived header whitening), `frame.rs` (`FRAME_QUANTA` `{256, 512, 1232}`B wire parser/encoder), `pad.rs` (quantum padding), `fragment.rs` (`ZGDP_FRAG` payload chunking/reassembly), `session.rs` (post-handshake record transport session), `pipeline.rs` (chained encryption/auth pipeline), `replay.rs` (RFC 6479 1024-packet circular bitmask), `cookie.rs` (stateless HMAC micro-PoW DoS gate), `ct.rs` (branchless constant-time equality/select), `nostd_microcore.rs` (`#![no_std]` zero-heap stack-allocated frame/secret primitives).
   - *Metadata Defense, Anonymity & Disrupted Links:* `pacing.rs` & `chaff.rs` (high-resolution tick pacing & `0xFF` chaff generation), `shaper.rs` (`TamarawShaper` fixed-cell padding & burst smoothing), `stream_transport.rs` (framed TCP/IPC transport with paced KEX from byte 0), `net.rs` (silent-drop UDP socket ingestion), `chameleon.rs` (WebRTC RTP/Opus & QUIC v2 traffic encapsulation), `dtn_bundle.rs` (RFC 9171 `BP7PQC` 0-RTT & `BP7AN1` Key-Private sealed-sender DTN), `mixnet.rs` (`STMIX1` 1..4-hop Sphinx/Outfox Poisson mixnet + SHA-384 replay DB), `pir.rs` (`PIRQ1`/`PIRR1` 2..8-mirror Information-Theoretic XOR-PIR), `diode.rs` & `fec.rs` (simplex UDP optical framing + Cauchy-Reed-Solomon MDS FEC over $GF(2^8)$).
   - *Hardware Custody, Memory Hardening & Attestation:* `tpm_nv.rs` (`TPM2_Seal`/PCR `[0,1,2,3,7]` + NV index monotonic counter + Win32 TBS probes), `hardware_enclave.rs` (hardware silicon trust-anchor abstractions), `keystore.rs` (at-rest key store + Win32 owner SID & DACL verification), `memlock.rs` (`VirtualLock`/`mlock` `LockedKey32` guards), `memory_guard.rs` (`ZeroizeOnDrop` & protected allocations), `os_hardening.rs` (crash-dump suppression + ACG/dynamic-code prohibition), `purge.rs` (NIST SP 800-88 Rev 2 3-pass overwrite + `sync_all` + unlink), `attest.rs` (RATS RFC 9334 enrollment-bound quote verifier).
-  - *Command, Cross-Domain, Cyber Defense & Auxiliary Engines:* `nc3.rs` (dual-smartcard `ST-EAM-HW2` TPI authorization/verification), `nc3_mpc.rs` ($t$-of-$n$ `FROST_P384_V2` / Schnorr + `ML-DSA-87` threshold quorum), `pq_zkp.rs` (classical Ristretto255 `bLSAG` anonymous tier ring signatures; `IS_POST_QUANTUM == false`), `blinded_cds.rs` (Bell-LaPadula MLS dominance + keyed HMAC-SHA256 trapdoor word filter), `cot.rs` (MIL-STD-6090 Cursor-on-Target / Blue Force Tracking), `mmhs.rs` (MIL-STD-6040 precedence & caveats), `ptt.rs` (quantized tactical voice burst framing), `doc_transfer.rs` (authenticated `FTYPE_DOC` transfer with SHA-384 verification), `acd.rs` (Active Cyber Defense triggers & graduated quarantine), `zero_trust.rs` (NIST SP 800-207 scoring + classification dominance), `sdr_dsss.rs` (software baseband `cf32`/`cs16` DSSS I/Q synthesis/despreading), `fso_transceiver.rs` (software Luby Transform visual framing + CRC-32 + LFSR `0x80000057`).
+  - *Command, Cross-Domain, Cyber Defense & Auxiliary Engines:* `nc3.rs` (dual-smartcard `ST-EAM-HW2` TPI authorization/verification), `nc3_mpc.rs` ($t$-of-$n$ `FROST_P384_V2` / Schnorr + `ML-DSA-87` threshold quorum), `pq_zkp.rs` (classical Ristretto255 `bLSAG` anonymous tier ring signatures; `IS_POST_QUANTUM == false`), `blinded_cds.rs` (Bell-LaPadula MLS dominance + keyed HMAC-SHA-384 trapdoor word filter), `cot.rs` (MIL-STD-6090 Cursor-on-Target / Blue Force Tracking), `mmhs.rs` (MIL-STD-6040 precedence & caveats), `ptt.rs` (quantized tactical voice burst framing), `doc_transfer.rs` (authenticated `FTYPE_DOC` transfer with SHA-384 verification), `acd.rs` (Active Cyber Defense triggers & graduated quarantine), `zero_trust.rs` (NIST SP 800-207 scoring + classification dominance), `sdr_dsss.rs` (software baseband `cf32`/`cs16` DSSS I/Q synthesis/despreading), `fso_transceiver.rs` (software Luby Transform visual framing + CRC-32 + LFSR `0x80000057`).
 - **`tor_transport/src/main.rs`:** Embedded `arti-client 0.48.0` privilege-separated Tor v3 bridge over anonymous `stdin`/`stdout` IPC with `ArtiEphemeralKeystore`, `ClientAuthV3` Restricted Discovery, `vanguards = Full`, `--tor-circuits 1..4` Conflux multipath striping, and pluggable transport (`obfs4`/`webtunnel`) support.
 - **`ts_rt/src/lib.rs`:** Native C-ABI volatile-memory security cdylib (`ts_rt.dll` / `libts_rt.so`) providing `VirtualLock`/`mlock`, DPAPI `CryptProtectMemory`, `PAGE_GUARD` allocations, multi-pass wipe with compiler fences, and branchless `tsrt_ct_equal`.
 
@@ -1988,7 +2017,7 @@ The platform includes automated verification suites across Python, native Rust (
 python -m pytest tests/ -q -m "not live"
 python -m pytest tests/ -q -m live
 
-# 2. Native Rust Data-Plane & Tor Transport Bridge Suites (359 pure-Rust --no-default-features tests on Windows: 295 lib + 12 dudect_ct + 49 kani_harness + 2 MTU + 1 doctest; 9 tor_transport tests; plus cargo-deny advisory/license gates):
+# 2. Native Rust Data-Plane & Tor Transport Bridge Suites (358 pure-Rust --no-default-features tests in --lib --tests: 295 lib + 12 dudect_ct + 49 kani_harness + 2 MTU; 9 tor_transport tests; plus cargo-deny advisory/license gates; see test-results/TEST_AND_BUILD_REPORT.md):
 cargo clippy --all-targets --manifest-path rust_data_plane/Cargo.toml -- -D warnings
 cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features
 cargo clippy --all-targets --manifest-path tor_transport/Cargo.toml -- -D warnings

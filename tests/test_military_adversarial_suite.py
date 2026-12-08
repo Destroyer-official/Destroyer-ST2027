@@ -181,9 +181,8 @@ def trial_2_ciphertext_tampering_resistance():
     print("critical bits in the command payload and authentication tag.")
 
     ca = CAExchange(secure_exchange=True)
-    # Derive an authentic 256-bit exchange key
-    ca.exchange_key = secrets.token_bytes(32)
-    ca.xchacha_cipher.rotate_key(ca.exchange_key)
+    # Derive an authentic 256-bit CNSA 2.0 AES-256-GCM exchange key
+    ca.rotate_exchange_key(secrets.token_bytes(32))
 
     classified_command = b"FLASH_DEFCON1_AUTHORIZE_INTERCEPTOR_GRID_ALPHA9_DEPLOY"
     associated_data = b"NORAD_CHEYENNE_MOUNTAIN_ORIGIN"

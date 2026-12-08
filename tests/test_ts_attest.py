@@ -44,9 +44,14 @@ def test_live_roundtrip_signed_unhealthy_verdict(monkeypatch, tmp_path):
         res = ta.appraise_evidence(env, nonce, trusted_keys=enrolled)
         # This dev box is unenforced: the verdict must be VALIDLY SIGNED
         # but UNHEALTHY, with exact reasons — origin and posture separated.
+        expected_healthy, expected_reasons = ta.evaluate_policy(env["posture"])
         assert res.healthy is False
-        assert res.reasons, "unhealthy verdict must enumerate reasons"
-        assert any("secure-boot" in r for r in res.reasons)
+        assert res.healthy == expected_healthy
+        assert res.reasons == expected_reasons
+        if env["posture"].get("secure_boot") is not True:
+            assert any("secure-boot" in r for r in res.reasons)
+        if env["posture"].get("hvci_running") is not True:
+            assert any("hvci" in r for r in res.reasons)
     finally:
         try:
             h = cng.open_platform_provider()
@@ -70,7 +75,10 @@ def test_tampered_evidence_rejected(monkeypatch):
     try:
         env = ta.produce_evidence(nonce, key_name)
         enrolled = {key_name: env["pub"]}
-        env["posture"] = dict(env["posture"], secure_boot=True)  # forgery attempt
+        env["posture"] = dict(
+            env["posture"],
+            secure_boot=not bool(env["posture"].get("secure_boot")),
+        )  # forgery attempt (guaranteed mutation regardless of host SecureBoot state)
         with pytest.raises(ta.AttestError):
             ta.appraise_evidence(env, nonce, trusted_keys=enrolled)
         with pytest.raises(ta.AttestError):  # wrong challenge nonce

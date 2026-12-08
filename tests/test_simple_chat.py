@@ -17,11 +17,6 @@ import simple_chat_implementation as sci
 from network.session_manager import SessionContext
 
 
-@pytest.fixture
-def anyio_backend():
-    return 'asyncio'
-
-
 def test_ddil_queue_does_not_fabricate_outer_aead_tag():
     class _Mesh:
         def __init__(self):
@@ -40,8 +35,18 @@ def test_ddil_queue_does_not_fabricate_outer_aead_tag():
     assert mesh.calls[0]["ciphertext_bytes"] == b"double-ratchet-message"  # nosec: B101
 
 
-@pytest.mark.anyio
-async def test_simple_chat_loopback_session():
+def test_simple_chat_loopback_session(monkeypatch):
+    monkeypatch.setenv("P2P_ALLOW_TOFU_BUNDLE", "1")
+    sci._session_manager_singleton = None
+    sci.active_connections.clear()
+    try:
+        asyncio.run(_run_simple_chat_loopback_session())
+    finally:
+        sci._session_manager_singleton = None
+        sci.active_connections.clear()
+
+
+async def _run_simple_chat_loopback_session():
     # Create an in-memory loopback pipe using asyncio.open_connection
     server_session = None
 

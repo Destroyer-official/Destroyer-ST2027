@@ -842,5 +842,217 @@ def test_ddil_authority_decay_blocks_simulated_clock_in_production(monkeypatch):
         production_gate.reset_for_tests()
 
 
+def test_core_hardening_fails_closed_in_production(monkeypatch):
+    """Verify secure_p2p_core.security.hardening never swallows SecurityError or allows DISABLE_ANTI_DEBUGGING in prod."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import production_gate
+    from secure_p2p_core.security.hardening import SecurityHardening, SecurityError
+
+    hard = SecurityHardening()
+
+    def _boom():
+        raise SecurityError("hardening init failed", severity=SecurityError.SEVERITY_CRITICAL)
+
+    monkeypatch.setattr(hard, "initialize_security_hardening_manager", _boom)
+    monkeypatch.setenv("P2P_PRODUCTION", "1")
+    monkeypatch.setenv("DISABLE_ANTI_DEBUGGING", "true")
+    production_gate.reset_for_tests()
+    try:
+        with pytest.raises(SecurityError):
+            hard.initialize_security_hardening()
+        with pytest.raises(SecurityError, match="DISABLE_ANTI_DEBUGGING"):
+            hard.enable_anti_debugging()
+    finally:
+        monkeypatch.delenv("P2P_PRODUCTION", raising=False)
+        monkeypatch.delenv("DISABLE_ANTI_DEBUGGING", raising=False)
+        production_gate.reset_for_tests()
+
+
+def test_nvme_sanitize_and_enclave_pcr_refuse_simulation_in_production(monkeypatch):
+    """Verify NVMe simulated erase and static PCR baseline fail closed under P2P_PRODUCTION=1."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import production_gate
+    from hardware_enclave_manager import HardwareEnclaveManager, HardwareEnclaveError
+    from scripts.hardware_tamper_monitor import NvmeCryptographicSanitizer
+
+    mgr = HardwareEnclaveManager(allow_mock_in_lab=True)
+    monkeypatch.setenv("P2P_PRODUCTION", "1")
+    production_gate.reset_for_tests()
+    try:
+        with pytest.raises(RuntimeError, match="prohibited in production"):
+            NvmeCryptographicSanitizer(force_simulation=True)
+        with pytest.raises(HardwareEnclaveError, match="Static PCR baseline prohibited"):
+            mgr.read_pcr_measurements(use_live_hardware=False)
+    finally:
+        monkeypatch.delenv("P2P_PRODUCTION", raising=False)
+        production_gate.reset_for_tests()
+
+
+def test_dht_refuses_unsigned_override_in_production(monkeypatch):
+    """Verify decentralized_architecture refuses P2P_REQUIRE_SIGNED_DHT=0 in production."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import secrets
+    import production_gate
+    from decentralized_architecture import DecentralizedPeerDiscovery
+
+    dht = DecentralizedPeerDiscovery(node_id=secrets.token_bytes(32), port=0)
+    sent = []
+    dht._send_message = lambda msg, addr: sent.append((msg, addr))
+    monkeypatch.setenv("P2P_PRODUCTION", "1")
+    monkeypatch.setenv("P2P_REQUIRE_SIGNED_DHT", "0")
+    production_gate.reset_for_tests()
+    try:
+        dht._handle_store(
+            {
+                "key": secrets.token_bytes(32).hex(),
+                "value": b"unsigned".hex(),
+            },
+            ("127.0.0.1", 9999),
+        )
+        assert sent and sent[0][0]["success"] is False
+        assert len(dht.storage._data) == 0
+    finally:
+        monkeypatch.delenv("P2P_PRODUCTION", raising=False)
+        monkeypatch.delenv("P2P_REQUIRE_SIGNED_DHT", raising=False)
+        production_gate.reset_for_tests()
+
+
+def test_hardware_token_verifier_filters_absent_and_duplicate_serials(monkeypatch):
+    """Verify HardwareTokenVerifier ignores empty slots and populates distinct_serials."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import production_gate
+    from scripts.verify_hardware_tokens import HardwareTokenVerifier
+
+    monkeypatch.delenv("P2P_PRODUCTION", raising=False)
+    production_gate.reset_for_tests()
+
+    v = HardwareTokenVerifier(strict=True, allow_simulation=False)
+    # 2 empty readers -> must NOT pass TPI
+    v.probe_readers = lambda: [
+        {"slot": 0, "reader_name": "Reader A", "card_present": False},
+        {"slot": 1, "reader_name": "Reader B", "card_present": False},
+    ]
+    res_empty = v.verify_two_person_integrity()
+    assert res_empty["compliant"] is False
+    assert res_empty["readers_found"] == 0
+
+    # Production must raise RuntimeError when cards are absent
+    monkeypatch.setenv("P2P_PRODUCTION", "1")
+    production_gate.reset_for_tests()
+    try:
+        with pytest.raises(RuntimeError, match="active token"):
+            v.verify_two_person_integrity()
+    finally:
+        monkeypatch.delenv("P2P_PRODUCTION", raising=False)
+        production_gate.reset_for_tests()
+
+    # Duplicate serials across 2 readers must fail closed
+    v.probe_readers = lambda: [
+        {"slot": 0, "reader_name": "Reader A", "card_present": True, "serial": "SAME-123"},
+        {"slot": 1, "reader_name": "Reader B", "card_present": True, "serial": "SAME-123"},
+    ]
+    res_dup = v.verify_two_person_integrity()
+    assert res_dup["compliant"] is False
+    assert res_dup["distinct_serials"] is False
+
+    # Two distinct active tokens -> compliant + distinct_serials True
+    v.probe_readers = lambda: [
+        {"slot": 0, "reader_name": "YubiKey A", "card_present": True, "serial": "YK-001"},
+        {"slot": 1, "reader_name": "YubiKey B", "card_present": True, "serial": "YK-002"},
+    ]
+    res_ok = v.verify_two_person_integrity()
+    assert res_ok["compliant"] is True
+    assert res_ok["distinct_serials"] is True
+    assert res_ok["distinct_slots"] is True
+    assert res_ok["distinct_hardware"] is True
+
+
+def test_cnsa2_and_fail_closed_hardening_regressions(monkeypatch, tmp_path):
+    """Verify NC3 simulated_timestamp, CJADC2 fail-closed gate, Blinded CDS SHA-384, CA AES-256-GCM, and ML-DSA-87 ceremony."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import json
+    import secrets
+    import hashlib
+    import base64
+    import production_gate
+    from pqc_algorithms import EnhancedMLDSA_87
+    from nc3_threshold_mpc import (
+        NC3ThresholdKeyGenerator,
+        OperatorSiloNode,
+        NC3SecurityError,
+        create_eam_payload,
+    )
+    from ca_services import CAExchange
+    from cjadc2_blinded_guard import (
+        BlindedCrossDomainGuard,
+        BlindedClearanceToken,
+        SecurityLevel,
+    )
+    import cjadc2_cross_domain_guard as cds
+    from scripts.witnessed_key_ceremony import WitnessedKeyCeremony
+
+    # 1. NC3 simulated_timestamp refused in production
+    _master_pk, shares, commits = NC3ThresholdKeyGenerator().generate_threshold_key(
+        threshold=2, total_shares=3, silo_ids=["SILO-REG-1", "SILO-REG-2", "SILO-REG-3"]
+    )
+    silo = OperatorSiloNode("SILO-REG-1", shares[0], commits)
+    payload = create_eam_payload("VERIFY_ABORT", "USSTRATCOM-OFFUTT")
+    monkeypatch.setenv("P2P_PRODUCTION", "1")
+    production_gate.reset_for_tests()
+    try:
+        with pytest.raises(NC3SecurityError, match="simulated_timestamp is prohibited"):
+            silo.compute_partial_signature(payload, simulated_timestamp=1_800_000_000.0)
+    finally:
+        monkeypatch.delenv("P2P_PRODUCTION", raising=False)
+        production_gate.reset_for_tests()
+
+    # 2. CJADC2 _production() fails closed if production_gate raises
+    def _boom():
+        raise RuntimeError("corrupted gate")
+
+    monkeypatch.setattr(production_gate, "is_production", _boom)
+    assert cds._production() is True
+    monkeypatch.undo()
+    production_gate.reset_for_tests()
+
+    # 3. Blinded CDS uses 48-byte HMAC-SHA384 tokens & payload_sha384 attestation
+    guard = BlindedCrossDomainGuard("GUARD-SHA384", secrets.token_bytes(32))
+    tok = guard.blind_token("telemetry")
+    assert len(tok) == 48
+    src = BlindedClearanceToken(SecurityLevel.SECRET)
+    dst = BlindedClearanceToken(SecurityLevel.TOP_SECRET)
+    att_bytes = guard.evaluate_egress("SRC", "DST", src, dst, [tok], b"cnsa2-blob")
+    att = json.loads(att_bytes.decode("utf-8"))
+    assert "payload_sha384" in att
+    assert len(att["payload_sha384"]) == 48
+    assert guard.verify_egress_attestation(att_bytes, b"cnsa2-blob") is True
+
+    # 4. CAExchange uses CNSA 2.0 AES-256-GCM (12B nonce + pt + 16B tag)
+    ca = CAExchange(secure_exchange=True)
+    ca.rotate_exchange_key(secrets.token_bytes(32))
+    ct = ca._encrypt_data(b"CNSA2-CA-CERT", b"cert-aad")
+    assert len(ct) == 12 + len(b"CNSA2-CA-CERT") + 16
+    assert ca._decrypt_data(ct, b"cert-aad") == b"CNSA2-CA-CERT"
+
+    # 5. WitnessedKeyCeremony supports CNSA 2.0 ML-DSA-87 custodian approvals
+    cer = WitnessedKeyCeremony(ceremony_id="CER-MLDSA87-TEST", output_dir=tmp_path)
+    assert cer.register_custodians(scheme="ML-DSA-87") is True
+    cer.log_ceremony_step("CNSA2_STEP", {"alg": "ML-DSA-87"})
+    dsa = EnhancedMLDSA_87()
+    for cid in ("CUSTODIAN-01", "CUSTODIAN-02"):
+        sk_c = cer._custodian_private[cid]
+        sig_c = dsa.sign(sk_c, cer._approval_message(cid, cer.approval_challenge()))
+        assert cer.approve(cid, sig_c) is True
+    cer.generate_ceremony_receipt()
+    ok, msg = WitnessedKeyCeremony.verify_receipt(cer.receipt, quorum_m=2)
+    assert ok, msg
+
+
+
 
 

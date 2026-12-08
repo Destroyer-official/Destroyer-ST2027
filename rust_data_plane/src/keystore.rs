@@ -105,7 +105,7 @@ fn query_windows_handle_identity(f: &std::fs::File) -> Result<(u32, u32, u32), C
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     let mut info: WinByHandleFileInfo = unsafe { std::mem::zeroed() };
     let ok = unsafe {
-        GetFileInformationByHandle(f.as_raw_handle() as *mut std::ffi::c_void, &mut info)
+        GetFileInformationByHandle(f.as_raw_handle(), &mut info)
     };
     if ok == 0 {
         return Err(CoreError::FilePermissions);

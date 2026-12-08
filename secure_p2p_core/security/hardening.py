@@ -76,8 +76,17 @@ class SecurityHardening:
         """Initialize security hardening returning boolean."""
         try:
             return bool(self.initialize_security_hardening_manager())
-        except Exception:
-            return True
+        except SecurityError:
+            raise
+        except Exception as e:
+            if _is_production():
+                raise SecurityError(
+                    f"Security hardening initialization failed in production: {e}",
+                    severity=SecurityError.SEVERITY_CRITICAL,
+                    mitigation_required=True,
+                ) from e
+            self.log.error(f"Security hardening initialization failed: {e}")
+            return False
 
     def initialize_security_hardening_manager(self):
 
@@ -270,6 +279,12 @@ class SecurityHardening:
         """
         # Check environment variable for test mode
         if os.environ.get("DISABLE_ANTI_DEBUGGING", "false").lower() == "true":
+            if _is_production():
+                raise SecurityError(
+                    "DISABLE_ANTI_DEBUGGING is strictly prohibited in production mode",
+                    severity=SecurityError.SEVERITY_CRITICAL,
+                    mitigation_required=True,
+                )
             self.log.info("Anti-debugging protection disabled via environment variable for testing")
             return True
 
@@ -298,6 +313,12 @@ class SecurityHardening:
             return True
         except Exception as e:
             self.log.warning(f"Failed to enable anti-debugging protection: {e}")
+            if _is_production():
+                raise SecurityError(
+                    f"Failed to enable anti-debugging protection in production: {e}",
+                    severity=SecurityError.SEVERITY_CRITICAL,
+                    mitigation_required=True,
+                ) from e
             return False
 
     def _start_debugger_detection_thread(self):
@@ -306,6 +327,12 @@ class SecurityHardening:
         """
         # Check environment variable for test mode
         if os.environ.get("DISABLE_ANTI_DEBUGGING", "false").lower() == "true":
+            if _is_production():
+                raise SecurityError(
+                    "DISABLE_ANTI_DEBUGGING is strictly prohibited in production mode",
+                    severity=SecurityError.SEVERITY_CRITICAL,
+                    mitigation_required=True,
+                )
             self.log.info("Debugger detection thread disabled via environment variable for testing")
             return
 
@@ -330,6 +357,10 @@ class SecurityHardening:
 
                         # Check environment variable again in case it was changed during runtime
                         if os.environ.get("DISABLE_ANTI_DEBUGGING", "false").lower() == "true":
+                            if _is_production():
+                                self.log.critical("SECURITY ALERT: DISABLE_ANTI_DEBUGGING set at runtime in production!")
+                                self._emergency_wipe()
+                                sys.exit(1)
                             time.sleep(5)  # Sleep and check again
                             continue
 
@@ -379,6 +410,17 @@ class SecurityHardening:
                         setattr(self, attr, None)
                     except Exception as e:
                         self.log.error(f"Failed to wipe {attr}: {e}")
+
+            # Cascade emergency wipe to orchestrator (sessions, ratchets, keys)
+            if self.orchestrator is not None:
+                try:
+                    if hasattr(self.orchestrator, 'cleanup'):
+                        self.orchestrator.cleanup()
+                    elif hasattr(self.orchestrator, 'emergency_wipe'):
+                        self.orchestrator.emergency_wipe()
+                except Exception as e:
+                    self.log.error(f"Failed to wipe orchestrator: {e}")
+                self.orchestrator = None
 
             # Wipe security hardening dictionary
             self.security_hardening.clear()

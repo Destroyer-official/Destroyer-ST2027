@@ -336,7 +336,7 @@ fn base64_sim_decode(input: &str) -> Result<Vec<u8>, ()> {
         return Err(());
     }
     let mut out = Vec::with_capacity((raw.len() / 4) * 3 - pad_count);
-    for (chunk_idx, chunk) in raw.chunks_exact(4).enumerate() {
+    for (chunk_idx, chunk) in raw.as_chunks::<4>().0.iter().enumerate() {
         let is_last = (chunk_idx + 1) * 4 == raw.len();
         let b0 = base64_val(chunk[0])?;
         let b1 = base64_val(chunk[1])?;

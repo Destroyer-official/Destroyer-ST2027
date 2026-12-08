@@ -2411,8 +2411,8 @@ class SecureP2PChat:
         _timing_start = time.time()
         log.info("[TIMING] Starting NIST policy validation")
         try:
-            self.enforce_nist_level5_for_operation("tls_encryption", "ChaCha20-Poly1305", {"key_size": 256})
-            self.enforce_nist_level5_for_operation("tls_hashing", "SHA3-512", {"output_size": 512})
+            self.enforce_nist_level5_for_operation("tls_encryption", "AES-256-GCM", {"key_size": 256, "mode": "GCM"})
+            self.enforce_nist_level5_for_operation("tls_hashing", "SHA-384", {"output_size": 384})
         except Exception as e:
             log.critical(f"TLS initialization blocked by NIST Level 5+ policy: {e}")
             raise SecurityError(f"TLS initialization blocked by security policy: {e}")
@@ -4737,8 +4737,7 @@ class SecureP2PChat:
             # NIST Level 5+ Policy Enforcement (Task 1.2) - Validate key exchange algorithms
             try:
                 self.enforce_nist_level5_for_operation("hybrid_key_exchange", "ML-KEM-1024", {"parameter_set": "1024"})
-                self.enforce_nist_level5_for_operation("hybrid_signatures", "FALCON-1024", {"parameter_set": "1024"})
-                self.enforce_nist_level5_for_operation("hybrid_key_exchange", "X25519+ML-KEM-1024", {"hybrid_mode": True, "classical": "X25519", "pq": "ML-KEM-1024"})
+                self.enforce_nist_level5_for_operation("hybrid_signatures", "ML-DSA-87", {"parameter_set": "87"})
             except Exception as e:
                 log.critical(f"Hybrid key exchange blocked by NIST Level 5+ policy: {e}")
                 raise SecurityError(f"Key exchange blocked by security policy: {e}")
@@ -5290,8 +5289,7 @@ class SecureP2PChat:
             # NIST Level 5+ Policy Enforcement (Task 1.2) - Validate server-side key exchange algorithms
             try:
                 self.enforce_nist_level5_for_operation("hybrid_key_exchange_server", "ML-KEM-1024", {"parameter_set": "1024"})
-                self.enforce_nist_level5_for_operation("hybrid_signatures_server", "FALCON-1024", {"parameter_set": "1024"})
-                self.enforce_nist_level5_for_operation("hybrid_key_exchange_server", "X25519+ML-KEM-1024", {"hybrid_mode": True, "classical": "X25519", "pq": "ML-KEM-1024"})
+                self.enforce_nist_level5_for_operation("hybrid_signatures_server", "ML-DSA-87", {"parameter_set": "87"})
             except Exception as e:
                 log.critical(f"Server hybrid key exchange blocked by NIST Level 5+ policy: {e}")
                 return False
@@ -8501,7 +8499,7 @@ class SecureP2PChat:
 
         # NIST Level 5+ Policy Enforcement (Task 1.2)
         try:
-            self.enforce_nist_level5_for_operation("message_encryption", "ChaCha20-Poly1305", {"key_size": 256})
+            self.enforce_nist_level5_for_operation("message_encryption", "AES-256-GCM", {"key_size": 256, "mode": "GCM"})
         except Exception as e:
             return _deny(f"Message encryption blocked by NIST Level 5+ policy: {e}", "critical")
 
@@ -8619,7 +8617,7 @@ class SecureP2PChat:
         """
         # NIST Level 5+ Policy Enforcement (Task 1.2)
         try:
-            self.enforce_nist_level5_for_operation("message_decryption", "ChaCha20-Poly1305", {"key_size": 256})
+            self.enforce_nist_level5_for_operation("message_decryption", "AES-256-GCM", {"key_size": 256, "mode": "GCM"})
         except Exception as e:
             log.critical(f"Message decryption blocked by NIST Level 5+ policy: {e}")
             raise SecurityError(f"Message decryption blocked by NIST Level 5+ policy: {e}")
