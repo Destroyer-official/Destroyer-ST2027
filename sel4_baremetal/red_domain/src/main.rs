@@ -13,13 +13,21 @@
 #![no_main]
 
 use core::panic::PanicInfo;
-use core::ptr;
-use core::sync::atomic::{compiler_fence, Ordering};
+use core::sync::atomic::{compiler_fence, AtomicU32, Ordering};
 
 /// seL4 Microkit Shared Memory Ring Base Address (from system.xml)
 pub const RED_CRYPTO_RING_VADDR: usize = 0x10000000;
 pub const RING_CAPACITY: usize = 0x10000; // 64 KiB
+pub const RING_MAGIC: u32 = 0x5354_5231;
 pub const CHANNEL_CRYPTO: usize = 1;
+
+#[repr(C)]
+struct RingHeader {
+    magic: AtomicU32,
+    head: AtomicU32,
+    tail: AtomicU32,
+    capacity: AtomicU32,
+}
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
@@ -32,12 +40,15 @@ fn panic(_info: &PanicInfo) -> ! {
 /// seL4 Microkit initialization hook called by Microkit runtime on domain startup.
 #[no_mangle]
 pub extern "C" fn init() {
-    // Ensure shared memory page is mapped and zero-initialized
-    let ring_ptr = RED_CRYPTO_RING_VADDR as *mut u8;
-    compiler_fence(Ordering::SeqCst);
+    // Initialize control block on shared memory ring page
+    let hdr = RED_CRYPTO_RING_VADDR as *const RingHeader;
     unsafe {
-        ptr::write_volatile(ring_ptr, 0x00);
+        (*hdr).head.store(0, Ordering::Release);
+        (*hdr).tail.store(0, Ordering::Release);
+        (*hdr).capacity.store((RING_CAPACITY / 2) as u32, Ordering::Release);
+        (*hdr).magic.store(RING_MAGIC, Ordering::Release);
     }
+    compiler_fence(Ordering::SeqCst);
 }
 
 /// seL4 Microkit notification hook called when channel 1 receives an event.
@@ -46,6 +57,12 @@ pub extern "C" fn notified(channel: usize) {
     if channel != CHANNEL_CRYPTO {
         return;
     }
-    // Process inbound decrypted message from CRYPTO domain
+    let rx_hdr = (RED_CRYPTO_RING_VADDR + (RING_CAPACITY / 2)) as *const RingHeader;
+    unsafe {
+        if (*rx_hdr).magic.load(Ordering::Acquire) == RING_MAGIC {
+            let head = (*rx_hdr).head.load(Ordering::Acquire);
+            (*rx_hdr).tail.store(head, Ordering::Release);
+        }
+    }
     compiler_fence(Ordering::SeqCst);
 }

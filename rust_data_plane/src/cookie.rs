@@ -129,12 +129,13 @@ impl StatelessCookieGate {
     fn maybe_rotate(&mut self) {
         let now = Self::now_secs();
         if now.saturating_sub(self.last_rotation) >= self.rotation_interval {
-            self.prev_secret = self.curr_secret;
             let mut next = [0u8; 32];
-            if getrandom::fill(&mut next).is_ok() {
-                self.curr_secret = next;
-                self.last_rotation = now;
+            if getrandom::fill(&mut next).is_err() {
+                panic!("OS CSPRNG unavailable for StatelessCookieGate key rotation");
             }
+            self.prev_secret = self.curr_secret;
+            self.curr_secret = next;
+            self.last_rotation = now;
             next.zeroize();
 
             // Prune expired seen solutions

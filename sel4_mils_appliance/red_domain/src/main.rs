@@ -415,13 +415,17 @@ pub extern "C" fn _start() -> ! {
     }
 }
 
+static mut RED_APPLIANCE: Option<RedDomainAppliance> = None;
+
 /// seL4 Microkit domain entry point called upon boot.
 #[no_mangle]
 pub extern "C" fn init() {
     compiler_fence(Ordering::SeqCst);
-    // Initialize shared ring memory safely
+    // Initialize shared ring memory safely and persist controller state
     unsafe {
-        let _ = RedDomainAppliance::init_rings();
+        let app = RedDomainAppliance::init_rings();
+        let app_ptr = core::ptr::addr_of_mut!(RED_APPLIANCE);
+        *app_ptr = Some(app);
     }
 }
 
@@ -430,6 +434,12 @@ pub extern "C" fn init() {
 pub extern "C" fn notified(channel: usize) {
     if channel != CHANNEL_CRYPTO {
         return;
+    }
+    unsafe {
+        let app_ptr = core::ptr::addr_of_mut!(RED_APPLIANCE);
+        if let Some(app) = (*app_ptr).as_mut() {
+            while matches!(app.process_inbound(|_payload, _msg_type| {}), Ok(true)) {}
+        }
     }
     compiler_fence(Ordering::SeqCst);
 }

@@ -228,7 +228,14 @@ class HybridKeyExchange2027:
         return None
 
     def enhance_quantum_resistance(self) -> None:
-        pass
+        if self.check_key_expiration():
+            self.rotate_keys()
+        if not isinstance(self._mlkem_pk, (bytes, bytearray)) or len(self._mlkem_pk) != 1568:
+            raise RuntimeError("Invalid ML-KEM-1024 public key length in HybridKeyExchange2027")
+        if not isinstance(self._mlkem_sk, (bytes, bytearray)) or len(self._mlkem_sk) != 3168:
+            raise RuntimeError("Invalid ML-KEM-1024 private key length in HybridKeyExchange2027")
+        if not isinstance(self._mldsa_pk, (bytes, bytearray)) or len(self._mldsa_pk) != 2592:
+            raise RuntimeError("Invalid ML-DSA-87 public key length in HybridKeyExchange2027")
 
     def get_public_bundle(self) -> dict:
         p384_bytes = self._p384_public.public_bytes(

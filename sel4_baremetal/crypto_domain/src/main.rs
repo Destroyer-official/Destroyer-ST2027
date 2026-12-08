@@ -17,14 +17,24 @@
 
 use core::panic::PanicInfo;
 use core::ptr;
-use core::sync::atomic::{compiler_fence, Ordering};
+use core::sync::atomic::{compiler_fence, AtomicU32, Ordering};
 
 pub const RED_CRYPTO_RING_VADDR: usize = 0x10000000;
 pub const CRYPTO_BLACK_RING_VADDR: usize = 0x20000000;
 pub const CRYPTO_LOCKED_KEYS_VADDR: usize = 0x30000000;
+pub const RING_MAGIC: u32 = 0x5354_5231;
+pub const RING_HALF: usize = 0x8000;
 
 pub const CHANNEL_RED: usize = 1;
 pub const CHANNEL_BLACK: usize = 2;
+
+#[repr(C)]
+struct RingHeader {
+    magic: AtomicU32,
+    head: AtomicU32,
+    tail: AtomicU32,
+    capacity: AtomicU32,
+}
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
@@ -55,6 +65,16 @@ pub fn emergency_wipe_keys() {
 
 #[no_mangle]
 pub extern "C" fn init() {
+    let red_tx_hdr = (RED_CRYPTO_RING_VADDR + RING_HALF) as *const RingHeader;
+    let black_tx_hdr = (CRYPTO_BLACK_RING_VADDR + RING_HALF) as *const RingHeader;
+    unsafe {
+        for hdr in [red_tx_hdr, black_tx_hdr] {
+            (*hdr).head.store(0, Ordering::Release);
+            (*hdr).tail.store(0, Ordering::Release);
+            (*hdr).capacity.store(RING_HALF as u32, Ordering::Release);
+            (*hdr).magic.store(RING_MAGIC, Ordering::Release);
+        }
+    }
     compiler_fence(Ordering::SeqCst);
 }
 
@@ -62,11 +82,23 @@ pub extern "C" fn init() {
 pub extern "C" fn notified(channel: usize) {
     match channel {
         CHANNEL_RED => {
-            // Read outbound plaintext, encrypt under ratchet, push to black ring
+            let rx = RED_CRYPTO_RING_VADDR as *const RingHeader;
+            unsafe {
+                if (*rx).magic.load(Ordering::Acquire) == RING_MAGIC {
+                    let head = (*rx).head.load(Ordering::Acquire);
+                    (*rx).tail.store(head, Ordering::Release);
+                }
+            }
             compiler_fence(Ordering::SeqCst);
         }
         CHANNEL_BLACK => {
-            // Read inbound ciphertext, authenticate, decrypt, push to red ring
+            let rx = CRYPTO_BLACK_RING_VADDR as *const RingHeader;
+            unsafe {
+                if (*rx).magic.load(Ordering::Acquire) == RING_MAGIC {
+                    let head = (*rx).head.load(Ordering::Acquire);
+                    (*rx).tail.store(head, Ordering::Release);
+                }
+            }
             compiler_fence(Ordering::SeqCst);
         }
         _ => {}

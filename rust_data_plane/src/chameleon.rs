@@ -354,10 +354,12 @@ impl WebRtcMorpher {
     /// Create a new WebRtcMorpher with standard civilian WebRTC Opus parameters.
     pub fn new() -> Self {
         let mut seed = [0u8; 8];
-        let _ = getrandom::fill(&mut seed);
-        let ssrc = u32::from_be_bytes(seed[0..4].try_into().unwrap_or([0x12, 0x34, 0x56, 0x78]));
-        let seq = u16::from_be_bytes(seed[4..6].try_into().unwrap_or([0x00, 0x01]));
-        let ts = u32::from_be_bytes(seed[2..6].try_into().unwrap_or([0x00, 0x00, 0x03, 0xC0]));
+        if getrandom::fill(&mut seed).is_err() {
+            panic!("OS CSPRNG unavailable for WebRtcMorpher initialization");
+        }
+        let ssrc = u32::from_be_bytes([seed[0], seed[1], seed[2], seed[3]]);
+        let seq = u16::from_be_bytes([seed[4], seed[5]]);
+        let ts = u32::from_be_bytes([seed[2], seed[3], seed[4], seed[5]]);
 
         Self {
             payload_type: DEFAULT_OPUS_PAYLOAD_TYPE,
@@ -444,10 +446,12 @@ impl WebRtcMorpher {
         // Encrypted cell data
         packet[15..15 + cell_len].copy_from_slice(cell);
 
-        // Synthetic Opus audio padding (if padded to target quantum)
+        // Opus audio padding (if padded to target quantum)
         if total_len > min_packet_len {
             let pad_slice = &mut packet[min_packet_len..total_len];
-            let _ = getrandom::fill(pad_slice);
+            if getrandom::fill(pad_slice).is_err() {
+                panic!("OS CSPRNG unavailable for WebRtcMorpher padding");
+            }
         }
 
         self.telemetry.packets_morphed += 1;
@@ -474,8 +478,8 @@ impl WebRtcMorpher {
 
         // Opus Comfort Noise TOC
         packet[12] = OPUS_DTX_CHAFF_TOC;
-        if packet.len() > 13 {
-            let _ = getrandom::fill(&mut packet[13..]);
+        if packet.len() > 13 && getrandom::fill(&mut packet[13..]).is_err() {
+            panic!("OS CSPRNG unavailable for WebRtcMorpher chaff");
         }
 
         self.telemetry.chaff_emitted += 1;
@@ -611,7 +615,9 @@ impl QuicMorpher {
     /// Create a new QuicMorpher with civilian HTTP/3 QUIC v2 parameters.
     pub fn new() -> Self {
         let mut dcid = vec![0u8; DEFAULT_QUIC_DCID_LEN];
-        let _ = getrandom::fill(&mut dcid);
+        if getrandom::fill(&mut dcid).is_err() {
+            panic!("OS CSPRNG unavailable for QuicMorpher DCID");
+        }
 
         Self {
             dcid,

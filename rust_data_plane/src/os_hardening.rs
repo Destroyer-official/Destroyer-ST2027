@@ -39,6 +39,7 @@ mod platform {
             lp_buffer: *const c_void,
             dw_length: usize,
         ) -> i32;
+        fn GetModuleHandleA(lp_module_name: *const c_char) -> *mut c_void;
         fn LoadLibraryExA(
             lp_lib_file_name: *const c_char,
             h_file: *mut c_void,
@@ -56,25 +57,36 @@ mod platform {
                 SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX,
             );
         }
-        // Try dynamic wer.dll!WerSetFlags(WER_FAULT_REPORTING_NO_UI) from System32 strictly.
-        // SAFETY: Static NUL-terminated ASCII names, System32 search flag, handle freed on exit.
+        // Resolve WerSetFlags(WER_FAULT_REPORTING_NO_UI): Windows exports it from kernel32.dll
+        // (and on some builds wer.dll in System32). Fail closed if neither provides it or call fails.
+        // SAFETY: Static NUL-terminated ASCII names, System32 search flag, loaded module handle freed.
         unsafe {
+            let k32 = GetModuleHandleA(c"kernel32.dll".as_ptr());
+            if !k32.is_null() {
+                let sym = GetProcAddress(k32, c"WerSetFlags".as_ptr());
+                if !sym.is_null() {
+                    let wer_set_flags: extern "system" fn(u32) -> i32 = std::mem::transmute(sym);
+                    return wer_set_flags(WER_FAULT_REPORTING_NO_UI) >= 0;
+                }
+            }
             let wer = LoadLibraryExA(
                 c"wer.dll".as_ptr(),
                 std::ptr::null_mut(),
                 LOAD_LIBRARY_SEARCH_SYSTEM32,
             );
             if wer.is_null() {
-                return true; // SetErrorMode succeeded even if wer.dll absent
+                return false;
             }
             let sym = GetProcAddress(wer, c"WerSetFlags".as_ptr());
-            if !sym.is_null() {
-                let wer_set_flags: extern "system" fn(u32) -> i32 = std::mem::transmute(sym);
-                let _ = wer_set_flags(WER_FAULT_REPORTING_NO_UI);
+            if sym.is_null() {
+                let _ = FreeLibrary(wer);
+                return false;
             }
+            let wer_set_flags: extern "system" fn(u32) -> i32 = std::mem::transmute(sym);
+            let hr = wer_set_flags(WER_FAULT_REPORTING_NO_UI);
             let _ = FreeLibrary(wer);
+            hr >= 0
         }
-        true
     }
 
     pub fn apply_process_mitigations() -> (bool, bool) {
@@ -156,8 +168,8 @@ mod platform {
         unsafe {
             let p_rc = prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
             let r_rc = setrlimit(RLIMIT_CORE, &zero_lim as *const RLimit);
-            let _ = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-            if p_rc == 0 && r_rc == 0 {
+            let nnp_rc = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            if p_rc == 0 && r_rc == 0 && nnp_rc == 0 {
                 dump_ok = true;
             }
         }

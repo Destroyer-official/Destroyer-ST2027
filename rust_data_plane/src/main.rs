@@ -239,6 +239,27 @@ fn harden_process_checked(args: &[String]) -> os_hardening::OsHardeningReport {
     report
 }
 
+fn parse_pcr_list(spec: &str) -> Vec<u32> {
+    let mut pcrs = Vec::new();
+    for raw in spec.split(',') {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let idx = trimmed
+            .parse::<u32>()
+            .unwrap_or_else(|_| fail(&format!("invalid --pcrs entry '{trimmed}'")));
+        if idx > 23 {
+            fail(&format!("--pcrs index {idx} out of TPM 2.0 range 0..=23"));
+        }
+        pcrs.push(idx);
+    }
+    if pcrs.is_empty() {
+        fail("--pcrs must specify at least one valid PCR index (0..=23)");
+    }
+    pcrs
+}
+
 fn reject_forbidden_cli(args: &[String]) {
     if get_flag(args, "--key").is_some() {
         fail("refusing --key on command line (secret in ps argv); use --key-file or --key-stdin");
@@ -321,10 +342,7 @@ fn load_auth_signing_key_from_args(args: &[String]) -> AuthSigner {
         let pub_path =
             get_flag(args, "--auth-tpm-pub").unwrap_or_else(|| format!("{priv_path}.pub"));
         let pcr_spec = get_flag(args, "--pcrs").unwrap_or_else(|| "0,1,2,7".to_string());
-        let pcrs: Vec<u32> = pcr_spec
-            .split(',')
-            .filter_map(|s| s.trim().parse().ok())
-            .collect();
+        let pcrs = parse_pcr_list(&pcr_spec);
         let policy = destroyer_core::tpm_nv::TpmPcrPolicy::new("sha256", &pcrs);
         let owner = get_flag(args, "--tpm-owner").unwrap_or_else(|| "o".to_string());
         let tools = destroyer_core::tpm_nv::ToolPaths::from_env();
@@ -615,7 +633,8 @@ fn seq_journal_append(jpath: &str, end: u64) {
         if let Ok(meta) = f.metadata() {
             let mode = meta.permissions().mode();
             if mode & 0o077 != 0 {
-                let _ = f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
+                f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077))
+                    .unwrap_or_else(|_| fail("seq journal chmod failed"));
             }
         }
     }
@@ -748,7 +767,8 @@ fn open_locked_state(path: &str) -> File {
                 // Only chmod if we created it fresh (mode still has group/other).
                 // Existing files with correct 0600 are left alone; wider files
                 // from prior versions are tightened once under the exclusive lock.
-                let _ = f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
+                f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077))
+                    .unwrap_or_else(|_| fail("state file chmod failed"));
             }
         }
     }
@@ -2728,8 +2748,8 @@ fn handle_inbound_pki_frame(
 ) -> Result<bool, ()> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
+        .map_err(|_| ())?
+        .as_secs_f64();
 
     if ftype == FTYPE_ATTESTATION_EVIDENCE {
         match reassemble_fragment_chunk(ctx.inbound_attestation_buffers, 16, pt) {
@@ -4343,7 +4363,7 @@ fn cmd_node(args: &[String]) {
         return;
     }
 
-    let _ = os_hardening::harden_process(policy::is_production_env() || zero_footprint);
+    let _ = harden_process_checked(args);
 
     let mut forwarded: Vec<String> = args.to_vec();
     if !zero_footprint && get_flag(&forwarded, "--state").is_none() {
@@ -5689,7 +5709,7 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs_f64())
-                        .unwrap_or(0.0);
+                        .map_err(|_| "system clock invalid for initiator X.509 certificate verification")?;
                     init_cert.verify_threshold(custodians, now)
                         .map_err(|_| "initiator X.509 certificate failed 3-of-5 threshold CA verification")?;
                     if let Some(ref expected_subj) = peer_subject {
@@ -5992,7 +6012,7 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs_f64())
-                        .unwrap_or(0.0);
+                        .map_err(|_| "system clock invalid for responder X.509 certificate verification")?;
                     resp_cert.verify_threshold(custodians, now)
                         .map_err(|_| "responder X.509 certificate failed 3-of-5 threshold CA verification")?;
                     if let Some(ref expected_subj) = peer_subject {
@@ -6829,7 +6849,8 @@ fn check_and_record_replay_digest(
         if let Ok(meta) = f.metadata() {
             let mode = meta.permissions().mode();
             if mode & 0o077 != 0 {
-                let _ = f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
+                f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077))
+                    .map_err(|e| format!("chmod {label} --replay-db: {e}"))?;
             }
         }
     }
@@ -6970,9 +6991,7 @@ fn validate_dtn_open_timing(
 
 fn cmd_dtn_seal(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let src_eid = get_flag(args, "--src-eid").unwrap_or_else(|| "dtn://sender".to_string());
     let dst_eid = get_flag(args, "--dst-eid").unwrap_or_else(|| "dtn://recipient".to_string());
     let ek_path = get_flag(args, "--recipient-ek-file")
@@ -7156,9 +7175,7 @@ fn cmd_dtn_open(args: &[String]) {
 
 fn cmd_dtn_decoy(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let bucket_bytes = match get_flag(args, "--bucket-bytes") {
         Some(raw) => parse_dtn_bucket_bytes(&raw),
@@ -7185,9 +7202,7 @@ fn sample_exp_delay_ms(mean_ms: u64) -> u32 {
 
 fn cmd_mix_keygen(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let out_dk = get_flag(args, "--out-dk").unwrap_or_else(|| fail("missing --out-dk PATH"));
     let out_ek = get_flag(args, "--out-ek").unwrap_or_else(|| fail("missing --out-ek PATH"));
     let kp = destroyer_core::dtn_bundle::DtnMlKemKeypair::generate()
@@ -7203,9 +7218,7 @@ fn cmd_mix_keygen(args: &[String]) {
 
 fn cmd_mix_seal(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let route_spec = get_flag(args, "--route").unwrap_or_else(|| fail("missing --route SPEC"));
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let delay_mean_ms: u64 = get_flag(args, "--delay-mean-ms")
@@ -7325,7 +7338,8 @@ fn append_mix_replay_digest(replay_db_opt: Option<&str>, wire: &[u8]) -> Result<
         if let Ok(meta) = f.metadata() {
             let mode = meta.permissions().mode();
             if mode & 0o077 != 0 {
-                let _ = f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
+                f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077))
+                    .map_err(|e| format!("chmod --replay-db: {e}"))?;
             }
         }
     }
@@ -7384,7 +7398,8 @@ fn cmd_mix_peel(args: &[String]) {
             if let Ok(meta) = f.metadata() {
                 let mode = meta.permissions().mode();
                 if mode & 0o077 != 0 {
-                    let _ = f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
+                    f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077))
+                        .unwrap_or_else(|e| fail(&format!("chmod --replay-db: {e}")));
                 }
             }
         }
@@ -7460,9 +7475,7 @@ fn cmd_mix_peel(args: &[String]) {
 
 fn cmd_mix_decoy(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let wire = destroyer_core::mixnet::generate_mix_decoy()
         .unwrap_or_else(|e| fail(&format!("mix-decoy failed: {e:?}")));
@@ -7838,16 +7851,29 @@ fn cmd_mix_relay(args: &[String]) {
                         }
                         if let Some(ref dir) = fd_clone {
                             let mut rnd = [0u8; 8];
-                            if getrandom::fill(&mut rnd).is_ok() {
-                                let p = std::path::Path::new(dir)
-                                    .join(format!("mix_{}.bin", hex_of(&rnd).trim()));
-                                if let Ok(mut f) = std::fs::OpenOptions::new()
-                                    .write(true)
-                                    .create_new(true)
-                                    .open(&p)
-                                {
-                                    let _ = f.write_all(&payload);
-                                    let _ = f.sync_all();
+                            if getrandom::fill(&mut rnd).is_err() {
+                                eprintln!("mix-relay: CSPRNG failure writing final delivery");
+                                return;
+                            }
+                            let p = std::path::Path::new(dir)
+                                .join(format!("mix_{}.bin", hex_of(&rnd).trim()));
+                            let mut opts = std::fs::OpenOptions::new();
+                            opts.write(true).create_new(true);
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::fs::OpenOptionsExt;
+                                opts.mode(0o600);
+                            }
+                            match opts.open(&p) {
+                                Ok(mut f) => {
+                                    if let Err(e) = f.write_all(&payload).and_then(|_| f.sync_all()) {
+                                        eprintln!("mix-relay: FINAL write/sync failed for '{}': {e}", p.display());
+                                        return;
+                                    }
+                                }
+                                Err(e) => {
+                                    eprintln!("mix-relay: FINAL open failed for '{}': {e}", p.display());
+                                    return;
                                 }
                             }
                         }
@@ -7868,9 +7894,7 @@ fn cmd_mix_relay(args: &[String]) {
 
 fn cmd_pir_query(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let num_records: usize = get_flag(args, "--records")
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| fail("missing or bad --records N"));
@@ -7896,9 +7920,7 @@ fn cmd_pir_query(args: &[String]) {
 
 fn cmd_pir_serve(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let store_path = get_flag(args, "--store").unwrap_or_else(|| fail("missing --store PATH"));
     let record_bytes: usize = get_flag(args, "--record-bytes")
         .and_then(|s| s.parse().ok())
@@ -7923,9 +7945,7 @@ fn cmd_pir_serve(args: &[String]) {
 
 fn cmd_pir_recover(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let in_spec = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH1,PATH2"));
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let mut replies = Vec::new();
@@ -7985,9 +8005,7 @@ async fn read_pir_wire<R: tokio::io::AsyncRead + Unpin>(
 
 fn cmd_pir_pack(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let in_spec = get_flag(args, "--in");
     let dir_opt = get_flag(args, "--dir");
@@ -8431,9 +8449,7 @@ fn cmd_pir_server(args: &[String]) {
 
 fn cmd_pir_fetch(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let mirrors_spec =
         get_flag(args, "--mirrors").unwrap_or_else(|| fail("missing --mirrors ADDR1,ADDR2"));
     let num_records: usize = get_flag(args, "--records")
@@ -8674,10 +8690,7 @@ fn cmd_auth_tpm_seal(args: &[String]) {
     let out_pub = get_flag(args, "--out-pub").unwrap_or_else(|| fail("missing --out-pub PATH"));
     let owner = get_flag(args, "--owner").unwrap_or_else(|| "o".to_string());
     let pcr_spec = get_flag(args, "--pcrs").unwrap_or_else(|| "0,1,2,7".to_string());
-    let pcrs: Vec<u32> = pcr_spec
-        .split(',')
-        .filter_map(|s| s.trim().parse().ok())
-        .collect();
+    let pcrs = parse_pcr_list(&pcr_spec);
     let policy = destroyer_core::tpm_nv::TpmPcrPolicy::new("sha256", &pcrs);
     let tools = destroyer_core::tpm_nv::ToolPaths::from_env();
 
@@ -8730,10 +8743,7 @@ fn cmd_auth_tpm_unseal(args: &[String]) {
         .unwrap_or_else(|| format!("{in_priv}.pub"));
     let owner = get_flag(args, "--owner").unwrap_or_else(|| "o".to_string());
     let pcr_spec = get_flag(args, "--pcrs").unwrap_or_else(|| "0,1,2,7".to_string());
-    let pcrs: Vec<u32> = pcr_spec
-        .split(',')
-        .filter_map(|s| s.trim().parse().ok())
-        .collect();
+    let pcrs = parse_pcr_list(&pcr_spec);
     let policy = destroyer_core::tpm_nv::TpmPcrPolicy::new("sha256", &pcrs);
     let tools = destroyer_core::tpm_nv::ToolPaths::from_env();
 

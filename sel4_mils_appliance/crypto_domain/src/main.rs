@@ -752,25 +752,35 @@ fn panic(_info: &PanicInfo) -> ! {
     }
 }
 
+static mut CRYPTO_APPLIANCE: Option<CryptoDomainAppliance> = None;
+
 #[no_mangle]
 pub extern "C" fn init() {
     compiler_fence(Ordering::SeqCst);
     unsafe {
-        let _ = CryptoDomainAppliance::init_rings();
+        let app = CryptoDomainAppliance::init_rings();
+        let app_ptr = core::ptr::addr_of_mut!(CRYPTO_APPLIANCE);
+        *app_ptr = Some(app);
     }
 }
 
 #[no_mangle]
 pub extern "C" fn notified(channel: usize) {
-    match channel {
-        CHANNEL_RED => {
-            compiler_fence(Ordering::SeqCst);
+    unsafe {
+        let app_ptr = core::ptr::addr_of_mut!(CRYPTO_APPLIANCE);
+        if let Some(app) = (*app_ptr).as_mut() {
+            match channel {
+                CHANNEL_RED => {
+                    while matches!(app.process_red_to_black(), Ok(true)) {}
+                }
+                CHANNEL_BLACK => {
+                    while matches!(app.process_black_to_red(), Ok(true)) {}
+                }
+                _ => {}
+            }
         }
-        CHANNEL_BLACK => {
-            compiler_fence(Ordering::SeqCst);
-        }
-        _ => {}
     }
+    compiler_fence(Ordering::SeqCst);
 }
 
 // =============================================================================

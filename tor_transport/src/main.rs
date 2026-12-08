@@ -50,6 +50,21 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
+fn is_production_env() -> bool {
+    ["P2P_PRODUCTION", "SECURE_P2P_PRODUCTION"]
+        .iter()
+        .any(|k| {
+            std::env::var(k)
+                .map(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    )
+                })
+                .unwrap_or(false)
+        })
+}
+
 fn parse_enforced_quantum(args: &[String]) -> Result<Option<usize>, String> {
     let Some(raw) = get_flag(args, "--quantum") else {
         return Ok(None);
@@ -915,14 +930,7 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
         return Err("--port must be 1..=65535".to_string());
     }
 
-    let is_prod = ["P2P_PRODUCTION", "SECURE_P2P_PRODUCTION"]
-        .iter()
-        .any(|k| {
-            std::env::var(k)
-                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-                .unwrap_or(false)
-        });
-    let require_restricted = has_flag(args, "--require-restricted-discovery") || is_prod;
+    let require_restricted = has_flag(args, "--require-restricted-discovery") || is_production_env();
     let client_auth_pk = get_flag(args, "--client-auth-pk")
         .map(|s| parse_client_auth_pk(&s))
         .transpose()?;
@@ -1081,6 +1089,12 @@ async fn run_initiator(args: &[String], work: &VolatileWorkDir) -> Result<(), St
             fs::read_to_string(&path).map_err(|e| format!("failed reading --auth-sk-file: {e}"))?;
         Some(Zeroizing::new(s))
     } else {
+        if is_production_env() {
+            return Err(
+                "PRODUCTION REFUSAL: Tor initiator requires ClientAuthV3 (--auth-sk-file or --auth-sk-stdin) under P2P_PRODUCTION=1"
+                    .to_string(),
+            );
+        }
         None
     };
 

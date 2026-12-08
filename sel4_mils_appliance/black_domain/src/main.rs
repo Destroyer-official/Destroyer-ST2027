@@ -456,7 +456,9 @@ impl ChaffPrng {
     }
 
     pub fn fill_bytes(&mut self, dest: &mut [u8]) {
-        let _ = self.try_fill_bytes(dest);
+        if let Err(err) = self.try_fill_bytes(dest) {
+            panic!("ChaffPrng::fill_bytes failed closed: {err:?}");
+        }
     }
 }
 
@@ -604,11 +606,15 @@ pub extern "C" fn _start() -> ! {
     }
 }
 
+static mut BLACK_APPLIANCE: Option<BlackDomainAppliance> = None;
+
 #[no_mangle]
 pub extern "C" fn init() {
     compiler_fence(Ordering::SeqCst);
     unsafe {
-        let _ = BlackDomainAppliance::init_rings();
+        let app = BlackDomainAppliance::init_rings();
+        let app_ptr = core::ptr::addr_of_mut!(BLACK_APPLIANCE);
+        *app_ptr = Some(app);
     }
 }
 
@@ -616,6 +622,17 @@ pub extern "C" fn init() {
 pub extern "C" fn notified(channel: usize) {
     if channel != CHANNEL_CRYPTO {
         return;
+    }
+    unsafe {
+        let app_ptr = core::ptr::addr_of_mut!(BLACK_APPLIANCE);
+        if let Some(app) = (*app_ptr).as_mut() {
+            let mut cell = [0u8; ST2027_CELL_SIZE];
+            while matches!(app.emit_masked_wire_cell(&mut cell), Ok(true)) {}
+            for b in cell.iter_mut() {
+                ptr::write_volatile(b, 0);
+            }
+            compiler_fence(Ordering::SeqCst);
+        }
     }
     compiler_fence(Ordering::SeqCst);
 }

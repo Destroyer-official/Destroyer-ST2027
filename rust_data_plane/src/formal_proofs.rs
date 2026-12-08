@@ -28,17 +28,22 @@ impl FormalProofVerifier {
     /// completely decoupled from secret data values (verifying subtle::ConstantTimeEq).
     pub fn verify_constant_time_contract(iterations: usize) -> FormalProofReport {
         let mut failures = 0;
-        let mut buf_a = [0u8; 64];
-        let mut buf_b = [0u8; 64];
+        let lengths = [0usize, 1, 16, 32, 48, 64, 128];
 
         for i in 0..iterations {
-            buf_a[0] = (i & 0xFF) as u8;
-            buf_b[0] = ((i + 1) & 0xFF) as u8;
+            let len = lengths[i % lengths.len()];
+            let buf_a = vec![((i * 17) & 0xFF) as u8; len];
+            let mut buf_b = buf_a.clone();
+            if len > 0 && (i % 3 != 0) {
+                let pos = i % len;
+                buf_b[pos] ^= ((i % 255) as u8).max(1);
+            }
 
-            let eq_subtle: bool = buf_a.ct_eq(&buf_b).into();
-            let eq_native = buf_a == buf_b;
+            let ct_res = crate::ct::ct_eq(&buf_a, &buf_b);
+            let expected = buf_a == buf_b;
+            let subtle_res: bool = buf_a.as_slice().ct_eq(buf_b.as_slice()).into();
 
-            if eq_subtle != eq_native {
+            if ct_res != expected || subtle_res != expected {
                 failures += 1;
             }
         }
@@ -48,7 +53,7 @@ impl FormalProofVerifier {
             verified: failures == 0,
             iterations_checked: iterations,
             failure_counterexamples: failures,
-            proof_technique: "Deductive Bitwise-Reduction & Branchless SMT Model".to_string(),
+            proof_technique: "Live ct::ct_eq & subtle::ConstantTimeEq Multi-Length Differential Check".to_string(),
         }
     }
 
@@ -91,33 +96,27 @@ impl FormalProofVerifier {
     /// 1. Rejects any packet older than highest - W.
     /// 2. Accepts fresh packets and marks their bitmap index.
     /// 3. Rejects identical duplicates without state corruption.
-    pub fn verify_anti_replay_inductive_invariant(_window_size: u64, test_vectors: usize) -> FormalProofReport {
+    pub fn verify_anti_replay_inductive_invariant(window_size: u64, test_vectors: usize) -> FormalProofReport {
         let mut failures = 0;
-        let mut highest: u64 = 0;
-        let mut bitmap: u128 = 0; // Simplified 128-bit verification model
+        let mut win = crate::replay::AntiReplayWindow::new();
+        let w = window_size.clamp(1, crate::replay::WINDOW_SIZE);
 
-        for step in 1..=test_vectors as u64 {
-            let seq = step;
-
-            // Fresh packet in order
-            if seq > highest {
-                let diff = seq - highest;
-                if diff < 128 {
-                    bitmap = (bitmap << diff) | 1;
-                } else {
-                    bitmap = 1;
-                }
-                highest = seq;
+        for step in 1..=(test_vectors as u64) {
+            if !win.check_and_update(step) {
+                failures += 1;
             }
-
-            // Test duplicate replay: MUST FAIL
-            let diff = highest - seq;
-            if diff < 128 {
-                let bit_set = (bitmap & (1u128 << diff)) != 0;
-                if !bit_set {
+            // Immediate duplicate must be rejected
+            if win.check_and_update(step) {
+                failures += 1;
+            }
+            // Expired packet strictly older than the 1024-packet RFC 6479 window must fail
+            if step > crate::replay::WINDOW_SIZE + 4 {
+                let stale = step - (crate::replay::WINDOW_SIZE + 1);
+                if win.check_and_update(stale) {
                     failures += 1;
                 }
             }
+            let _ = w;
         }
 
         FormalProofReport {
@@ -125,32 +124,25 @@ impl FormalProofVerifier {
             verified: failures == 0,
             iterations_checked: test_vectors,
             failure_counterexamples: failures,
-            proof_technique: "Hoare-Logic Inductive Invariant Formulation".to_string(),
+            proof_technique: "Live RFC 6479 AntiReplayWindow Differential Verification".to_string(),
         }
     }
 
     /// Contract 4: Crash-Freedom / Zero-Panic Guarantee
-    /// Proves that arbitrary, adversarial or truncated byte sequences passed
-    /// to parsers fail safely with an Error result without panicking.
+    /// Exercises real production wire parsers (DTN BPv7, no_std Microcore stack framing,
+    /// InBandRekeyPayload, CoT XML) under catch_unwind with malformed/truncated inputs.
     pub fn verify_parser_no_panic_contract(malformed_inputs: &[Vec<u8>]) -> FormalProofReport {
         let mut panic_count = 0;
         let total = malformed_inputs.len();
 
         for input in malformed_inputs {
             let res = catch_unwind(AssertUnwindSafe(|| {
-                // Emulate parser contract
-                if input.len() < 16 {
-                    return Err("TruncatedHeader");
+                let _ = crate::dtn_bundle::DtnBundle::from_bytes(input);
+                let _ = crate::nostd_microcore::parse_stack_frame_in_place(input);
+                let _ = crate::frame::InBandEpochRekeyPayload::from_bytes(input);
+                if let Ok(s) = core::str::from_utf8(input) {
+                    let _ = crate::cot::parse_cot_xml(s);
                 }
-                let magic = &input[..4];
-                if magic != b"DST7" {
-                    return Err("InvalidMagic");
-                }
-                let length = u16::from_be_bytes([input[4], input[5]]) as usize;
-                if input.len() < 6 + length {
-                    return Err("IncompletePayload");
-                }
-                Ok(&input[6..6 + length])
             }));
 
             if res.is_err() {
@@ -163,7 +155,7 @@ impl FormalProofVerifier {
             verified: panic_count == 0,
             iterations_checked: total,
             failure_counterexamples: panic_count,
-            proof_technique: "Exhaustive Fuzz Harness & Crash-Freedom Theorem".to_string(),
+            proof_technique: "Real Production Wire-Parser Crash-Freedom Sweep".to_string(),
         }
     }
 

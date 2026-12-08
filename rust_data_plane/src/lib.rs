@@ -93,10 +93,12 @@ pub mod tpm_nv;
 pub mod x509;
 pub mod zero_trust;
 
+#[cfg(any(test, feature = "lab-surfaces"))]
+pub use hardware_enclave::MockHardwareTrustAnchor;
 pub use hardware_enclave::{
     CngPlatformTrustAnchor, HardwareBackendType, HardwareEnclaveError, HardwareTrustAnchor,
-    MockHardwareTrustAnchor, PcrMeasurement, PcrSealedIdentity, Pkcs11TrustAnchor,
-    TpmPcrSealAnchor, DEFAULT_MEASURED_BOOT_PCRS, TPM_RC_POLICY_FAIL,
+    PcrMeasurement, PcrSealedIdentity, Pkcs11TrustAnchor, TpmPcrSealAnchor,
+    DEFAULT_MEASURED_BOOT_PCRS, TPM_RC_POLICY_FAIL,
 };
 
 #[cfg(feature = "python-ffi")]

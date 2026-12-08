@@ -740,3 +740,68 @@ def test_file_transfer_and_doc_seal_refuse_directory_and_roundtrip_regular(tmp_p
     assert opened.read_bytes() == b"CLASSIFIED-TEST-VECTOR-2027"
 
 
+def test_auth_tpm_unseal_rejects_malformed_pcrs(tmp_path):
+    """Verify --pcrs rejects non-integer or out-of-range indices instead of silently skipping."""
+    assert BIN.exists(), f"missing binary {BIN}"
+    priv = tmp_path / "dummy.priv"
+    pub = tmp_path / "dummy.pub"
+    out = tmp_path / "out.bin"
+    priv.write_bytes(b"\x00" * 64)
+    pub.write_bytes(b"\x00" * 64)
+
+    res = subprocess.run(
+        [
+            str(BIN),
+            "auth-tpm-unseal",
+            "--pcrs",
+            "0,abc,7",
+            "--in-priv",
+            str(priv),
+            "--in-pub",
+            str(pub),
+            "--out",
+            str(out),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert res.returncode != 0
+    assert "invalid --pcrs entry 'abc'" in res.stderr
+
+
+def test_triple_session_keys_wipe_zeroes_secrets():
+    """Verify TripleSessionKeys.wipe() and context exit scrub secret material from keys."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from pqc_multi_assumption import expand_session_keys
+
+    ikm = b"\x21" * 48
+    with expand_session_keys(ikm, b"TR-A") as keys:
+        assert len(keys.initiator_traffic_key) == 32
+        assert keys.initiator_traffic_key != b"\x00" * 32
+    assert keys.initiator_traffic_key == b"\x00" * 32
+    assert keys.responder_traffic_key == b"\x00" * 32
+    assert keys.confirmation_key == b"\x00" * 32
+
+
+def test_python_fallback_core_nc3_enforces_safety_gate(monkeypatch):
+    """Verify pure-Python destroyer_core fallback blocks nuclear directive keywords fail-closed."""
+    import importlib.util
+
+    monkeypatch.delenv("P2P_PRODUCTION", raising=False)
+    monkeypatch.delenv("SECURE_P2P_PRODUCTION", raising=False)
+    monkeypatch.setitem(sys.modules, "destroyer_core._native", None)
+
+    init_path = ROOT / "rust_data_plane" / "python" / "destroyer_core" / "__init__.py"
+    spec = importlib.util.spec_from_file_location("destroyer_core_fallback_test", init_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    mod.CoreNc3.check_safety_gate("routine telemetry ping")
+    with pytest.raises(ValueError, match="NC3 SAFETY GATE VIOLATION"):
+        mod.CoreNc3.check_safety_gate("authorize DEFCON-1 LAUNCH CODE execution")
+
+
+

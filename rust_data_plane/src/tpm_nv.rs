@@ -59,6 +59,7 @@ use sha2::Sha384;
 use std::fs::OpenOptions;
 use std::io::Write;
 
+#[cfg(any(test, feature = "lab-surfaces"))]
 use crate::ct::ct_eq;
 use crate::memlock::LockedKey32;
 use zeroize::Zeroize;
@@ -522,6 +523,7 @@ pub enum AnyNvTransport {
     Tools(Box<ToolsTransport>),
     #[cfg(windows)]
     Windows(WindowsTbsTransport),
+    #[cfg(any(test, feature = "lab-surfaces"))]
     Memory(std::sync::Arc<std::sync::Mutex<Option<u64>>>),
 }
 
@@ -531,6 +533,7 @@ impl NvTransport for AnyNvTransport {
             Self::Tools(t) => t.read(),
             #[cfg(windows)]
             Self::Windows(t) => t.read(),
+            #[cfg(any(test, feature = "lab-surfaces"))]
             Self::Memory(m) => {
                 let lock = m
                     .lock()
@@ -545,6 +548,7 @@ impl NvTransport for AnyNvTransport {
             Self::Tools(t) => t.increment(),
             #[cfg(windows)]
             Self::Windows(t) => t.increment(),
+            #[cfg(any(test, feature = "lab-surfaces"))]
             Self::Memory(m) => {
                 let mut lock = m
                     .lock()
@@ -566,6 +570,7 @@ impl NvTransport for AnyNvTransport {
             Self::Tools(t) => t.define(),
             #[cfg(windows)]
             Self::Windows(t) => t.define(),
+            #[cfg(any(test, feature = "lab-surfaces"))]
             Self::Memory(m) => {
                 let mut lock = m
                     .lock()
@@ -1568,12 +1573,15 @@ pub fn run_tool_bytes(prog: &str, argv: &[String]) -> Result<Vec<u8>, NvError> {
 }
 
 fn purge_temp_dir(dir: &std::path::Path, seed_file: &std::path::Path) -> Result<(), NvError> {
-    let _ = crate::purge::purge_file(seed_file);
-    let _ = std::fs::remove_dir_all(dir);
+    let purge_res = crate::purge::purge_file(seed_file);
+    let rm_res = std::fs::remove_dir_all(dir);
+    purge_res.map_err(|e| NvError::Tools(format!("failed purging temp seed file: {e}")))?;
+    rm_res.map_err(|e| NvError::Tools(format!("failed removing temp seal dir: {e}")))?;
     Ok(())
 }
 
 /// In-memory mock PCR policy simulator for unit tests and CI verification without hardware.
+#[cfg(any(test, feature = "lab-surfaces"))]
 #[derive(Debug, Clone)]
 pub struct MockTpmPcrSimulator {
     pub pcr_0: [u8; 32], // CRTM / BIOS
@@ -1584,6 +1592,7 @@ pub struct MockTpmPcrSimulator {
     sealed_ciphertext: Option<Vec<u8>>,
 }
 
+#[cfg(any(test, feature = "lab-surfaces"))]
 impl MockTpmPcrSimulator {
     pub fn new_clean_measured_boot() -> Self {
         Self {
@@ -1722,23 +1731,23 @@ pub fn guard_crl_sequence(state_path: Option<&str>, crl_seq: u64) -> Result<(), 
         .ok();
 
     if let Some(s) = index_str {
-        if let Ok(idx) = parse_index(&s) {
-            let crl_idx = if std::env::var("P2P_TPM_CRL_INDEX").is_ok() {
-                idx
-            } else {
-                idx.saturating_add(1)
-            };
-            let owner = std::env::var("P2P_TPM_NV_OWNER").unwrap_or_else(|_| "o".to_string());
-            let transport = transport_from_index_str(Some(&format!("0x{crl_idx:x}")))?
-                .unwrap_or_else(|| {
-                    AnyNvTransport::Tools(Box::new(ToolsTransport::new(
-                        crl_idx,
-                        &owner,
-                        ToolPaths::from_env(),
-                    )))
-                });
-            return guard_crl_sequence_with(&transport, crl_seq);
-        }
+        let idx = parse_index(&s)?;
+        let crl_idx = if std::env::var("P2P_TPM_CRL_INDEX").is_ok() {
+            idx
+        } else {
+            idx.checked_add(1)
+                .ok_or_else(|| "TPM CRL NV index overflow".to_string())?
+        };
+        let owner = std::env::var("P2P_TPM_NV_OWNER").unwrap_or_else(|_| "o".to_string());
+        let transport = transport_from_index_str(Some(&format!("0x{crl_idx:x}")))?
+            .unwrap_or_else(|| {
+                AnyNvTransport::Tools(Box::new(ToolsTransport::new(
+                    crl_idx,
+                    &owner,
+                    ToolPaths::from_env(),
+                )))
+            });
+        return guard_crl_sequence_with(&transport, crl_seq);
     }
 
     if crate::policy::is_production_env() {

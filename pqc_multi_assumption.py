@@ -448,8 +448,13 @@ class TripleSessionKeys:
         )
 
     def wipe(self) -> None:
-        """Explicitly clear references on session completion."""
-        pass
+        """Explicitly clear session key references and overwrite mutable buffers."""
+        for field_name in ("initiator_traffic_key", "responder_traffic_key", "confirmation_key"):
+            val = getattr(self, field_name, None)
+            if isinstance(val, bytearray):
+                for idx in range(len(val)):
+                    val[idx] = 0
+            object.__setattr__(self, field_name, b"\x00" * 32)
 
     def __enter__(self) -> TripleSessionKeys:
         return self

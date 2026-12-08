@@ -159,16 +159,22 @@ except ImportError as _native_import_err:
             return self.peer_id_val
 
         def attach_acd(self, acd):
-            pass
+            self._acd = acd
 
         def attach_zero_trust(self, zt):
-            pass
+            self._zt = zt
 
         def is_quarantined(self):
-            return False
+            acd = getattr(self, "_acd", None)
+            if acd is not None and hasattr(acd, "is_quarantined"):
+                return bool(acd.is_quarantined())
+            return getattr(self, "_quarantined", False)
 
         def trust_score(self):
-            return 100
+            zt = getattr(self, "_zt", None)
+            if zt is not None and hasattr(zt, "trust_score"):
+                return int(zt.trust_score())
+            return getattr(self, "_trust_score", 100)
 
         def reset(self):
             self.replay_window.clear()
@@ -246,6 +252,14 @@ except ImportError as _native_import_err:
     class CoreNc3:  # type: ignore[no-redef]
         @staticmethod
         def check_safety_gate(message):
+            txt = message.decode("utf-8", errors="ignore") if isinstance(message, (bytes, bytearray)) else str(message or "")
+            low = txt.lower()
+            forbidden = ("launch code", "nuclear", "eam", "siop", "defcon", "pal code", "silo release", "warhead")
+            for term in forbidden:
+                if term in low:
+                    raise ValueError(
+                        f"NC3 SAFETY GATE VIOLATION: directive marker '{term}' prohibited on single-officer channel"
+                    )
             return None
 
         @staticmethod

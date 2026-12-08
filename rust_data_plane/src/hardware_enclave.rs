@@ -21,8 +21,10 @@
 //!    strictly triggers `TPM_RC_POLICY_FAIL` (0x99D) and aborts decryption.
 //! 5. Production Gate enforcement: rejects software fallback when `P2P_PRODUCTION=1`.
 
+#[cfg(any(test, feature = "lab-surfaces"))]
 use std::collections::HashMap;
 use std::fmt;
+#[cfg(any(test, feature = "lab-surfaces"))]
 use std::sync::{Arc, Mutex};
 
 use aes_gcm::aead::Aead;
@@ -175,6 +177,7 @@ pub enum HardwareBackendType {
     Pkcs11Hsm,
     Tpm2PcrSeal,
     SecureEnclave,
+    #[cfg(any(test, feature = "lab-surfaces"))]
     MockSiliconLab,
 }
 
@@ -185,6 +188,7 @@ impl fmt::Display for HardwareBackendType {
             Self::Pkcs11Hsm => write!(f, "PKCS#11 Hardware Security Module"),
             Self::Tpm2PcrSeal => write!(f, "TPM 2.0 PCR-Sealed Silicon"),
             Self::SecureEnclave => write!(f, "Hardware Secure Enclave"),
+            #[cfg(any(test, feature = "lab-surfaces"))]
             Self::MockSiliconLab => write!(f, "Mock Silicon Enclave (Lab Mode)"),
         }
     }
@@ -356,6 +360,7 @@ pub trait HardwareTrustAnchor: Send + Sync {
 // Ephemeral Non-Deterministic Lab Key Store (Non-Production Only)
 // -----------------------------------------------------------------------------
 
+#[cfg(any(test, feature = "lab-surfaces"))]
 mod ephemeral_schnorr {
     use super::{HardwareEnclaveError, Sha256};
     use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
@@ -489,6 +494,7 @@ mod ephemeral_schnorr {
     }
 }
 
+#[cfg(any(test, feature = "lab-surfaces"))]
 use ephemeral_schnorr::EphemeralSchnorrStore;
 
 // -----------------------------------------------------------------------------
@@ -501,6 +507,7 @@ pub struct TpmPcrSealAnchor {
     anchor_id: String,
     hardware_backed: bool,
     seal_root_secret: zeroize::Zeroizing<[u8; 32]>,
+    #[cfg(any(test, feature = "lab-surfaces"))]
     ephemeral: EphemeralSchnorrStore,
 }
 
@@ -508,12 +515,13 @@ impl TpmPcrSealAnchor {
     pub fn new(anchor_id: &str, hardware_backed: bool) -> Self {
         let mut root = [0u8; 32];
         if getrandom::fill(&mut root).is_err() {
-            root.fill(0);
+            panic!("OS CSPRNG unavailable for TpmPcrSealAnchor initialization");
         }
         Self {
             anchor_id: anchor_id.to_string(),
             hardware_backed,
             seal_root_secret: zeroize::Zeroizing::new(root),
+            #[cfg(any(test, feature = "lab-surfaces"))]
             ephemeral: EphemeralSchnorrStore::new(&format!("tpm:{anchor_id}")),
         }
     }
@@ -560,12 +568,14 @@ impl HardwareTrustAnchor for TpmPcrSealAnchor {
     }
 
     fn sign_in_silicon(&self, key_id: &str, digest: &[u8]) -> Result<Vec<u8>, HardwareEnclaveError> {
-        if crate::policy::is_production_env() {
-            return Err(HardwareEnclaveError::DeviceError(
-                "TpmPcrSealAnchor does not provide direct signing in production; use CngPlatformTrustAnchor or Pkcs11TrustAnchor".to_string(),
-            ));
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        if !crate::policy::is_production_env() {
+            return self.ephemeral.sign(key_id, digest);
         }
-        self.ephemeral.sign(key_id, digest)
+        let _ = (key_id, digest);
+        Err(HardwareEnclaveError::DeviceError(
+            "TpmPcrSealAnchor does not provide direct signing in production; use CngPlatformTrustAnchor or Pkcs11TrustAnchor".to_string(),
+        ))
     }
 
     fn verify_in_silicon(
@@ -574,21 +584,25 @@ impl HardwareTrustAnchor for TpmPcrSealAnchor {
         digest: &[u8],
         signature: &[u8],
     ) -> Result<bool, HardwareEnclaveError> {
-        if crate::policy::is_production_env() {
-            return Err(HardwareEnclaveError::DeviceError(
-                "TpmPcrSealAnchor verification unavailable in production".to_string(),
-            ));
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        if !crate::policy::is_production_env() {
+            return self.ephemeral.verify(key_id, digest, signature);
         }
-        self.ephemeral.verify(key_id, digest, signature)
+        let _ = (key_id, digest, signature);
+        Err(HardwareEnclaveError::DeviceError(
+            "TpmPcrSealAnchor verification unavailable in production".to_string(),
+        ))
     }
 
     fn get_public_key(&self, key_id: &str) -> Result<Vec<u8>, HardwareEnclaveError> {
-        if crate::policy::is_production_env() {
-            return Err(HardwareEnclaveError::DeviceError(
-                "TpmPcrSealAnchor public key export unavailable in production".to_string(),
-            ));
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        if !crate::policy::is_production_env() {
+            return self.ephemeral.public_key(key_id);
         }
-        self.ephemeral.public_key(key_id)
+        let _ = key_id;
+        Err(HardwareEnclaveError::DeviceError(
+            "TpmPcrSealAnchor public key export unavailable in production".to_string(),
+        ))
     }
 
     fn seal_identity_to_pcrs(
@@ -734,7 +748,9 @@ impl HardwareTrustAnchor for TpmPcrSealAnchor {
 pub struct CngPlatformTrustAnchor {
     anchor_id: String,
     hardware_backed: bool,
+    #[cfg(any(test, feature = "lab-surfaces"))]
     fallback_sealer: TpmPcrSealAnchor,
+    #[cfg(any(test, feature = "lab-surfaces"))]
     ephemeral: EphemeralSchnorrStore,
 }
 
@@ -748,7 +764,9 @@ impl CngPlatformTrustAnchor {
         Self {
             anchor_id: anchor_id.to_string(),
             hardware_backed: hw,
-            fallback_sealer: TpmPcrSealAnchor::new(anchor_id, hw),
+            #[cfg(any(test, feature = "lab-surfaces"))]
+            fallback_sealer: TpmPcrSealAnchor::new(anchor_id, false),
+            #[cfg(any(test, feature = "lab-surfaces"))]
             ephemeral: EphemeralSchnorrStore::new(&format!("cng-lab:{anchor_id}")),
         }
     }
@@ -971,12 +989,14 @@ impl HardwareTrustAnchor for CngPlatformTrustAnchor {
             }
         }
 
-        if crate::policy::is_production_env() {
-            return Err(HardwareEnclaveError::DeviceError(
-                "Windows CNG Platform Crypto Provider key missing or unavailable in production mode (no software fallback permitted)".into(),
-            ));
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        if !crate::policy::is_production_env() {
+            return self.ephemeral.sign(key_id, digest);
         }
-        self.ephemeral.sign(key_id, digest)
+        let _ = (key_id, digest);
+        Err(HardwareEnclaveError::DeviceError(
+            "Windows CNG Platform Crypto Provider key missing or unavailable (software fallback disabled)".into(),
+        ))
     }
 
     fn verify_in_silicon(
@@ -1013,12 +1033,14 @@ impl HardwareTrustAnchor for CngPlatformTrustAnchor {
                 }
             }
         }
-        if crate::policy::is_production_env() {
-            return Err(HardwareEnclaveError::DeviceError(
-                "Windows CNG key unavailable for verification in production mode".into(),
-            ));
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        if !crate::policy::is_production_env() {
+            return self.ephemeral.verify(key_id, digest, signature);
         }
-        self.ephemeral.verify(key_id, digest, signature)
+        let _ = (key_id, digest, signature);
+        Err(HardwareEnclaveError::DeviceError(
+            "Windows CNG key unavailable for verification (software fallback disabled)".into(),
+        ))
     }
 
     fn get_public_key(&self, key_id: &str) -> Result<Vec<u8>, HardwareEnclaveError> {
@@ -1073,12 +1095,14 @@ impl HardwareTrustAnchor for CngPlatformTrustAnchor {
                 }
             }
         }
-        if crate::policy::is_production_env() {
-            return Err(HardwareEnclaveError::DeviceError(
-                "Windows CNG public key unavailable in production mode".into(),
-            ));
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        if !crate::policy::is_production_env() {
+            return self.ephemeral.public_key(key_id);
         }
-        self.ephemeral.public_key(key_id)
+        let _ = key_id;
+        Err(HardwareEnclaveError::DeviceError(
+            "Windows CNG public key unavailable (software fallback disabled)".into(),
+        ))
     }
 
     fn seal_identity_to_pcrs(
@@ -1088,8 +1112,16 @@ impl HardwareTrustAnchor for CngPlatformTrustAnchor {
         pcr_indices: &[u32],
         measurements: &[PcrMeasurement],
     ) -> Result<PcrSealedIdentity, HardwareEnclaveError> {
-        self.fallback_sealer
-            .seal_identity_to_pcrs(key_id, secret, pcr_indices, measurements)
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        if !crate::policy::is_production_env() {
+            return self
+                .fallback_sealer
+                .seal_identity_to_pcrs(key_id, secret, pcr_indices, measurements);
+        }
+        let _ = (key_id, secret, pcr_indices, measurements);
+        Err(HardwareEnclaveError::DeviceError(
+            "CngPlatformTrustAnchor requires hardware TPM sealing (`tpm_nv::seal_seed_to_pcrs`) in production".into(),
+        ))
     }
 
     fn unseal_identity_from_pcrs(
@@ -1097,8 +1129,16 @@ impl HardwareTrustAnchor for CngPlatformTrustAnchor {
         sealed: &PcrSealedIdentity,
         live_measurements: &[PcrMeasurement],
     ) -> Result<Vec<u8>, HardwareEnclaveError> {
-        self.fallback_sealer
-            .unseal_identity_from_pcrs(sealed, live_measurements)
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        if !crate::policy::is_production_env() {
+            return self
+                .fallback_sealer
+                .unseal_identity_from_pcrs(sealed, live_measurements);
+        }
+        let _ = (sealed, live_measurements);
+        Err(HardwareEnclaveError::DeviceError(
+            "CngPlatformTrustAnchor requires hardware TPM unsealing (`tpm_nv::unseal_seed_from_pcrs`) in production".into(),
+        ))
     }
 }
 
@@ -1111,7 +1151,9 @@ impl HardwareTrustAnchor for CngPlatformTrustAnchor {
 pub struct Pkcs11TrustAnchor {
     anchor_id: String,
     hardware_backed: bool,
+    #[cfg(any(test, feature = "lab-surfaces"))]
     fallback_sealer: TpmPcrSealAnchor,
+    #[cfg(any(test, feature = "lab-surfaces"))]
     ephemeral: EphemeralSchnorrStore,
     #[cfg(test)]
     bypass_env_for_unit_test: bool,
@@ -1122,7 +1164,9 @@ impl Pkcs11TrustAnchor {
         Self {
             anchor_id: anchor_id.to_string(),
             hardware_backed,
-            fallback_sealer: TpmPcrSealAnchor::new(anchor_id, hardware_backed),
+            #[cfg(any(test, feature = "lab-surfaces"))]
+            fallback_sealer: TpmPcrSealAnchor::new(anchor_id, false),
+            #[cfg(any(test, feature = "lab-surfaces"))]
             ephemeral: EphemeralSchnorrStore::new(&format!("pkcs11-lab:{anchor_id}")),
             #[cfg(test)]
             bypass_env_for_unit_test: false,
@@ -1134,7 +1178,7 @@ impl Pkcs11TrustAnchor {
         Self {
             anchor_id: anchor_id.to_string(),
             hardware_backed,
-            fallback_sealer: TpmPcrSealAnchor::new(anchor_id, hardware_backed),
+            fallback_sealer: TpmPcrSealAnchor::new(anchor_id, false),
             ephemeral: EphemeralSchnorrStore::new(&format!("pkcs11-lab:{anchor_id}")),
             bypass_env_for_unit_test: true,
         }
@@ -1174,7 +1218,14 @@ impl HardwareTrustAnchor for Pkcs11TrustAnchor {
                 .sign(key_handle, digest)
                 .map_err(|e| HardwareEnclaveError::CryptoFailure(format!("PKCS#11 sign failed: {e}")));
         }
-        self.ephemeral.sign(key_id, digest)
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        {
+            return self.ephemeral.sign(key_id, digest);
+        }
+        #[cfg(not(any(test, feature = "lab-surfaces")))]
+        Err(HardwareEnclaveError::DeviceError(
+            "PKCS#11 module required (software signing fallback compiled out of production builds)".into(),
+        ))
     }
 
     fn verify_in_silicon(
@@ -1183,12 +1234,14 @@ impl HardwareTrustAnchor for Pkcs11TrustAnchor {
         digest: &[u8],
         signature: &[u8],
     ) -> Result<bool, HardwareEnclaveError> {
-        if crate::policy::is_production_env() {
-            return Err(HardwareEnclaveError::DeviceError(
-                "PKCS#11 hardware verification requires public key / X.509 certificate verification against token".into(),
-            ));
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        if !crate::policy::is_production_env() {
+            return self.ephemeral.verify(key_id, digest, signature);
         }
-        self.ephemeral.verify(key_id, digest, signature)
+        let _ = (key_id, digest, signature);
+        Err(HardwareEnclaveError::DeviceError(
+            "PKCS#11 hardware verification requires public key / X.509 certificate verification against token".into(),
+        ))
     }
 
     fn get_public_key(&self, key_id: &str) -> Result<Vec<u8>, HardwareEnclaveError> {
@@ -1206,7 +1259,14 @@ impl HardwareTrustAnchor for Pkcs11TrustAnchor {
                 .get_public_key_bytes(pub_handle)
                 .map_err(|e| HardwareEnclaveError::DeviceError(format!("PKCS#11 pubkey read failed: {e}")));
         }
-        self.ephemeral.public_key(key_id)
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        {
+            return self.ephemeral.public_key(key_id);
+        }
+        #[cfg(not(any(test, feature = "lab-surfaces")))]
+        Err(HardwareEnclaveError::DeviceError(
+            "PKCS#11 module required (software fallback compiled out of production builds)".into(),
+        ))
     }
 
     fn seal_identity_to_pcrs(
@@ -1216,8 +1276,16 @@ impl HardwareTrustAnchor for Pkcs11TrustAnchor {
         pcr_indices: &[u32],
         measurements: &[PcrMeasurement],
     ) -> Result<PcrSealedIdentity, HardwareEnclaveError> {
-        self.fallback_sealer
-            .seal_identity_to_pcrs(key_id, secret, pcr_indices, measurements)
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        if !crate::policy::is_production_env() {
+            return self
+                .fallback_sealer
+                .seal_identity_to_pcrs(key_id, secret, pcr_indices, measurements);
+        }
+        let _ = (key_id, secret, pcr_indices, measurements);
+        Err(HardwareEnclaveError::DeviceError(
+            "Pkcs11TrustAnchor requires physical hardware sealing in production".into(),
+        ))
     }
 
     fn unseal_identity_from_pcrs(
@@ -1225,8 +1293,16 @@ impl HardwareTrustAnchor for Pkcs11TrustAnchor {
         sealed: &PcrSealedIdentity,
         live_measurements: &[PcrMeasurement],
     ) -> Result<Vec<u8>, HardwareEnclaveError> {
-        self.fallback_sealer
-            .unseal_identity_from_pcrs(sealed, live_measurements)
+        #[cfg(any(test, feature = "lab-surfaces"))]
+        if !crate::policy::is_production_env() {
+            return self
+                .fallback_sealer
+                .unseal_identity_from_pcrs(sealed, live_measurements);
+        }
+        let _ = (sealed, live_measurements);
+        Err(HardwareEnclaveError::DeviceError(
+            "Pkcs11TrustAnchor requires physical hardware unsealing in production".into(),
+        ))
     }
 }
 
@@ -1234,7 +1310,8 @@ impl HardwareTrustAnchor for Pkcs11TrustAnchor {
 // Mock Silicon Anchor for Testing
 // -----------------------------------------------------------------------------
 
-/// In-memory simulated silicon anchor for tests (never deterministic, forbidden in prod).
+/// In-memory simulated silicon anchor for tests (compiled out of release builds).
+#[cfg(any(test, feature = "lab-surfaces"))]
 pub struct MockHardwareTrustAnchor {
     anchor_id: String,
     sealer: TpmPcrSealAnchor,
@@ -1242,6 +1319,7 @@ pub struct MockHardwareTrustAnchor {
     ephemeral: EphemeralSchnorrStore,
 }
 
+#[cfg(any(test, feature = "lab-surfaces"))]
 impl MockHardwareTrustAnchor {
     pub fn new(anchor_id: &str) -> Self {
         Self {
@@ -1260,6 +1338,7 @@ impl MockHardwareTrustAnchor {
     }
 }
 
+#[cfg(any(test, feature = "lab-surfaces"))]
 impl HardwareTrustAnchor for MockHardwareTrustAnchor {
     fn anchor_id(&self) -> &str {
         &self.anchor_id

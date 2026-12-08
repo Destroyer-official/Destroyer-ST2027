@@ -349,7 +349,7 @@ impl ZeroGapPipeline {
 
         self.seal_count += 1;
         if seq.is_multiple_of(CER_EPOCH_INTERVAL) {
-            let _ = self.rotate_epoch();
+            self.rotate_epoch()?;
         }
 
         Ok((step, final_frame))
