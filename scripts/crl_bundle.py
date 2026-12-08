@@ -206,12 +206,12 @@ def do_import(args: argparse.Namespace) -> int:
             "passthrough validation only (no local revocation list updated).",
             file=sys.stderr,
         )
+        if enforce:
+            print("ERROR: signature cannot be verified without MultiDeviceManager (--enforce-sig).", file=sys.stderr)
+            return 3
         if bundle.get("sig"):
             print("  signed bundle present; signature NOT verified in passthrough mode "
                   "(import on a full host to verify).", file=sys.stderr)
-        elif enforce:
-            print("ERROR: unsigned bundle rejected (--enforce-sig).", file=sys.stderr)
-            return 3
         else:
             print("  unsigned bundle accepted in passthrough mode (lab fail-open).",
                   file=sys.stderr)

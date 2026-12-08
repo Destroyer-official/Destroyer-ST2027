@@ -225,8 +225,11 @@ pub fn derive_session_key_transcript(
     use hkdf::Hkdf;
     use sha2::Sha384;
     let salt: &[u8] = match psk {
-        Some(p) if !p.is_empty() => p,
-        _ => b"ST2027-SecP384r1MLKEM1024-KEX-v2-SALT",
+        Some(p) => {
+            assert!(!p.is_empty(), "empty PSK refused fail-closed");
+            p
+        }
+        None => b"ST2027-SecP384r1MLKEM1024-KEX-v2-SALT",
     };
     let hk = Hkdf::<Sha384>::new(Some(salt), hybrid_ss);
     let mut okm = [0u8; 32];

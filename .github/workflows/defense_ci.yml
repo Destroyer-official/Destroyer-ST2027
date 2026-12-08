@@ -111,13 +111,14 @@ jobs:
 
       - name: Rust Dependency Security & License Audit (cargo-deny + cargo-audit across all crates)
         run: |
-          cargo install --locked cargo-deny
+          cargo install --locked cargo-deny --version 0.22.1
           cargo install --locked cargo-audit
           (cd rust_data_plane && cargo deny check)
           (cd tor_transport && cargo deny check)
           cargo deny --manifest-path ts_rt/Cargo.toml check advisories
           cargo deny --manifest-path sel4_mils_appliance/Cargo.toml check advisories
           cargo audit --db /tmp/cargo-audit-db --file rust_data_plane/Cargo.lock
+          cargo audit --db /tmp/cargo-audit-db -n --file tor_transport/Cargo.lock
           cargo audit --db /tmp/cargo-audit-db -n --file ts_rt/Cargo.lock
           cargo audit --db /tmp/cargo-audit-db -n --file sel4_mils_appliance/Cargo.lock
 
@@ -146,18 +147,20 @@ jobs:
           "$BIN" production-check | tee /tmp/prod_check.json
           grep -q '"tor_bridge_present":true' /tmp/prod_check.json
           rm -f /tmp/prod_check.json
-          if sudo apt-get update -qq && sudo apt-get install -y -qq softhsm2; then
-            SOFTHSM_SO=$(find /usr/lib /usr/lib64 -name "libsofthsm2.so" 2>/dev/null | head -n1 || true)
-            if [ -n "$SOFTHSM_SO" ]; then
-              SH_DIR=$(mktemp -d)
-              printf "directories.tokendir = %s\nobjectstore.backend = file\nlog.level = ERROR\n" "$SH_DIR" > "$SH_DIR/softhsm2.conf"
-              SOFTHSM2_CONF="$SH_DIR/softhsm2.conf" softhsm2-util --init-token --free --label "ST2027-CI" --pin 1234 --so-pin 12345678
-              SOFTHSM2_CONF="$SH_DIR/softhsm2.conf" P2P_PKCS11_MODULE="$SOFTHSM_SO" P2P_PKCS11_DEVICE="softhsm" P2P_PKCS11_LABEL="ST2027-CI" P2P_PKCS11_PIN="1234" "$BIN" production-check | tee /tmp/prod_hsm.json
-              grep -q '"pkcs11_token_present":true' /tmp/prod_hsm.json
-              grep -q '"tor_bridge_present":true' /tmp/prod_hsm.json
-              rm -rf "$SH_DIR" /tmp/prod_hsm.json
-            fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq softhsm2
+          SOFTHSM_SO=$(find /usr/lib /usr/lib64 -name "libsofthsm2.so" 2>/dev/null | head -n1 || true)
+          if [ -z "$SOFTHSM_SO" ]; then
+            echo "FAIL: libsofthsm2.so not found after softhsm2 install" >&2
+            exit 1
           fi
+          SH_DIR=$(mktemp -d)
+          printf "directories.tokendir = %s\nobjectstore.backend = file\nlog.level = ERROR\n" "$SH_DIR" > "$SH_DIR/softhsm2.conf"
+          SOFTHSM2_CONF="$SH_DIR/softhsm2.conf" softhsm2-util --init-token --free --label "ST2027-CI" --pin 1234 --so-pin 12345678
+          SOFTHSM2_CONF="$SH_DIR/softhsm2.conf" P2P_PKCS11_MODULE="$SOFTHSM_SO" P2P_PKCS11_DEVICE="softhsm" P2P_PKCS11_LABEL="ST2027-CI" P2P_PKCS11_PIN="1234" "$BIN" production-check | tee /tmp/prod_hsm.json
+          grep -q '"pkcs11_token_present":true' /tmp/prod_hsm.json
+          grep -q '"tor_bridge_present":true' /tmp/prod_hsm.json
+          rm -rf "$SH_DIR" /tmp/prod_hsm.json
           KEYFILE=$(mktemp); STATE_A=$(mktemp -u); STATE_B=$(mktemp -u)
           "$BIN" keygen | tr -d '[:space:]' > "$KEYFILE"
           chmod 600 "$KEYFILE"
@@ -296,7 +299,7 @@ jobs:
           except SystemExit:
               raise
           except Exception as e:
-              print(f'SKIP: liboqs native lib absent and no SBOM/verifier pin to assert ({e})'); sys.exit(0)
+              print(f'FAIL: liboqs native lib/pin verification missing or failed ({e})', file=sys.stderr); sys.exit(1)
           "
 
       - name: Set up Rust Toolchain & Fetch Pinned Crates (for Orchestrator Doubles / DudeCT)

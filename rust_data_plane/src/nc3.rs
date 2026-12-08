@@ -282,6 +282,20 @@ required under DoD 5210.41M. Accidental command release prevention enforced."
     Ok(())
 }
 
+/// Bind an officer's hardware signature timestamp (ms) into the signed EAM payload
+/// so captured packages cannot spoof `t1_millis`/`t2_millis` within `ceremony_window`.
+pub fn compute_officer_signed_digest(directive_hash: &[u8; 64], officer_millis: u64) -> [u8; 64] {
+    use sha3::{Digest, Sha3_512};
+    let mut hasher = Sha3_512::new();
+    hasher.update(b"NC3-EAM-OFFICER-TS-V1:");
+    hasher.update(directive_hash);
+    hasher.update(officer_millis.to_be_bytes());
+    let res = hasher.finalize();
+    let mut out = [0u8; 64];
+    out.copy_from_slice(&res);
+    out
+}
+
 /// Compute the canonical FIPS 202 SHA3-512 directive hash for hardware-enforced TPI.
 ///
 /// Formula: DirectiveHash = SHA3-512(Domain || Timestamp || len(Target) || Target || len(Payload) || Payload)
@@ -568,13 +582,15 @@ impl HardwareEamPackage {
             return Err(CoreError::AuthRequired);
         }
 
-        // 4. Verify Officer 1 ML-DSA-87 signature over DirectiveHash
+        // 4. Verify Officer 1 ML-DSA-87 signature over DirectiveHash || t1_millis
+        let msg1 = compute_officer_signed_digest(&self.directive_hash, self.t1_millis);
         let vk1 = Mldsa87VerifyingKey::from_bytes(&self.officer1_vk)?;
-        vk1.verify(NC3_EAM_DOMAIN, &self.directive_hash, &self.officer1_sig)?;
+        vk1.verify(NC3_EAM_DOMAIN, &msg1, &self.officer1_sig)?;
 
-        // 5. Verify Officer 2 ML-DSA-87 signature over DirectiveHash
+        // 5. Verify Officer 2 ML-DSA-87 signature over DirectiveHash || t2_millis
+        let msg2 = compute_officer_signed_digest(&self.directive_hash, self.t2_millis);
         let vk2 = Mldsa87VerifyingKey::from_bytes(&self.officer2_vk)?;
-        vk2.verify(NC3_EAM_DOMAIN, &self.directive_hash, &self.officer2_sig)?;
+        vk2.verify(NC3_EAM_DOMAIN, &msg2, &self.officer2_sig)?;
 
         Ok(())
     }
@@ -749,24 +765,29 @@ pub fn execute_dual_smartcard_ceremony(
         .as_secs();
 
     let directive_hash = compute_directive_hash(now_secs, target, action_payload);
-    let mut domain_hash = Vec::with_capacity(NC3_EAM_DOMAIN.len() + directive_hash.len());
-    domain_hash.extend_from_slice(NC3_EAM_DOMAIN);
-    domain_hash.extend_from_slice(&directive_hash);
 
     let t1_millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| CoreError::OsRandom)?
         .as_millis() as u64;
+    let msg1 = compute_officer_signed_digest(&directive_hash, t1_millis);
+    let mut domain_hash1 = Vec::with_capacity(NC3_EAM_DOMAIN.len() + msg1.len());
+    domain_hash1.extend_from_slice(NC3_EAM_DOMAIN);
+    domain_hash1.extend_from_slice(&msg1);
     let sig1 = session1
-        .sign(key_handle1, &domain_hash)
+        .sign(key_handle1, &domain_hash1)
         .map_err(|_| CoreError::AuthRequired)?;
 
     let t2_millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| CoreError::OsRandom)?
         .as_millis() as u64;
+    let msg2 = compute_officer_signed_digest(&directive_hash, t2_millis);
+    let mut domain_hash2 = Vec::with_capacity(NC3_EAM_DOMAIN.len() + msg2.len());
+    domain_hash2.extend_from_slice(NC3_EAM_DOMAIN);
+    domain_hash2.extend_from_slice(&msg2);
     let sig2 = session2
-        .sign(key_handle2, &domain_hash)
+        .sign(key_handle2, &domain_hash2)
         .map_err(|_| CoreError::AuthRequired)?;
 
     let now_millis = std::time::SystemTime::now()
@@ -905,16 +926,18 @@ impl MockDualSmartcardSimulator {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| CoreError::OsRandom)?
             .as_millis() as u64;
+        let msg1 = compute_officer_signed_digest(&directive_hash, t1_millis);
         let sig1 = self
             .token1
             .signing_key
-            .sign(NC3_EAM_DOMAIN, &directive_hash);
+            .sign(NC3_EAM_DOMAIN, &msg1);
 
         let t2_millis = t1_millis + self.simulated_skew_millis;
+        let msg2 = compute_officer_signed_digest(&directive_hash, t2_millis);
         let sig2 = self
             .token2
             .signing_key
-            .sign(NC3_EAM_DOMAIN, &directive_hash);
+            .sign(NC3_EAM_DOMAIN, &msg2);
 
         let now_millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1207,6 +1230,14 @@ mod tests {
         assert_eq!(
             tampered_target_pkg.verify(now_millis, 2000, 120),
             Err(CoreError::AuthRequired)
+        );
+
+        // Tampered officer timestamp (skew forgery) fails signature verification
+        let mut tampered_ts_pkg = pkg.clone();
+        tampered_ts_pkg.t2_millis = tampered_ts_pkg.t1_millis.saturating_add(1);
+        assert_eq!(
+            tampered_ts_pkg.verify(now_millis, 2000, 120),
+            Err(CoreError::BadSignature)
         );
     }
 

@@ -78,9 +78,18 @@ pub fn purge_file<P: AsRef<Path>>(path: P) -> Result<(), PurgeError> {
         opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
     let mut file = opts.open(p)?;
-    file.lock_exclusive()?;
-
     let meta = file.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != link_meta.dev() || meta.ino() != link_meta.ino() || !meta.is_file() {
+            return Err(PurgeError::IoError(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "purge target replaced mid-open (TOCTOU)",
+            )));
+        }
+    }
+    file.lock_exclusive()?;
     // Overwrite at least 4096 bytes (standard OS sector size) to clear slack space.
     let purge_len = meta.len().max(4096);
     let mut buf = zeroize::Zeroizing::new([0u8; 65_536]);

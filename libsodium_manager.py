@@ -28,20 +28,24 @@ def secure_hash(data: bytes) -> bytes:
     """Compute SHA3-512 hash (NIST Level 5+)"""
     return hashlib.sha3_512(data).digest()
 
-def secure_encrypt_aes_256_gcm(plaintext: bytes, key: bytes) -> tuple:
+def secure_encrypt_aes_256_gcm(plaintext: bytes, key: bytes, associated_data: bytes = None) -> tuple:
     """Encrypt with AES-256-GCM using NIST SP 800-38D Section 8.2.1 deterministic 96-bit IV."""
     from cnsa_crypto_gateway import generate_deterministic_gcm_iv, _bind_iv_key_context
     with _bind_iv_key_context(key):
         iv = generate_deterministic_gcm_iv()
     cipher = Cipher(algorithms.AES(key), modes.GCM(iv), backend=default_backend())
     encryptor = cipher.encryptor()
+    if associated_data:
+        encryptor.authenticate_additional_data(associated_data)
     ciphertext = encryptor.update(plaintext) + encryptor.finalize()
     return ciphertext, iv, encryptor.tag
 
-def secure_decrypt_aes_256_gcm(ciphertext: bytes, key: bytes, iv: bytes, tag: bytes) -> bytes:
+def secure_decrypt_aes_256_gcm(ciphertext: bytes, key: bytes, iv: bytes, tag: bytes, associated_data: bytes = None) -> bytes:
     """Decrypt with AES-256-GCM (NIST Level 5+)"""
     cipher = Cipher(algorithms.AES(key), modes.GCM(iv, tag), backend=default_backend())
     decryptor = cipher.decryptor()
+    if associated_data:
+        decryptor.authenticate_additional_data(associated_data)
     return decryptor.update(ciphertext) + decryptor.finalize()
 
 class NISTLevel5PolicyEngine:
@@ -507,37 +511,18 @@ def _load_libsodium_from_path(dll_path: str) -> Tuple[bool, Optional[CDLL]]:
             dll_sha512 = hashlib.sha512(dll_bytes).hexdigest()
             dll_sha3_512 = hashlib.sha3_512(dll_bytes).hexdigest()
 
-            # Verify against companion .hashes manifest or pinned hash
-            hashes_file = abs_dll_path + ".hashes"
-            verified = False
-            if os.path.exists(hashes_file):
-                try:
-                    with open(hashes_file, 'r', encoding='utf-8') as hf:
-                        expected = json.load(hf)
-                    exp_sha512 = expected.get("sha512", "")
-                    exp_sha3 = expected.get("sha3_512", "")
-                    if exp_sha512 and hmac.compare_digest(dll_sha512, exp_sha512):
-                        verified = True
-                    elif exp_sha3 and hmac.compare_digest(dll_sha3_512, exp_sha3):
-                        verified = True
-                except Exception as e_h:
-                    log.warning(f"Could not parse {hashes_file}: {e_h}")
-
-            # Pinned release digests for libsodium.dll
+            # Pinned release digests for libsodium
             PINNED_SODIUM_DIGESTS = {
                 "79a55a5140befc28772cd4b23501b322ae9ab8cf3435253b98906a4b2090cd910e9c3e038a499f4ccc8c80a5e09f12251dd82941ed93485da7f2aed957b15a98",
             }
+            env_pin = os.environ.get("P2P_LIBSODIUM_SHA512", "").strip().lower()
+            if env_pin and len(env_pin) == 128 and all(c in "0123456789abcdef" for c in env_pin):
+                PINNED_SODIUM_DIGESTS.add(env_pin)
             pinned_match = any(hmac.compare_digest(dll_sha512, d) for d in PINNED_SODIUM_DIGESTS)
-            if pinned_match:
-                verified = True
-
-            if not verified:
-                log.critical(f"SUPPLY CHAIN INTEGRITY VIOLATION: {abs_dll_path} could not be verified against trusted digest or manifest!")
-                return False, None
-            if os.name == 'nt' and abs_dll_path.lower().endswith("libsodium.dll") and not pinned_match:
-                # Sidecar .hashes manifests are NOT trusted on Windows: an
-                # attacker who can plant the DLL can plant a matching sidecar.
-                log.critical(f"SUPPLY CHAIN INTEGRITY VIOLATION: {abs_dll_path} hash {dll_sha512} does not match trusted digest!")
+            if not pinned_match:
+                # Unsigned sidecar .hashes manifests are NEVER trusted on any OS:
+                # an attacker who can plant a binary can plant a matching sidecar.
+                log.critical(f"SUPPLY CHAIN INTEGRITY VIOLATION: {abs_dll_path} hash {dll_sha512} does not match pinned trusted digest!")
                 return False, None
 
             log.info(f"Verified supply chain integrity for {os.path.basename(abs_dll_path)}: SHA-512={dll_sha512[:24]}... (PASS)")
@@ -1006,11 +991,9 @@ def check_libsodium():
 
     try:
         if IS_WINDOWS:
-            # Try multiple locations on Windows
+            # Anchor exclusively to the module directory (no CWD/PATH DLL search hijack)
             try_paths = [
-                os.path.join(os.path.dirname(os.path.abspath(__file__)), 'libsodium.dll'),  # Module directory
-                './libsodium.dll',  # Current directory
-                'libsodium.dll',    # System path
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), 'libsodium.dll'),
             ]
 
             for path in try_paths:
@@ -1127,6 +1110,18 @@ def install_windows_libsodium() -> Tuple[bool, Optional[str], Optional[CDLL]]:
 
         # Download the archive
         if not download_file(download_urls, archive_path):
+            return False, None, None
+
+        # Verify downloaded archive hash BEFORE extracting (supply chain integrity)
+        archive_pin = os.environ.get("P2P_LIBSODIUM_ARCHIVE_SHA512", "").strip().lower()
+        if not archive_pin or len(archive_pin) != 128:
+            log.error("Refusing to extract libsodium archive without pinned P2P_LIBSODIUM_ARCHIVE_SHA512 digest")
+            return False, None, None
+        import hmac as _hmac
+        with open(archive_path, "rb") as _af:
+            actual_arch_sha = hashlib.sha512(_af.read()).hexdigest().lower()
+        if not _hmac.compare_digest(actual_arch_sha, archive_pin):
+            log.critical("SUPPLY CHAIN ALERT: downloaded libsodium Windows archive SHA-512 mismatch")
             return False, None, None
 
         # Extract the archive

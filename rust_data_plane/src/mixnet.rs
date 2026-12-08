@@ -100,6 +100,10 @@ impl MixReplayCache {
         }
     }
 
+    pub fn is_full(&self) -> bool {
+        self.seen.len() >= self.cap
+    }
+
     pub fn contains(&self, tag: &[u8; 48]) -> bool {
         self.seen.contains(tag)
     }
@@ -301,10 +305,9 @@ pub fn mix_peel_hop_verified(
 
     let ss: SharedKey<MlKem1024> = relay_dk.decapsulate(&kem_ct_arr.into());
     let mat = derive_hop_material(kem_ct_arr, ss.as_slice())?;
-    if !crate::ct::ct_eq(n_hdr_slice, &mat.n_hdr) {
-        return Err(CoreError::Malformed);
-    }
 
+    // Decrypt unconditionally using derived nonce BEFORE comparing wire nonce slice so
+    // an active adversary probing foreign relays or decoys gets no pre-AEAD timing oracle.
     let slot_cipher = Aes256Gcm::new_from_slice(&mat.k_hdr).map_err(|_| CoreError::Malformed)?;
     let pt_slot = Zeroizing::new(
         slot_cipher
@@ -317,6 +320,9 @@ pub fn mix_peel_hop_verified(
             )
             .map_err(|_| CoreError::Malformed)?,
     );
+    if !crate::ct::ct_eq(n_hdr_slice, &mat.n_hdr) {
+        return Err(CoreError::Malformed);
+    }
     if pt_slot.len() != MIX_SLOT_PT_LEN {
         return Err(CoreError::Malformed);
     }
@@ -385,8 +391,9 @@ pub fn mix_peel_hop_verified(
     Ok((replay_digest, outcome))
 }
 
-/// Peel one onion layer from a fixed-`32,768B` `STMIX1` packet, enforcing post-AEAD
-/// anti-replay via `replay_cache` before mutating replay state or returning instructions.
+/// Peel one onion layer from a fixed-`32,768B` `STMIX1` packet, running ML-KEM
+/// decapsulation + AEAD verification BEFORE consulting `replay_cache` so foreign
+/// relays gain no pre-AEAD timing/error hop-linking oracle.
 pub fn mix_peel_hop(
     wire: &[u8],
     relay_dk: &DecapsulationKey<MlKem1024>,
@@ -395,17 +402,11 @@ pub fn mix_peel_hop(
     if wire.len() != MIX_PACKET_BYTES || &wire[..6] != MIX_MAGIC {
         return Err(CoreError::Malformed);
     }
-    let hdr = &wire[6..6 + MIX_HDR_BYTES];
-    let kem_ct_arr: [u8; MLKEM_CT] = hdr[0..MLKEM_CT]
-        .try_into()
-        .map_err(|_| CoreError::Malformed)?;
-    let replay_digest: [u8; 48] = Sha384::digest(kem_ct_arr).into();
-    if replay_cache.contains(&replay_digest) {
+    let (verified_digest, outcome) = mix_peel_hop_verified(wire, relay_dk)?;
+    // Consult & mark anti-replay digest ONLY after ML-KEM + AEAD authentication succeed.
+    if replay_cache.contains(&verified_digest) {
         return Err(CoreError::Stale);
     }
-
-    let (verified_digest, outcome) = mix_peel_hop_verified(wire, relay_dk)?;
-    // Mark anti-replay digest ONLY after AEAD authentication AND header/payload field validation succeed.
     replay_cache.insert(verified_digest);
     Ok(outcome)
 }

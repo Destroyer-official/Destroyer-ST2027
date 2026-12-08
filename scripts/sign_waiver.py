@@ -37,9 +37,9 @@ def cmd_keygen(args) -> int:
     pk, sk = LibOQS_MLDSA_87().keygen()
     if len(pk) != 2592:
         raise RuntimeError(f"Unexpected ML-DSA-87 public key length: {len(pk)} (expected 2592)")
-    with open(args.out + ".sk", "wb") as f:
+    fd = os.open(args.out + ".sk", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
         f.write(sk)
-    os.chmod(args.out + ".sk", 0o600)
     with open(args.out + ".pub", "wb") as f:
         f.write(pk)
     print(f"[CEREMONY] ML-DSA-87 root generated. SECRET {args.out}.sk (0600, offline only).")

@@ -226,7 +226,7 @@ def parse_and_validate_cac_piv_cert(
             pass
 
     # 5. Validity window & CA Trust Chain verification
-    now_utc = datetime.now(timezone.utc)
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
     if now_utc < cert.not_valid_before_utc or now_utc > cert.not_valid_after_utc:
         return {"valid": False, "error": "Client certificate expired or not yet valid"}
 
@@ -737,8 +737,15 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
                 der = self.connection.getpeercert(binary_form=True)
                 if der:
                     return parse_and_validate_cac_piv_cert(der, trusted_ca_cert=trusted_ca)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.error(f"Client CAC/PIV peer certificate inspection failed: {exc}")
+            return {
+                "valid": False,
+                "edipi": "CERT_VALIDATION_ERROR",
+                "piv_auth": False,
+                "has_digital_signature": False,
+                "error": str(exc),
+            }
         return {
             "valid": True if not _is_production() else False,
             "edipi": "1098765432" if not _is_production() else "NO_SMARTCARD_ATTACHED",

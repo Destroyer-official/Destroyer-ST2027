@@ -18,6 +18,7 @@ Requirements Implemented: 10.7, 12.2
 
 import os
 import re
+import stat
 import sys
 import hashlib
 import hmac
@@ -355,19 +356,22 @@ class DependencySecurityVerifier:
                 return False
             
             # 2. Cryptographic signature verification
-            # Vendored Windows PE binaries (oqs.dll) verify via embedded Ed25519 signature.
-            # POSIX shared libraries (.so/.dylib) use OS integrity, basic permission gates, and native version verification.
-            is_posix_lib = sys.platform != "win32" and (".so" in os.path.basename(path) or path.endswith(".dylib"))
-            if self.security_policies.get("signature_required", True) and not is_posix_lib:
-                if not self._verify_cryptographic_signature(name, path):
-                    logger.error(f"Signature verification failed for {name}")
-                    return False
-            
-            # 3. Integrity hash verification
+            # 2 & 3. Integrity hash and cryptographic signature verification BEFORE
+            # any native load (verify_liboqs_native_version / _verify_crypto_algorithms).
             if self.security_policies.get("integrity_check_required", True):
                 if not self._verify_file_integrity(name, path):
                     logger.error(f"Integrity check failed for {name}")
                     return False
+
+            # Vendored PE binaries (oqs.dll) ALWAYS require embedded Ed25519 signature.
+            # POSIX shared libraries (.so/.dylib) either verified via pinned SHA-384 in
+            # _verify_file_integrity above, or MUST pass embedded Ed25519 .sig verification.
+            is_posix_lib = sys.platform != "win32" and (".so" in os.path.basename(path) or path.endswith(".dylib"))
+            if self.security_policies.get("signature_required", True):
+                if not is_posix_lib or os.path.isfile(f"{path}.sig"):
+                    if not self._verify_cryptographic_signature(name, path):
+                        logger.error(f"Signature verification failed for {name}")
+                        return False
             
             # 4. Algorithm availability verification (for crypto libraries)
             if name in ["oqs.dll", "liboqs.dll", "liboqs.so"]:
@@ -403,7 +407,8 @@ class DependencySecurityVerifier:
             
             # 3. Basic version check
             if not self._verify_dependency_version(name, path):
-                logger.warning(f"Version check failed for {name} (non-critical)")
+                logger.error(f"Version check failed for {name}")
+                return False
             
             logger.info(f"Important dependency verification passed: {name}")
             return True
@@ -446,9 +451,6 @@ class DependencySecurityVerifier:
                 logger.critical(f"FAIL-CLOSED: Cryptographic signature verification not available for {name} — rejecting")
                 return False  # FAIL-CLOSED: crypto is required
 
-            if sys.platform != "win32" and (".so" in os.path.basename(path) or path.endswith(".dylib")):
-                return True
-
             # Look for signature file
             signature_path = f"{path}.sig"
             if not os.path.exists(signature_path):
@@ -467,7 +469,7 @@ class DependencySecurityVerifier:
             with open(signature_path, 'rb') as f:
                 signature = f.read()
 
-            if name in ("oqs.dll", "liboqs.dll") and EMBEDDED_OQS_ED25519_PUBKEY_PEM.strip():
+            if name in ("oqs.dll", "liboqs.dll", "liboqs.so") and EMBEDDED_OQS_ED25519_PUBKEY_PEM.strip():
                 # Pinned path: embedded key ONLY — {path}.pub never opened.
                 public_key = serialization.load_pem_public_key(
                     EMBEDDED_OQS_ED25519_PUBKEY_PEM)
@@ -511,11 +513,10 @@ class DependencySecurityVerifier:
                 if sys.platform != "win32" and (".so" in os.path.basename(path) or path.endswith(".dylib")):
                     if not self._validate_file_basic(path):
                         return False
-                    v_raw, v_ok = verify_liboqs_native_version(path)
-                    if not v_ok:
-                        logger.error(f"Native liboqs version check failed for {path}")
-                        return False
 
+                    # SECURITY: Verify static hash pin or Ed25519 signature BEFORE calling
+                    # verify_liboqs_native_version() (which invokes ctypes.CDLL and executes constructors).
+                    verified_static = False
                     pinned_posix = (
                         os.environ.get("P2P_OQS_POSIX_SHA384", "").strip()
                         or str(self.critical_dependencies.get(name, {}).get("sha384", "")).strip()
@@ -526,33 +527,38 @@ class DependencySecurityVerifier:
                         if not hmac.compare_digest(actual_posix, pinned_posix.lower()):
                             logger.error(f"Hash mismatch for {name} (POSIX sha384 pin)")
                             return False
-                        logger.info(f"File integrity verified for {name} (POSIX pinned sha384 + version {v_raw})")
-                        return True
+                        verified_static = True
+                    else:
+                        sig_candidate = f"{path}.sig"
+                        if os.path.isfile(sig_candidate):
+                            if not self._verify_cryptographic_signature(name, path):
+                                logger.error(f"Ed25519 signature verification failed for {name} at {path}")
+                                return False
+                            verified_static = True
 
-                    sig_candidate = f"{path}.sig"
-                    if os.path.isfile(sig_candidate):
-                        if self._verify_cryptographic_signature(name, path):
-                            logger.info(f"File integrity verified for {name} (POSIX Ed25519 signature + version {v_raw})")
-                            return True
-                        logger.error(f"Ed25519 signature verification failed for {name} at {path}")
-                        return False
-
-                    try:
-                        from production_gate import is_production
-                        in_prod = is_production()
-                    except Exception:
-                        in_prod = True
-                    if in_prod:
-                        logger.critical(
-                            f"FAIL-CLOSED: POSIX {name} at {path} has neither pinned SHA-384 digest "
-                            f"(P2P_OQS_POSIX_SHA384) nor valid Ed25519 signature; refusing unverified "
-                            f"native crypto binary in production."
+                    if not verified_static:
+                        try:
+                            from production_gate import is_production
+                            in_prod = is_production()
+                        except Exception:
+                            in_prod = True
+                        if in_prod:
+                            logger.critical(
+                                f"FAIL-CLOSED: POSIX {name} at {path} has neither pinned SHA-384 digest "
+                                f"(P2P_OQS_POSIX_SHA384) nor valid Ed25519 signature; refusing unverified "
+                                f"native crypto binary in production (before dlopen)."
+                            )
+                            return False
+                        logger.warning(
+                            f"LAB-ONLY: {name} proceeding to native version probe without POSIX digest/signature pin."
                         )
+
+                    v_raw, v_ok = verify_liboqs_native_version(path)
+                    if not v_ok:
+                        logger.error(f"Native liboqs version check failed for {path}")
                         return False
 
-                    logger.warning(
-                        f"LAB-ONLY: {name} verified by native version check ({v_raw}) without POSIX digest/signature pin."
-                    )
+                    logger.info(f"File integrity verified for {name} (POSIX static={verified_static}, version {v_raw})")
                     return True
                 with open(path, 'rb') as f:
                     file_content = f.read()
@@ -736,8 +742,25 @@ class DependencySecurityVerifier:
     def _validate_file_basic(self, path: str) -> bool:
         """Perform basic file validation"""
         try:
+            lstat_res = os.lstat(path)
+            if sys.platform == "win32" and stat.S_ISLNK(lstat_res.st_mode):
+                logger.error(f"Refusing symlinked native dependency on Windows: {path}")
+                return False
+            st_res = os.stat(path)
+            if not stat.S_ISREG(st_res.st_mode):
+                logger.error(f"Dependency is not a regular file: {path}")
+                return False
+            if sys.platform != "win32" and (st_res.st_mode & 0o022) != 0:
+                logger.error(f"Refusing group/world-writable dependency on POSIX ({oct(st_res.st_mode)}): {path}")
+                return False
+            if sys.platform != "win32" and stat.S_ISLNK(lstat_res.st_mode):
+                resolved_dir = os.path.dirname(os.path.realpath(path))
+                if (os.stat(resolved_dir).st_mode & 0o022) != 0:
+                    logger.error(f"Refusing symlinked dependency inside writable directory: {path}")
+                    return False
+
             # Check file size (not empty, not suspiciously large)
-            file_size = os.path.getsize(path)
+            file_size = st_res.st_size
             if file_size == 0:
                 logger.error(f"File is empty: {path}")
                 return False

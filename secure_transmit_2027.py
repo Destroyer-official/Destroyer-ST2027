@@ -279,10 +279,11 @@ def safety_number(local_sig_pk: bytes, remote_sig_pk: bytes,
 
 
 def _pin_path(peer_id: str) -> Path:
-    safe = "".join(c for c in peer_id if c.isalnum() or c in ("-", "_"))[:64]
+    safe = "".join(c for c in peer_id if c.isalnum() or c in ("-", "_"))[:40]
     if not safe:
         raise SecurityError("peer id violation")
-    return PIN_DIR / (safe + ".pin")
+    digest = hashlib.sha256(peer_id.encode("utf-8")).hexdigest()[:16]
+    return PIN_DIR / f"{safe}_{digest}.pin"
 
 
 def _pin_provenance_mode() -> str:
@@ -304,16 +305,17 @@ def check_pin(peer_id: str, safety: str) -> None:
     PIN_DIR.mkdir(parents=True, exist_ok=True)
     p = _pin_path(peer_id)
     mode = _pin_provenance_mode()
+    if p.is_symlink():
+        raise SecurityError("peer pin path is a symlink — refusing")
     if not p.exists():
-        p.write_text(f"v2:{mode}:{safety}", encoding="ascii")
-        try:
-            os.chmod(p, 0o600)
-        except OSError:
-            pass
+        _secure_atomic_write(p, f"v2:{mode}:{safety}".encode("ascii"))
         log.warning("TOFU: pinned new peer %s (%s posture) — VERIFY OOB: %s",
                     peer_id, mode, safety)
         return
-    raw = p.read_text(encoding="ascii").strip()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(p, flags)
+    with os.fdopen(fd, "r", encoding="ascii") as pf:
+        raw = pf.read().strip()
     if raw.startswith("v2:"):
         parts = raw.split(":", 2)
         if len(parts) != 3:
@@ -1219,11 +1221,13 @@ def make_client_context(certfile: str, keyfile: str, cafile: str,
     ctx.load_verify_locations(cafile)
     ctx.verify_mode = ssl.CERT_REQUIRED
     fronting_profile = fronting or _env_true("P2P_DOMAIN_FRONTING_PROFILE")
+    from production_gate import is_production as _pg_is_production
+    if _pg_is_production() and fronting_profile and check_hostname is not True:
+        raise SecurityError("Disabling TLS hostname verification via domain-fronting profile is refused in production mode")
     if check_hostname is not None:
         if not check_hostname and not fronting_profile:
-            from production_gate import is_production as _pg_is_production
             if _pg_is_production():
-                raise SecurityError("Disabling TLS hostname verification requires explicit P2P_DOMAIN_FRONTING_PROFILE=1 in production")
+                raise SecurityError("Disabling TLS hostname verification requires explicit P2P_DOMAIN_FRONTING_PROFILE=1 in non-production")
         ctx.check_hostname = check_hostname
     elif fronting_profile:
         ctx.check_hostname = _env_true("P2P_CHECK_HOSTNAME")

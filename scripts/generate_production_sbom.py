@@ -156,7 +156,7 @@ def write_provenance_stub(reports_dir, spdx_path, cdx_path):
 
     Returns the stub path. Additive: callers opt in via --provenance.
     """
-    repo_root = Path(__file__).parent.resolve()
+    repo_root = Path(__file__).resolve().parent.parent
     reports_dir = Path(reports_dir)
     now = datetime.now(timezone.utc)
     started = now.isoformat().replace("+00:00", "Z")
@@ -662,7 +662,9 @@ def main(argv=None):
                 f"local anchor at {default_pk_path}. Supply persistent keys for production."
             )
             pk, sk = signer.keygen()
-            default_sk_path.write_bytes(sk)
+            fd = os.open(default_sk_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(sk)
             default_pk_path.write_bytes(pk)
             print(f"[OK] Initialized persistent SBOM ML-DSA-87 root anchor at {default_pk_path}")
         else:

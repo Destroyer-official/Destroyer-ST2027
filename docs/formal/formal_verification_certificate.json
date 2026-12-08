@@ -1,7 +1,7 @@
 {
   "schema_version": "ST2027-FORMAL-CERT-V2",
-  "generated_at": "2026-12-07T17:57:14.957115+00:00",
-  "git_commit": "44559e719732a16860c7ffe5709bdb610cbee7a9",
+  "generated_at": "2026-12-08T07:01:48.842137+00:00",
+  "git_commit": "59fb6b10531870f7f2cbea223077f7ca85c36da1",
   "overall_status": "VERIFIED",
   "cryptographic_source_hashes_sha512": {
     "st2027_handshake.pv": "c4a242b7383fd2b214c904d915ae4378293ed08d4f57438b39ac3d1dbf3209e0e16ceb930c456096b21cf2cbc82ce318f712d13d401afa01680aca0562f59292",
@@ -13,7 +13,7 @@
     "shaper.rs": "04e219e32285be27858f1105aeff464d7a0d643ce3e19616760d5420a2905f461c0d4d18dc406fade0f0a22b32422a544a1ecaf24a718385a23720a31d8b255d",
     "stream_transport.rs": "5de579973a3017ba436151f503fd66e5e8ac23847de0df6728b9bad021c98836d3164f270b9e0051ac5871431abf2e9215e21649e50f14540864a625392ed8ee",
     "ct.rs": "91c67b1e01d5dfd1b43112eedac63e4f21d46623466506d44f8cb45845d9ddc546014a7be71f9cea196774d984abb30171593ae8435414f439ee4dd94e377b76",
-    "nostd_microcore.rs": "e04deec6d91b44588862c197d086e6ec139b92fe8015a7693f24e3bfb587775757c137ea8fe39b50af553628351ab1a959e639fdb9787730eaf4b86f9a550de9",
+    "nostd_microcore.rs": "7ac1638649f11e5a32a3193aa59b2f33015909477905611b59ea1e7b14516c7f2810e67a71c335136b9b957bfd84dbbafa2623091d2a0fe665cb4ec623f0e96f",
     "dudect_ct.rs": "6f7184bda973d0b78f34a224e2876632cf2653b9021c7801e2aefd4829e95ea0662a60665d107af813c7d4e298c9d0275814fcc1d22e77ac69ac3ce03655f26c"
   },
   "tier1_symbolic_protocol_proverif": {
@@ -183,14 +183,14 @@
     "standard": "Reparaz et al. DudeCT (Welch's two-sample t-test |t| < 4.5)",
     "decision_threshold": 4.5,
     "rust_dataplane_results": {
-      "ct_eq_t_statistic": 0.1946,
-      "stack_secret_ct_eq_t_statistic": 1.6834,
-      "positive_control_leaky_comparator_t_statistic": 13275.5724,
+      "ct_eq_t_statistic": 0.8466,
+      "stack_secret_ct_eq_t_statistic": 2.0317,
+      "positive_control_leaky_comparator_t_statistic": 7662.9837,
       "all_tests_passed": true
     },
     "python_runtime_results": {
-      "hmac_compare_digest_t_statistic": 3.2255,
-      "positive_control_leaky_comparator_t_statistic": 6957.0742,
+      "hmac_compare_digest_t_statistic": 0.6301,
+      "positive_control_leaky_comparator_t_statistic": 2682.5348,
       "all_tests_passed": true
     },
     "verified_constant_time": true

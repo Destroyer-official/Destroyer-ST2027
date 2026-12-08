@@ -554,6 +554,9 @@ def responder_reply(sess: NoiseSession, m1: bytes, signer=None) -> bytes:
     try:
         if signer is not None:
             sig = signer(DOMAIN_SEP_SIG_RESP + h_for_sig)
+            if not sig or not isinstance(sig, (bytes, bytearray)):
+                raise NoiseError("HSM signer returned invalid signature")
+            _verify(sess.sig_pk, h_for_sig, bytes(sig), is_initiator=False)
         else:
             sig = _sign(sess.sig_sk, h_for_sig, is_initiator=False, pk=sess.sig_pk)
     except Exception as exc:
@@ -641,6 +644,9 @@ def initiator_complete(sess: NoiseSession, signer=None) -> bytes:
     try:
         if signer is not None:
             sig = signer(DOMAIN_SEP_SIG_INIT + h_for_sig)
+            if not sig or not isinstance(sig, (bytes, bytearray)):
+                raise NoiseError("HSM signer returned invalid signature")
+            _verify(sess.sig_pk, h_for_sig, bytes(sig), is_initiator=True)
         else:
             sig = _sign(sess.sig_sk, h_for_sig, is_initiator=True, pk=sess.sig_pk)
     except Exception as exc:

@@ -436,8 +436,22 @@ class TamperEvidentAuditChain:
                 count = 0
                 for entry in self._mem_events:
                     seq = entry.get("seq")
-                    if seq != expected_seq or entry.get("prev_hmac") != expected_prev:
+                    prev_hmac = entry.get("prev_hmac")
+                    if seq != expected_seq or not _ct_eq_str(prev_hmac, expected_prev):
                         return False, count, f"memory-chain break at seq {seq}"
+                    canonical_payload = self.canonical_json(entry.get("payload", {}))
+                    commitment = (
+                        f"{prev_hmac}|{seq}|{entry.get('timestamp_utc')}|{entry.get('event_type')}|{entry.get('severity')}|{canonical_payload}".encode(
+                            "utf-8"
+                        )
+                    )
+                    recomputed = hmac.new(self.hmac_key, commitment, hashlib.sha384).hexdigest()
+                    if not _ct_eq_str(recomputed, entry.get("hmac")):
+                        return (
+                            False,
+                            count,
+                            f"TAMPER DETECTED in memory chain at seq {seq}: HMAC mismatch",
+                        )
                     expected_prev = entry.get("hmac")
                     expected_seq = seq + 1
                     count += 1

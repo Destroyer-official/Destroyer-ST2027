@@ -218,6 +218,7 @@ pub struct ActiveTransmissionLoop {
     pub outbound_rekey_frags: VecDeque<Vec<u8>>,
     pub active_reassembly: Option<ReassemblyBuffer>,
     pub zero_trust: Option<std::sync::Arc<crate::zero_trust::ZeroTrustEngine>>,
+    pub auth_signer: Option<crate::auth::AuthSigner>,
     pub peer_id: String,
 }
 
@@ -251,6 +252,7 @@ impl ActiveTransmissionLoop {
             outbound_rekey_frags: VecDeque::new(),
             active_reassembly: None,
             zero_trust: None,
+            auth_signer: None,
             peer_id: format!("{:?}", peer_addr),
         })
     }
@@ -264,24 +266,38 @@ impl ActiveTransmissionLoop {
         self
     }
 
+    /// Attach an ML-DSA-87 signer and pinned peer verifying key so in-band CER
+    /// epoch rollovers are mutually authenticated (mandatory in production).
+    pub fn with_auth_keys(
+        mut self,
+        signer: crate::auth::AuthSigner,
+        peer_vk: crate::auth::Mldsa87VerifyingKey,
+    ) -> Self {
+        self.auth_signer = Some(signer);
+        self.ratchet.set_peer_auth_vk(peer_vk);
+        self
+    }
+
     /// Set peer's advertised bundle (used for autonomous ML-KEM-1024 encapsulation).
     pub fn set_peer_bundle(&mut self, bundle: crate::ratchet::AdvertBundle) {
         self.ratchet.set_peer_bundle(bundle);
     }
 
     /// Trigger in-band continuous epoch rollover:
-    /// - Generates fresh Frame Type 0x07 payload (1588 bytes):
+    /// - Generates fresh Frame Type 0x07 payload (3366B base or 7993B ML-DSA-87 signed):
     ///   `EpochIndex (u32) || Ephemeral_MLKEM_Ciphertext (1568 bytes) || AuthTag (16 bytes)`.
     /// - Evolves root key: `RootKey_{epoch+1} = HKDF-SHA384(RootKey_{epoch}, ML-KEM-1024-Decaps(ct))`.
     /// - Volatile-zeroizes old root, old chain, decapsulation key, and shared secrets immediately.
     /// - Advances active FrameKey and queues rekey fragments or direct frame.
     pub async fn trigger_in_band_epoch_rollover(&mut self) -> Result<u64, CoreError> {
-        let payload = self.ratchet.build_in_band_epoch_rekey_auto()?;
+        let payload = self
+            .ratchet
+            .build_in_band_epoch_rekey_auto_signed(self.auth_signer.as_ref())?;
         let next_key = self.ratchet.current_frame_key()?;
         self.previous_frame_key = Some(self.current_frame_key.clone());
         self.current_frame_key = next_key;
 
-        if self.quantum >= IN_BAND_REKEY_PAYLOAD_LEN + crate::frame::FRAME_OVERHEAD {
+        if self.quantum >= payload.len() + crate::frame::FRAME_OVERHEAD {
             // Direct unfragmented mode (jumbo / enclave)
             let seq = self.next_send_seq;
             self.next_send_seq = self

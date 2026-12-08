@@ -211,19 +211,20 @@ class SecureChannel:
         nonce = ciphertext[:12]
         encrypted_data = ciphertext[12:]
 
-        # Verify nonce uniqueness (1024-entry sliding window replay protection)
+        # Verify nonce uniqueness BEFORE decrypting, but commit ONLY after AEAD auth succeeds
         if nonce in self.seen_nonces or nonce == self.last_nonce:
             raise ValueError("Nonce reuse detected - possible replay attack")
+
+        # Decrypt with AEAD
+        plaintext = self.aead_cipher.decrypt(
+            nonce, encrypted_data, associated_data)
+
         self.seen_nonces.add(nonce)
         self.nonce_queue.append(nonce)
         self.last_nonce = nonce
         if len(self.nonce_queue) > self.nonce_window_size:
             oldest = self.nonce_queue.popleft()
             self.seen_nonces.discard(oldest)
-
-        # Decrypt with AEAD
-        plaintext = self.aead_cipher.decrypt(
-            nonce, encrypted_data, associated_data)
 
         # Update activity
         self.session_params.last_activity = time.time()
@@ -520,17 +521,30 @@ class ProtocolManager:
                     session_id, peer_identity, transport_socket
                 )
 
+                # Bind session_id / HKDF salt to negotiated transcript when shared secret exists
+                shared_secret = session_params.session_keys["shared_secret"]
+                transcript_salt = hashlib.sha384(
+                    b"ST2027-PM-SESSION-v2|" + shared_secret + str(peer_identity.peer_id).encode("utf-8")
+                ).digest()[:32]
+                negotiated_id = getattr(transport_socket, "negotiated_session_id", None)
+                effective_session_id = str(negotiated_id) if negotiated_id else session_id
+                session_params.session_id = effective_session_id
+
                 # Derive session keys
                 session_keys = self._derive_session_keys(
-                    session_params.session_keys["shared_secret"],
-                    salt=session_id.encode('utf-8')
+                    shared_secret,
+                    salt=transcript_salt,
                 )
 
-                # Create AEAD cipher
+                # Create AEAD cipher (prefer AESGCM in CNSA/production posture)
                 try:
-                    aead_cipher = ChaCha20Poly1305(
-                        session_keys["encryption_key"])
-                except Exception as e:
+                    from production_gate import is_production as _pm_prod
+                    if _pm_prod() or os.environ.get("P2P_TS_MODE", "0").strip().lower() in ("1", "true", "yes", "on"):
+                        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+                        aead_cipher = AESGCM(session_keys["encryption_key"])
+                    else:
+                        aead_cipher = ChaCha20Poly1305(session_keys["encryption_key"])
+                except Exception:
                     raise KeyGenerationError(
                         "Failed to create AEAD cipher", "AEAD_INIT_FAIL")
 
@@ -539,9 +553,9 @@ class ProtocolManager:
 
                 # Store active session
                 async with self.session_lock:
-                    self.active_sessions[session_id] = channel
+                    self.active_sessions[effective_session_id] = channel
 
-                log.info(f"Secure channel established: {session_id}")
+                log.info(f"Secure channel established: {effective_session_id}")
                 return channel
         except Exception as e:
             log.error(f"Failed to establish secure channel: {e}")

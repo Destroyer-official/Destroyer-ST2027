@@ -352,6 +352,15 @@ class HashChainAuditLogger:
             return
         path = self._anchor_path()
         if not os.path.exists(path):
+            if self._sequence_number > 0:
+                logger.critical(
+                    "Audit tail anchor missing for non-empty ledger (seq=%d)",
+                    self._sequence_number,
+                )
+                if self._production():
+                    raise RuntimeError(
+                        "Audit head anchor missing for non-empty ledger (possible truncation/tampering)"
+                    )
             self._write_head_anchor()
             return
         try:
@@ -365,7 +374,12 @@ class HashChainAuditLogger:
         anchored_seq = int(anchor.get("seq", 0))
         anchored_head = anchor.get("head_hash")
         mac = anchor.get("mac")
-        if self._chain_key and mac:
+        if self._chain_key:
+            if not mac:
+                logger.critical("Audit head anchor missing required HMAC tag")
+                if self._production():
+                    raise RuntimeError("Audit head anchor MAC missing (possible tampering)")
+                return
             expected = self._anchor_hmac(anchored_seq, anchored_head or "")
             if not hmac.compare_digest(str(mac), str(expected)):
                 logger.critical("Audit head anchor MAC mismatch (anchor tampered)")

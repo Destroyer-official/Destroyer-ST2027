@@ -322,15 +322,26 @@ class DeploymentVerifier:
             else:
                 self._add_result(
                     f"Hashes: {hash_file}",
-                    VerificationStatus.WARN,
+                    VerificationStatus.FAIL,
                     "Hash metadata file missing"
                 )
+                all_verified = False
                 
             # 2. Cryptographic Ed25519 Signature Verification
             if sig_file and pub_file and os.path.exists(sig_file) and os.path.exists(pub_file):
                 try:
                     with open(pub_file, 'rb') as f:
                         pub_bytes = f.read()
+                    if dll == "oqs.dll":
+                        try:
+                            from dependency_security_verifier import EMBEDDED_OQS_ED25519_PUBKEY_PEM
+                            if EMBEDDED_OQS_ED25519_PUBKEY_PEM and not hmac.compare_digest(
+                                pub_bytes.replace(b"\r\n", b"\n").strip(),
+                                EMBEDDED_OQS_ED25519_PUBKEY_PEM.replace(b"\r\n", b"\n").strip(),
+                            ):
+                                raise ValueError("oqs.dll signer pubkey does not match embedded trust anchor")
+                        except ImportError:
+                            pass
                     pinned_dll_fp = os.environ.get("P2P_DLL_SIGNER_SHA384", "").strip().lower()
                     if pinned_dll_fp and not hmac.compare_digest(hashlib.sha3_384(pub_bytes).hexdigest().lower(), pinned_dll_fp):
                         raise ValueError("DLL signer public key does not match P2P_DLL_SIGNER_SHA384 pin")
@@ -355,9 +366,10 @@ class DeploymentVerifier:
             elif sig_file:
                 self._add_result(
                     f"Signature: {sig_file}",
-                    VerificationStatus.WARN,
+                    VerificationStatus.FAIL,
                     f"Signature or public key file missing ({sig_file} / {pub_file})"
                 )
+                all_verified = False
                 
         return all_verified
     
@@ -808,12 +820,21 @@ class DeploymentVerifier:
         # ship inside the deployed runtime tree — co-located with the signed
         # config it would let a compromised host forge boot configuration.
         # Signing is offline/HSM only; FAIL the ATO gate in production.
-        _leaked_keys = [
-            p for p in (
-                os.path.join("certs", "config_signer.key"),
-                os.path.join("certs", "sbom_mldsa87_signer.sk"),
-            ) if os.path.isfile(p)
-        ]
+        _leaked_keys = []
+        _certs_root = PROJECT_ROOT / "certs"
+        if _certs_root.is_dir():
+            for _p in sorted(_certs_root.rglob("*")):
+                if not _p.is_file():
+                    continue
+                _low = _p.name.lower()
+                if _low.endswith((".key", ".sk", ".p12", ".pfx")) or _low.endswith(".mldsa87.sk"):
+                    _leaked_keys.append(str(_p.relative_to(PROJECT_ROOT)))
+                elif _low.endswith(".pem"):
+                    try:
+                        if b"PRIVATE KEY" in _p.read_bytes():
+                            _leaked_keys.append(str(_p.relative_to(PROJECT_ROOT)))
+                    except Exception:
+                        pass
         if _leaked_keys:
             if any(_truthy(f) for f in ("P2P_PRODUCTION", "SECURE_P2P_PRODUCTION", "P2P_TS_MODE")):
                 self._add_result("Key Hygiene: signing key exposure", VerificationStatus.FAIL,

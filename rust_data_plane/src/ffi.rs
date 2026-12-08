@@ -2269,24 +2269,24 @@ impl CorePqZkp {
     }
 
     #[staticmethod]
-    pub fn build_ring_accumulator(
-        identities: Vec<(String, String, u8, Vec<u8>)>,
-    ) -> PyResult<Vec<u8>> {
-        let mut recs = Vec::with_capacity(identities.len());
-        for (callsign, serial_number, clearance_level, fp_vec) in identities {
-            if fp_vec.len() != 32 {
+    pub fn generate_ring_keypair() -> PyResult<(Vec<u8>, Vec<u8>)> {
+        let sk = crate::pq_zkp::RingSecretKey::generate().map_err(err)?;
+        let pk = sk.public_key().map_err(err)?;
+        Ok((sk.as_bytes().to_vec(), pk.to_vec()))
+    }
+
+    #[staticmethod]
+    pub fn build_ring_accumulator(members: Vec<(u8, Vec<u8>)>) -> PyResult<Vec<u8>> {
+        let mut recs = Vec::with_capacity(members.len());
+        for (clearance_level, pk_vec) in members {
+            if pk_vec.len() != 32 {
                 return Err(PyValueError::new_err(
-                    "public_key_fingerprint must be 32 bytes",
+                    "ring member public key must be 32 bytes",
                 ));
             }
-            let mut fp = [0u8; 32];
-            fp.copy_from_slice(&fp_vec);
-            recs.push(crate::pq_zkp::TacticalIdentityRecord {
-                callsign,
-                serial_number,
-                clearance_level,
-                public_key_fingerprint: fp,
-            });
+            let mut pk = [0u8; 32];
+            pk.copy_from_slice(&pk_vec);
+            recs.push((clearance_level, pk));
         }
         let acc = crate::pq_zkp::RingAccumulator::build(&recs).map_err(err)?;
         Ok(acc.root.to_vec())
@@ -2295,19 +2295,15 @@ impl CorePqZkp {
     #[staticmethod]
     #[allow(clippy::too_many_arguments)]
     pub fn prove_identity(
-        callsign: String,
-        serial_number: String,
         clearance_level: u8,
-        public_key_fingerprint: Vec<u8>,
-        identities: Vec<(String, String, u8, Vec<u8>)>,
+        secret_key: Vec<u8>,
+        members: Vec<(u8, Vec<u8>)>,
         claimed_min_clearance: u8,
         epoch_id: Vec<u8>,
         session_nonce: Vec<u8>,
     ) -> PyResult<Vec<u8>> {
-        if public_key_fingerprint.len() != 32 {
-            return Err(PyValueError::new_err(
-                "public_key_fingerprint must be 32 bytes",
-            ));
+        if secret_key.len() != 32 {
+            return Err(PyValueError::new_err("secret_key must be 32 bytes"));
         }
         if epoch_id.len() != 16 {
             return Err(PyValueError::new_err("epoch_id must be 16 bytes"));
@@ -2316,40 +2312,30 @@ impl CorePqZkp {
             return Err(PyValueError::new_err("session_nonce must be 32 bytes"));
         }
 
-        let mut fp = [0u8; 32];
-        fp.copy_from_slice(&public_key_fingerprint);
+        let mut sk_arr = [0u8; 32];
+        sk_arr.copy_from_slice(&secret_key);
+        let sk = crate::pq_zkp::RingSecretKey::from_bytes(&sk_arr).map_err(err)?;
         let mut ep = [0u8; 16];
         ep.copy_from_slice(&epoch_id);
         let mut sn = [0u8; 32];
         sn.copy_from_slice(&session_nonce);
 
-        let id = crate::pq_zkp::TacticalIdentityRecord {
-            callsign,
-            serial_number,
-            clearance_level,
-            public_key_fingerprint: fp,
-        };
-
-        let mut recs = Vec::with_capacity(identities.len());
-        for (c, s, lvl, fp_v) in identities {
-            if fp_v.len() != 32 {
+        let mut recs = Vec::with_capacity(members.len());
+        for (lvl, pk_v) in members {
+            if pk_v.len() != 32 {
                 return Err(PyValueError::new_err(
-                    "identity public_key_fingerprint must be 32 bytes",
+                    "ring member public key must be 32 bytes",
                 ));
             }
             let mut arr = [0u8; 32];
-            arr.copy_from_slice(&fp_v);
-            recs.push(crate::pq_zkp::TacticalIdentityRecord {
-                callsign: c,
-                serial_number: s,
-                clearance_level: lvl,
-                public_key_fingerprint: arr,
-            });
+            arr.copy_from_slice(&pk_v);
+            recs.push((lvl, arr));
         }
         let acc = crate::pq_zkp::RingAccumulator::build(&recs).map_err(err)?;
 
         let proof = crate::pq_zkp::PqZkpIdentityProof::prove_ring(
-            &id,
+            clearance_level,
+            &sk,
             &acc,
             claimed_min_clearance,
             &ep,

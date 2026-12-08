@@ -146,7 +146,9 @@ def execute_proverif(model_path: Path, timeout_s: int = 600) -> Tuple[bool, str,
         return False, f"ProVerif crashed with exit code {proc.returncode}", []
 
     parsed_results: List[Dict[str, str]] = []
-    raw_results = re.findall(r"^RESULT\s+(.*?)\s+is\s+(true|false)\b", output, re.MULTILINE)
+    raw_results = re.findall(
+        r"^RESULT\s+(.*?)\s+is\s+(true|false|cannot be proved)\b", output, re.MULTILINE
+    )
     for query, result in raw_results:
         parsed_results.append({
             "query": query.strip(),

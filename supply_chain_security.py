@@ -528,20 +528,44 @@ class DependencySignatureVerifier:
         return gpg_verified
     
     def _verify_gpg_signature(self, file_path: str, signature_path: str) -> bool:
-        """Verify GPG signature using gpg command"""
+        """Verify GPG signature using gpg command with strict status checking."""
         try:
+            cmd = ['gpg', '--batch', '--no-tty', '--status-fd=1']
+            keyring_path = getattr(self, 'trusted_gpg_keyring', None) or os.environ.get('P2P_GPG_TRUSTED_KEYRING')
+            if keyring_path:
+                cmd.extend(['--no-default-keyring', '--keyring', str(keyring_path)])
+            elif hasattr(self, 'strict_mode') and self.strict_mode:
+                try:
+                    from production_gate import is_production
+                    if is_production():
+                        logger.critical(
+                            "FAIL-CLOSED: P2P_GPG_TRUSTED_KEYRING not configured in production; "
+                            "refusing implicit ambient GPG keyring verification"
+                        )
+                        return False
+                except Exception:
+                    return False
+            cmd.extend(['--verify', '--', str(signature_path), str(file_path)])
             # AUDITED (B603): list-form argv (shell=False by default), zero shell=True repo-wide (verified) | AUDITED (B607): PATH-based tool discovery intended (git/tpm2/python); fixed argv, no shell
             result = subprocess.run(  # nosec: B603 B607
-                ['gpg', '--verify', signature_path, file_path],
+                cmd,
                 capture_output=True,
                 text=True
             )
-            
-            if result.returncode == 0:
+
+            status_out = result.stdout or ""
+            has_validsig = "[GNUPG:] VALIDSIG " in status_out
+            has_goodsig = "[GNUPG:] GOODSIG " in status_out
+            if result.returncode == 0 and has_validsig and has_goodsig:
+                trusted_fprs = getattr(self, 'trusted_gpg_fingerprints', None)
+                if trusted_fprs:
+                    if not any(f"[GNUPG:] VALIDSIG {fpr}" in status_out for fpr in trusted_fprs):
+                        logger.critical("GPG VALIDSIG fingerprint does not match any pinned trusted key")
+                        return False
                 logger.debug(f"GPG verification successful: {result.stderr}")
                 return True
             else:
-                logger.warning(f"GPG verification failed: {result.stderr}")
+                logger.warning(f"GPG verification failed: rc={result.returncode} {result.stderr}")
                 return False
                 
         except FileNotFoundError:
@@ -1946,9 +1970,10 @@ class TUFReleaseManager:
                         self._role_versions[role] = v
             return counter
         except Exception as e:
-            logger.warning(f"Failed to read TUF state file: {e}")
-            self._role_versions = {}
-            return 0
+            logger.critical(f"FAIL-CLOSED: Corrupt or unreadable TUF state file {self.state_file}: {e}")
+            raise RollbackAttackError(
+                f"Corrupt TUF rollback-protection state file {self.state_file}: {e}"
+            ) from e
 
     def _save_state(self, new_counter: int, role_versions: Optional[Dict[str, int]] = None) -> None:
         """Atomically persist monotonic counter + per-role TUF versions.
@@ -2489,8 +2514,20 @@ class TUFReleaseManager:
             threshold = entry.get("threshold", 0)
             if not isinstance(keyids, list) or not keyids:
                 return False, f"root.json role {r!r} has no keyids"
-            if not isinstance(threshold, int) or threshold < 1:
+            if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 1:
                 return False, f"root.json role {r!r} has bad threshold"
+            if threshold > len(keyids):
+                return False, (
+                    f"root.json role {r!r} threshold {threshold} exceeds listed keyids ({len(keyids)})"
+                )
+            # Count distinct verified signatures present on this role metadata
+            pq_sig_present = (bundle_path / f"{r}.json.sig.pq").exists()
+            verified_sigs = 1 + (1 if pq_sig_present else 0)
+            if threshold > verified_sigs:
+                return False, (
+                    f"root.json role {r!r} requires threshold {threshold} signatures "
+                    f"but only {verified_sigs} verified"
+                )
             for kid in keyids:
                 if kid not in keys:
                     return False, f"root.json role {r!r} references unknown key {kid!r}"

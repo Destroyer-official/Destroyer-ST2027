@@ -131,17 +131,21 @@ impl VolatileWorkDir {
         #[cfg(not(unix))]
         {
             fs::create_dir(&dir)?;
-            if let Ok(user) = std::env::var("USERNAME") {
-                if !user.is_empty() && !user.contains(['\\', '"', ':', '/']) {
-                    let sysroot =
-                        std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-                    let icacls = Path::new(&sysroot).join("System32").join("icacls.exe");
-                    let grant = format!("{user}:(OI)(CI)F");
-                    let _ = std::process::Command::new(icacls)
-                        .arg(&dir)
-                        .args(["/inheritance:r", "/grant:r", &grant])
-                        .output();
-                }
+            let user = validated_windows_username()?;
+            let icacls = system_icacls_exe();
+            let grant = format!("{user}:(OI)(CI)F");
+            let acl_ok = std::process::Command::new(&icacls)
+                .arg(&dir)
+                .args(["/inheritance:r", "/grant:r", &grant])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if !acl_ok {
+                let _ = fs::remove_dir(&dir);
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "failed enforcing owner-only ACL on Tor work directory",
+                ));
             }
             fs::create_dir(dir.join("state"))?;
             fs::create_dir(dir.join("cache"))?;
@@ -186,7 +190,26 @@ fn purge_file_3pass(p: &Path) {
         opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
     if let Ok(mut f) = opts.open(p) {
-        let total_len = f.metadata().map(|m| m.len()).unwrap_or(0).max(512);
+        let Ok(fd_meta) = f.metadata() else {
+            return;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if fd_meta.dev() != link_meta.dev()
+                || fd_meta.ino() != link_meta.ino()
+                || !fd_meta.is_file()
+            {
+                return;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            if !fd_meta.is_file() {
+                return;
+            }
+        }
+        let total_len = fd_meta.len().max(512);
         let mut buf = Zeroizing::new([0u8; 64 * 1024]);
         for pass in 0u8..3u8 {
             if f.seek(SeekFrom::Start(0)).is_err() {
@@ -269,6 +292,86 @@ pub fn parse_onion_v3_target(target: &str) -> Result<(String, u16, HsId), String
     Ok((host, port, hsid))
 }
 
+#[cfg(not(unix))]
+fn system_icacls_exe() -> PathBuf {
+    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    Path::new(&sysroot).join("System32").join("icacls.exe")
+}
+
+#[cfg(not(unix))]
+fn validated_windows_username() -> Result<String, io::Error> {
+    let user = std::env::var("USERNAME").map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "USERNAME unavailable for Windows owner-only ACL enforcement",
+        )
+    })?;
+    if user.is_empty() || user.contains(['\\', '"', ':', '/']) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "USERNAME contains invalid characters for Windows ACL",
+        ));
+    }
+    Ok(user)
+}
+
+#[cfg(not(unix))]
+fn verify_windows_owner_dacl(path: &Path) -> Result<(), String> {
+    let user = validated_windows_username().map_err(|e| e.to_string())?;
+    let user_lc = user.to_lowercase();
+    let out = std::process::Command::new(system_icacls_exe())
+        .arg(path)
+        .output()
+        .map_err(|e| format!("failed querying ACL for {}: {e}", path.display()))?;
+    if !out.status.success() {
+        return Err(format!("icacls query failed for {}", path.display()));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
+    let prefix = path.to_string_lossy().to_lowercase();
+    let mut ace_text = String::new();
+    for raw in stdout.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("successfully processed")
+            || trimmed.starts_with("processed ")
+        {
+            continue;
+        }
+        let rem = trimmed
+            .strip_prefix(&prefix)
+            .map(str::trim_start)
+            .unwrap_or(trimmed);
+        if !rem.is_empty() {
+            ace_text.push_str(rem);
+            ace_text.push('\n');
+        }
+    }
+    for forbidden in [
+        "everyone",
+        "authenticated users",
+        "builtin\\users",
+        "nt authority\\interactive",
+        "nt authority\\network",
+    ] {
+        if ace_text.contains(forbidden) {
+            return Err(format!(
+                "refusing '{}' with insecure Windows principal ACL ({forbidden})",
+                path.display()
+            ));
+        }
+    }
+    let has_user = ace_text.lines().any(|line| {
+        line.contains(&format!("\\{user_lc}:")) || line.starts_with(&format!("{user_lc}:"))
+    });
+    if !has_user {
+        return Err(format!(
+            "refusing '{}' without explicit owner ACE for '{user}'",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 fn ensure_regular_non_symlink(path: &Path, label: &str) -> Result<fs::Metadata, String> {
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("cannot stat {label} ({}): {e}", path.display()))?;
@@ -277,6 +380,16 @@ fn ensure_regular_non_symlink(path: &Path, label: &str) -> Result<fs::Metadata, 
             "refusing symlink or non-regular file for {label}: {}",
             path.display()
         ));
+    }
+    #[cfg(not(unix))]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if (meta.file_attributes() & 0x400) != 0 {
+            return Err(format!(
+                "refusing Windows reparse point for {label}: {}",
+                path.display()
+            ));
+        }
     }
     Ok(meta)
 }
@@ -301,34 +414,49 @@ fn write_new_file_strict(path: &Path, content: &str, restrict_mode: bool) -> Res
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
+    #[cfg(not(unix))]
+    if restrict_mode {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Hold write/delete lock and verify owner-only ACL BEFORE writing secret material
+        opts.share_mode(0x0000_0001).custom_flags(0x0020_0000);
+    }
     let mut f = opts
         .open(path)
         .map_err(|e| format!("failed creating {}: {e}", path.display()))?;
+    #[cfg(not(unix))]
+    if restrict_mode {
+        let user = match validated_windows_username() {
+            Ok(u) => u,
+            Err(e) => {
+                drop(f);
+                let _ = fs::remove_file(path);
+                return Err(e.to_string());
+            }
+        };
+        let grant = format!("{user}:F");
+        let ok = std::process::Command::new(system_icacls_exe())
+            .arg(path)
+            .args(["/inheritance:r", "/grant:r", &grant])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !ok {
+            drop(f);
+            let _ = fs::remove_file(path);
+            return Err(format!(
+                "failed enforcing owner-only ACL on {}",
+                path.display()
+            ));
+        }
+        if let Err(e) = verify_windows_owner_dacl(path) {
+            drop(f);
+            let _ = fs::remove_file(path);
+            return Err(e);
+        }
+    }
     f.write_all(content.as_bytes())
         .map_err(|e| format!("failed writing {}: {e}", path.display()))?;
     let _ = f.sync_all();
-    #[cfg(not(unix))]
-    if restrict_mode {
-        drop(f);
-        if let Ok(user) = std::env::var("USERNAME") {
-            if !user.is_empty() && !user.contains(['\\', '"', ':', '/']) {
-                let sysroot =
-                    std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-                let icacls = Path::new(&sysroot).join("System32").join("icacls.exe");
-                let grant = format!("{user}:F");
-                let ok = std::process::Command::new(icacls)
-                    .arg(path)
-                    .args(["/inheritance:r", "/grant:r", &grant])
-                    .output()
-                    .map(|o| o.status.success())
-                    .unwrap_or(false);
-                if !ok {
-                    purge_file_3pass(path);
-                    return Err(format!("failed enforcing owner-only ACL on {}", path.display()));
-                }
-            }
-        }
-    }
     Ok(())
 }
 
@@ -945,7 +1073,10 @@ async fn run_initiator(args: &[String], work: &VolatileWorkDir) -> Result<(), St
             }
         }
         #[cfg(not(unix))]
-        let _ = meta;
+        {
+            let _ = meta;
+            verify_windows_owner_dacl(Path::new(&path))?;
+        }
         let s =
             fs::read_to_string(&path).map_err(|e| format!("failed reading --auth-sk-file: {e}"))?;
         Some(Zeroizing::new(s))

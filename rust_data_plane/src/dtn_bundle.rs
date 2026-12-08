@@ -372,8 +372,41 @@ impl DtnBundle {
         recipient_dk: &DecapsulationKey<MlKem1024>,
         expected_sender_mldsa_pk: &[u8],
     ) -> Result<Vec<u8>, CoreError> {
+        self.open_0rtt_pinned_common(recipient_dk, expected_sender_mldsa_pk, None)
+    }
+
+    /// Opens an incoming 0-RTT post-quantum bundle while enforcing BOTH pinned sender
+    /// authentication AND wall-clock expiration (`current_time_ms > creation_time + lifetime_ms`).
+    pub fn open_0rtt_pinned_at(
+        &self,
+        recipient_dk: &DecapsulationKey<MlKem1024>,
+        expected_sender_mldsa_pk: &[u8],
+        current_time_ms: u64,
+    ) -> Result<Vec<u8>, CoreError> {
+        self.open_0rtt_pinned_common(recipient_dk, expected_sender_mldsa_pk, Some(current_time_ms))
+    }
+
+    fn open_0rtt_pinned_common(
+        &self,
+        recipient_dk: &DecapsulationKey<MlKem1024>,
+        expected_sender_mldsa_pk: &[u8],
+        current_time_ms: Option<u64>,
+    ) -> Result<Vec<u8>, CoreError> {
         if expected_sender_mldsa_pk.len() != MLDSA87_PK {
             return Err(CoreError::Malformed);
+        }
+        if let Some(now_ms) = current_time_ms {
+            if self.primary.lifetime_ms == 0 {
+                return Err(CoreError::Stale);
+            }
+            let expiration = self
+                .primary
+                .creation_time
+                .time_ms
+                .saturating_add(self.primary.lifetime_ms);
+            if now_ms > expiration {
+                return Err(CoreError::Stale);
+            }
         }
         let sec = self.security.as_ref().ok_or(CoreError::Malformed)?;
         if sec.sender_mldsa_pub.len() != MLDSA87_PK {
@@ -544,8 +577,25 @@ impl DtnBundle {
         }
     }
 
-    /// Serializes the bundle into RFC 9171 Post-Quantum Wire Format.
-    pub fn to_bytes(&self) -> Vec<u8> {
+    /// Serializes the bundle into RFC 9171 Post-Quantum Wire Format with checked length bounds.
+    pub fn try_to_bytes(&self) -> Result<Vec<u8>, CoreError> {
+        let dst = self.primary.destination_eid.as_bytes();
+        let src = self.primary.source_eid.as_bytes();
+        let rep = self.primary.report_to_eid.as_bytes();
+        let dst_len = u16::try_from(dst.len()).map_err(|_| CoreError::Oversize)?;
+        let src_len = u16::try_from(src.len()).map_err(|_| CoreError::Oversize)?;
+        let rep_len = u16::try_from(rep.len()).map_err(|_| CoreError::Oversize)?;
+        let pn_len = match &self.previous_node {
+            Some(pn) => Some(u16::try_from(pn.len()).map_err(|_| CoreError::Oversize)?),
+            None => None,
+        };
+        let body_len = if let Some(ref sec) = self.security {
+            u32::try_from(sec.ciphertext.len()).map_err(|_| CoreError::Oversize)?
+        } else {
+            let pl = self.payload.as_deref().unwrap_or(&[]);
+            u32::try_from(pl.len()).map_err(|_| CoreError::Oversize)?
+        };
+
         let mut out = Vec::with_capacity(1024);
         out.extend_from_slice(DTN_MAGIC);
         out.push(self.primary.version);
@@ -553,18 +603,15 @@ impl DtnBundle {
         out.push(self.primary.crc_type);
 
         // Destination EID
-        let dst = self.primary.destination_eid.as_bytes();
-        out.extend_from_slice(&(dst.len() as u16).to_be_bytes());
+        out.extend_from_slice(&dst_len.to_be_bytes());
         out.extend_from_slice(dst);
 
         // Source EID
-        let src = self.primary.source_eid.as_bytes();
-        out.extend_from_slice(&(src.len() as u16).to_be_bytes());
+        out.extend_from_slice(&src_len.to_be_bytes());
         out.extend_from_slice(src);
 
         // Report-To EID
-        let rep = self.primary.report_to_eid.as_bytes();
-        out.extend_from_slice(&(rep.len() as u16).to_be_bytes());
+        out.extend_from_slice(&rep_len.to_be_bytes());
         out.extend_from_slice(rep);
 
         // Creation Time & Lifetime
@@ -578,11 +625,10 @@ impl DtnBundle {
         out.extend_from_slice(&self.bundle_age.age_ms.to_be_bytes());
 
         // Previous Node
-        if let Some(ref pn) = self.previous_node {
+        if let (Some(pn), Some(pl_len)) = (&self.previous_node, pn_len) {
             out.push(1);
-            let pn_bytes = pn.as_bytes();
-            out.extend_from_slice(&(pn_bytes.len() as u16).to_be_bytes());
-            out.extend_from_slice(pn_bytes);
+            out.extend_from_slice(&pl_len.to_be_bytes());
+            out.extend_from_slice(pn.as_bytes());
         } else {
             out.push(0);
         }
@@ -592,18 +638,24 @@ impl DtnBundle {
             out.push(1); // 1 = 0-RTT Security Block present
             out.extend_from_slice(&sec.kem_ct);
             out.extend_from_slice(&sec.nonce);
-            out.extend_from_slice(&(sec.ciphertext.len() as u32).to_be_bytes());
+            out.extend_from_slice(&body_len.to_be_bytes());
             out.extend_from_slice(&sec.ciphertext);
             out.extend_from_slice(&sec.sender_mldsa_pub);
             out.extend_from_slice(&sec.mldsa_signature);
         } else {
             out.push(0); // 0 = Plain payload
             let pl = self.payload.as_deref().unwrap_or(&[]);
-            out.extend_from_slice(&(pl.len() as u32).to_be_bytes());
+            out.extend_from_slice(&body_len.to_be_bytes());
             out.extend_from_slice(pl);
         }
 
-        out
+        Ok(out)
+    }
+
+    /// Serializes the bundle into RFC 9171 Post-Quantum Wire Format.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.try_to_bytes()
+            .expect("DTN bundle field exceeds u16/u32 wire length bounds")
     }
 
     /// Wrap this bundle in a key-private (`ML-KEM-1024` IK-CCA) fixed-bucket **Sealed-Sender**
@@ -617,7 +669,7 @@ impl DtnBundle {
         if recipient_mlkem_pk.len() != MLKEM_PK {
             return Err(CoreError::Malformed);
         }
-        let inner = zeroize::Zeroizing::new(self.to_bytes());
+        let inner = zeroize::Zeroizing::new(self.try_to_bytes()?);
         let min_needed = ANON_OUTER_OVERHEAD
             .checked_add(4)
             .and_then(|n| n.checked_add(inner.len()))
@@ -712,23 +764,26 @@ impl DtnBundle {
         hk.expand(DOMAIN_ANON_SEAL_KDF, &mut *okm)
             .map_err(|_| CoreError::Malformed)?;
 
-        if !ct_eq(nonce_slice, &okm[32..44]) {
-            return Err(CoreError::Malformed);
-        }
         let mut key_bytes = zeroize::Zeroizing::new([0u8; 32]);
         key_bytes.copy_from_slice(&okm[0..32]);
+        let mut derived_nonce = [0u8; 12];
+        derived_nonce.copy_from_slice(&okm[32..44]);
 
         let mut aad = [0u8; 14];
         aad[0..6].copy_from_slice(DTN_ANON_MAGIC);
         aad[6..14].copy_from_slice(&(wire.len() as u64).to_be_bytes());
 
+        // Run AES-256-GCM decrypt unconditionally BEFORE comparing wire nonce bytes so
+        // probing arbitrary/decoy packets cannot exploit a pre-AEAD nonce timing shortcut.
         let cipher = Aes256Gcm::new_from_slice(&*key_bytes).map_err(|_| CoreError::Malformed)?;
-        let nonce_arr: [u8; 12] = nonce_slice.try_into().map_err(|_| CoreError::Malformed)?;
         let pt = zeroize::Zeroizing::new(
             cipher
-                .decrypt(&Nonce::from(nonce_arr), Payload { msg: ct, aad: &aad })
+                .decrypt(&Nonce::from(derived_nonce), Payload { msg: ct, aad: &aad })
                 .map_err(|_| CoreError::Malformed)?,
         );
+        if !ct_eq(nonce_slice, &derived_nonce) {
+            return Err(CoreError::Malformed);
+        }
         if pt.len() < 4 {
             return Err(CoreError::Malformed);
         }

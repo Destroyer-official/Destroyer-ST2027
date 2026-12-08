@@ -501,7 +501,7 @@ class CNSA2PolicyEngine:
         # Specific requirement: P-384 or P-521 + ML-KEM-1024 + HKDF-SHA384
         if classical_alg in self.FORBIDDEN_ALGORITHMS or (classical_alg not in ('P-384', 'P-521') and classical_alg not in self.APPROVED_CLASSICAL_KEM):
             raise SecurityPolicyViolation(
-                "Hybrid mode requires X25519 or P-521 as classical component",
+                "Hybrid mode requires P-384 or P-521 as classical component",
                 algorithm=classical_alg,
                 operation="hybrid_kex"
             )

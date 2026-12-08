@@ -257,7 +257,8 @@ def test_keyfile_hardware_policy_defaults(monkeypatch):
     monkeypatch.setenv("P2P_PRODUCTION", "1")
     assert phi._keyfile_hardware_policy() == "require"  # nosec: B101
     monkeypatch.setenv("P2P_KEYFILE_HARDWARE_KEK", "disabled")
-    assert phi._keyfile_hardware_policy() == "disabled"  # nosec: B101
+    with pytest.raises(RuntimeError, match="prohibited in P2P_PRODUCTION"):
+        phi._keyfile_hardware_policy()  # nosec: B101
     monkeypatch.setenv("P2P_KEYFILE_HARDWARE_KEK", "typo")
     with pytest.raises(RuntimeError, match="disabled, prefer, or require"):
         phi._keyfile_hardware_policy()

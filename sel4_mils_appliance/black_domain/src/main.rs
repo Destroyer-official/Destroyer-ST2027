@@ -118,6 +118,9 @@ impl ZeroCopyTxRing {
     pub fn available_write(&self) -> usize {
         let head = unsafe { (*self.ctrl).head.load(Ordering::Acquire) as usize };
         let tail = unsafe { (*self.ctrl).tail.load(Ordering::Acquire) as usize };
+        if head >= self.capacity || tail >= self.capacity {
+            return 0;
+        }
         if head >= tail {
             self.capacity - (head - tail) - 1
         } else {
@@ -134,9 +137,14 @@ impl ZeroCopyTxRing {
             return Err(RingError::SlotTooLarge);
         }
 
-        let needed = FRAME_HEADER_SIZE + payload_len;
+        let needed = FRAME_HEADER_SIZE
+            .checked_add(payload_len)
+            .ok_or(RingError::SlotTooLarge)?;
         let mut head = unsafe { (*self.ctrl).head.load(Ordering::Acquire) as usize };
         let tail = unsafe { (*self.ctrl).tail.load(Ordering::Acquire) as usize };
+        if head >= self.capacity || tail >= self.capacity {
+            return Err(RingError::InvalidFrame);
+        }
 
         if head >= tail {
             if head + needed > self.capacity {
@@ -187,9 +195,17 @@ impl ZeroCopyTxRing {
     }
 
     pub fn commit_tx_slot(&mut self, payload_len: usize) -> Result<(), RingError> {
-        let needed = FRAME_HEADER_SIZE + payload_len;
+        let needed = FRAME_HEADER_SIZE
+            .checked_add(payload_len)
+            .ok_or(RingError::SlotTooLarge)?;
         let head = unsafe { (*self.ctrl).head.load(Ordering::Acquire) as usize };
-        let new_head = (head + needed) % self.capacity;
+        if head >= self.capacity {
+            return Err(RingError::InvalidFrame);
+        }
+        let new_head = head
+            .checked_add(needed)
+            .ok_or(RingError::InvalidFrame)?
+            % self.capacity;
 
         fence(Ordering::Release);
         compiler_fence(Ordering::SeqCst);
@@ -236,13 +252,16 @@ impl ZeroCopyRxRing {
     pub fn peek_rx_slot(&self) -> Result<Option<RxFrame<'_>>, RingError> {
         let mut tail = unsafe { (*self.ctrl).tail.load(Ordering::Acquire) as usize };
         let head = unsafe { (*self.ctrl).head.load(Ordering::Acquire) as usize };
+        if head >= self.capacity || tail >= self.capacity {
+            return Err(RingError::InvalidFrame);
+        }
 
         if head == tail {
             return Ok(None);
         }
 
         // Check for end-of-buffer wrap
-        if self.capacity - tail < FRAME_HEADER_SIZE {
+        if self.capacity.saturating_sub(tail) < FRAME_HEADER_SIZE {
             tail = 0;
             unsafe { (*self.ctrl).tail.store(0, Ordering::Release) };
             if head == tail {
@@ -269,9 +288,11 @@ impl ZeroCopyRxRing {
             }
 
             let payload_len = header.length as usize;
-            let needed = FRAME_HEADER_SIZE + payload_len;
+            let needed = FRAME_HEADER_SIZE
+                .checked_add(payload_len)
+                .ok_or(RingError::InvalidFrame)?;
 
-            if tail + needed > self.capacity {
+            if tail.checked_add(needed).map_or(true, |end| end > self.capacity) {
                 return Err(RingError::InvalidFrame);
             }
 
@@ -289,7 +310,13 @@ impl ZeroCopyRxRing {
 
     pub fn commit_rx_slot(&mut self, frame_len: usize) -> Result<(), RingError> {
         let tail = unsafe { (*self.ctrl).tail.load(Ordering::Acquire) as usize };
-        let new_tail = (tail + frame_len) % self.capacity;
+        if tail >= self.capacity {
+            return Err(RingError::InvalidFrame);
+        }
+        let new_tail = tail
+            .checked_add(frame_len)
+            .ok_or(RingError::InvalidFrame)?
+            % self.capacity;
 
         fence(Ordering::Release);
         compiler_fence(Ordering::SeqCst);

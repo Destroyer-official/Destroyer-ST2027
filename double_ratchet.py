@@ -2258,7 +2258,7 @@ class DoubleRatchet:
         # Agile signer/verifier: dict keys route to ML-DSA-87 (fast mode),
         # raw bytes route to legacy Falcon-1024. Verify path therefore stays
         # interoperable with pre-migration peers; see _generate_pq_keypairs.
-        self.dss = EnhancedFALCON_1024()
+        self.dss = EnhancedFALCON_1024(mode='fast')
         # Session DSS identity keygen: ML-DSA-87 (FIPS 204, CNSA 2.0).
         self.dss_keygen = EnhancedMLDSA_87()
         self.dss_algorithm = "ML-DSA-87"
@@ -2573,6 +2573,11 @@ class DoubleRatchet:
                         f"(chains would desynchronize): {e_peer_ct}"
                     ) from e_peer_ct
             elif use_pq_v2:
+                if _pq_ratchet_production_mode() and getattr(self, '_peer_ct_seen', False):
+                    raise SecurityError(
+                        "PQ ratchet v2 downgrade refused: peer omitted CT extension "
+                        "after prior v2 CT exchange in production posture"
+                    )
                 logger.warning(
                     "PQ ratchet v2 step without peer CT extension -- legacy v1 reuse "
                     "fallback (peer never sends CT, encaps unavailable, or extension "
@@ -2778,6 +2783,7 @@ class DoubleRatchet:
         kdf_output = self._kdf(self.root_key, combined_secret, info=info)
         self.root_key, sending_chain_seed = kdf_output[:32], kdf_output[32:]
 
+        self.previous_sending_chain_length = self.sending_message_number
         self.sending_chain_key = sending_chain_seed
         self.sending_message_number = 0
 
@@ -3520,97 +3526,88 @@ class DoubleRatchet:
         if not self.is_initialized():
             raise SecurityError("Cannot encrypt: Double Ratchet not initialized")
 
-        # 1. Advance sending chain to derive new message key
-        message_key = self._ratchet_encrypt()
-
-        # 2. Construct message header
-        # Get previous chain length, ensure it's non-negative
-        previous_chain_length = max(0, self.receiving_message_number)
-
-        if self.dh_public_key is None:
-            self._generate_dh_keypair()
-        if self.dh_public_key is None:
-            raise SecurityError("DH public key unavailable after generation (fail-closed)")
-        header = MessageHeader.generate(
-            public_key=self.dh_public_key,
-            previous_chain_length=previous_chain_length,
-            message_number=self.sending_message_number - 1
-        )
-
-        # Encode header to bytes
-        serialized_header = header.encode()
-
-        # 3. Create authenticated data from header (binding enforced by policy)
-        self._require_handshake_binding("encrypt")
-        auth_data = self._get_associated_data(serialized_header)
-
-        # 4. Encrypt the message
-        logger.debug(f"Encrypting {len(plaintext)} bytes with message key #{header.message_number}")
-        nonce, ciphertext = self._encrypt_with_cipher(plaintext, auth_data, message_key)
-
-        # 4b. Peer-synced Braid CT extension (v2 only): attach the staged
-        # fresh KEM CT between nonce and ciphertext. Emitted only when
-        # pq_ratchet_version >= 2 AND a fresh CT was staged by the
-        # sending-side DH step; otherwise the layout stays byte-identical to
-        # the legacy v1 format. Stale staged material on non-v2 sessions is
-        # dropped here.
-        pq_ext = b''
-        if getattr(self, 'pq_ratchet_version', self.PQ_RATCHET_VERSION_LEGACY) >= self.PQ_RATCHET_VERSION_FRESH:
-            pending_ct = getattr(self, '_pending_pq_ct', None)
-            if pending_ct:
-                try:
-                    pq_ext = self._build_pq_ct_extension(pending_ct)
-                    logger.debug(f"Attaching PQ CT extension ({len(pq_ext)} bytes) to outgoing message")
-                except Exception as e_ext:
-                    logger.warning(f"PQ CT extension build failed, sending legacy message: {e_ext}")
-                    pq_ext = b''
-        elif getattr(self, '_pending_pq_ct', None):
-            logger.debug("Dropping stale pending PQ CT on non-v2 session")
-            self._pending_pq_ct = None
-
-        # 5. Post-quantum signature if enabled (Item 2 / Finding 5.1)
-        # Deniable sessions (opt-in, lab-only): skip DSS entirely; the AEAD
-        # tag under the shared chain key is the ONLY authenticator (either
-        # party could have produced it -> offline deniability). Wire layout
-        # stays identical (empty-sig) so parsers are unchanged.
-        signature = b''
         if self.enable_pq and not getattr(self, "deniable", False):
             if not self.dss_private_key or not self.dss:
                 raise SecurityError("Cannot encrypt message: DSS private key or signer not initialized under PQ-enabled mode (fail-closed)")
-            # Bind the message header, nonce, PQ CT extension (if any), and
-            # ciphertext to bind the ratchet state (Finding 5.1). The
-            # extension is covered by the signature so CT stripping or
-            # substitution is detected; legacy messages sign with pq_ext=b''
-            # exactly as before.
-            data_to_sign = serialized_header + nonce + pq_ext + ciphertext
-            raw_signature = self.dss.sign(self.dss_private_key, data_to_sign)
-            # Verify-after-sign (fault-attack countermeasure, cf. eprint
-            # 2025/2009 seed-pointer faults in lattice stacks incl. LibOQS):
-            # never emit a signature that does not verify under our own
-            # session identity key. Fail-closed: abort the send, no fallback.
-            self._secure_verify(self.dss_public_key, data_to_sign,
-                                raw_signature, "verify-after-sign")
-            
-            # Handle hybrid signature format (dict with 'mldsa' and 'slhdsa' components)
-            if isinstance(raw_signature, dict):
-                # For hybrid signatures, use the ML-DSA component (faster, used in 'fast' mode)
-                # or combine both for strict verification
-                if 'mldsa' in raw_signature:
-                    signature = raw_signature['mldsa']
-                    logger.debug(f"Using ML-DSA signature component ({len(signature)} bytes)")
-                else:
-                    # Fallback: combine all signature components
-                    signature = b''.join(v for v in raw_signature.values() if isinstance(v, bytes))
-                    logger.debug(f"Combined hybrid signature ({len(signature)} bytes)")
-            else:
-                signature = raw_signature
-                logger.debug(f"Applied FALCON signature ({len(signature)} bytes)")
 
-        # 6. Assemble complete message
-        # Format: header + signature_length (2 bytes) + signature + nonce
-        #         + [PQ CT extension (v2 only)] + ciphertext
-        signature_length_bytes = len(signature).to_bytes(2, byteorder='big')
-        message = serialized_header + signature_length_bytes + signature + nonce + pq_ext + ciphertext
+        # Save sending-chain snapshot so cipher/signing failures cannot orphan chain keys or headers
+        _prev_chain_key = bytes(self.sending_chain_key) if isinstance(self.sending_chain_key, (bytes, bytearray)) else self.sending_chain_key
+        _prev_msg_num = self.sending_message_number
+        _prev_spqr_cnt = getattr(self, "_spqr_msg_counter", 0)
+        _prev_pending_ct = getattr(self, "_pending_pq_ct", None)
+
+        try:
+            # 1. Advance sending chain to derive new message key
+            message_key = self._ratchet_encrypt()
+
+            # 2. Construct message header (PN = previous_sending_chain_length per Signal spec)
+            previous_chain_length = max(0, int(getattr(self, "previous_sending_chain_length", 0)))
+
+            if self.dh_public_key is None:
+                self._generate_dh_keypair()
+            if self.dh_public_key is None:
+                raise SecurityError("DH public key unavailable after generation (fail-closed)")
+            header = MessageHeader.generate(
+                public_key=self.dh_public_key,
+                previous_chain_length=previous_chain_length,
+                message_number=self.sending_message_number - 1
+            )
+
+            # Encode header to bytes
+            serialized_header = header.encode()
+
+            # 3. Create authenticated data from header (binding enforced by policy)
+            self._require_handshake_binding("encrypt")
+            auth_data = self._get_associated_data(serialized_header)
+
+            # 4. Encrypt the message
+            logger.debug(f"Encrypting {len(plaintext)} bytes with message key #{header.message_number}")
+            nonce, ciphertext = self._encrypt_with_cipher(plaintext, auth_data, message_key)
+
+            # 4b. Peer-synced Braid CT extension (v2 only)
+            pq_ext = b''
+            if getattr(self, 'pq_ratchet_version', self.PQ_RATCHET_VERSION_LEGACY) >= self.PQ_RATCHET_VERSION_FRESH:
+                pending_ct = getattr(self, '_pending_pq_ct', None)
+                if pending_ct:
+                    try:
+                        pq_ext = self._build_pq_ct_extension(pending_ct)
+                        logger.debug(f"Attaching PQ CT extension ({len(pq_ext)} bytes) to outgoing message")
+                    except Exception as e_ext:
+                        logger.warning(f"PQ CT extension build failed, sending legacy message: {e_ext}")
+                        pq_ext = b''
+            elif getattr(self, '_pending_pq_ct', None):
+                logger.debug("Dropping stale pending PQ CT on non-v2 session")
+                self._pending_pq_ct = None
+
+            # 5. Post-quantum signature if enabled
+            signature = b''
+            if self.enable_pq and not getattr(self, "deniable", False):
+                data_to_sign = serialized_header + nonce + pq_ext + ciphertext
+                raw_signature = self.dss.sign(self.dss_private_key, data_to_sign)
+                # Verify-after-sign fault countermeasure
+                self._secure_verify(self.dss_public_key, data_to_sign,
+                                    raw_signature, "verify-after-sign")
+
+                if isinstance(raw_signature, dict):
+                    if 'mldsa' in raw_signature:
+                        signature = raw_signature['mldsa']
+                        logger.debug(f"Using ML-DSA signature component ({len(signature)} bytes)")
+                    else:
+                        signature = b''.join(v for v in raw_signature.values() if isinstance(v, bytes))
+                        logger.debug(f"Combined hybrid signature ({len(signature)} bytes)")
+                else:
+                    signature = raw_signature
+                    logger.debug(f"Applied FALCON signature ({len(signature)} bytes)")
+
+            # 6. Assemble complete message
+            signature_length_bytes = len(signature).to_bytes(2, byteorder='big')
+            message = serialized_header + signature_length_bytes + signature + nonce + pq_ext + ciphertext
+        except Exception:
+            self.sending_chain_key = _prev_chain_key
+            self.sending_message_number = _prev_msg_num
+            self._spqr_msg_counter = _prev_spqr_cnt
+            self._pending_pq_ct = _prev_pending_ct
+            raise
 
         # The staged fresh CT has now been handed to the peer: consume it so
         # each CT is transmitted exactly once with its epoch.
@@ -5197,25 +5194,13 @@ class ReplayCache:
             raise TypeError("Message ID must be bytes")
 
         with self._lock:
-            # First check if the message ID is in the set using a non-constant time operation
-            # This is an optimization that doesn't leak timing information about specific IDs
-            if message_id not in self.cache:
-                # Perform a dummy constant-time operation to maintain consistent timing
-                # This prevents timing attacks based on early returns
-                dummy_result = ConstantTime.compare(message_id, message_id)
-                return False
-
-            # If we get here, the ID is in the set, but we'll verify with constant-time comparison
-            # to prevent any potential timing leaks in the set implementation
-            result = False
+            # Always scan every stored ID in constant time without short-circuiting on dict lookup
+            matched = 0
             for stored_id in self.cache:
-                # Use constant-time comparison for each ID
-                # This is a bit inefficient but ensures constant-time behavior
-                is_match = ConstantTime.compare(message_id, stored_id)
-                # Update result without branching
-                result = result or is_match
-
-            return result
+                matched |= int(ConstantTime.compare(message_id, stored_id))
+            if not self.cache:
+                _ = ConstantTime.compare(message_id, message_id)
+            return bool(matched)
 
     def _cleanup(self, current_time: float, force: bool = False) -> None:
         """

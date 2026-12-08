@@ -2376,6 +2376,7 @@ def init_hsm(lib_path: str = "", pin: str = "", token_label: str = "", slot_id: 
             # Continue with HSM initialization even if memory protection fails
 
     # Force software implementation if requested (prohibited under production posture)
+    _hsm_prod_mode = _keyfile_production()
     if force_software:
         if _hsm_prod_mode:
             raise RuntimeError(
@@ -4062,8 +4063,8 @@ def _keyfile_hardware_policy() -> str:
         return "require" if _keyfile_production() else "prefer"
     if raw in ("disabled", "off", "0", "false", "no"):
         if _keyfile_production():
-            logger.critical(
-                "SECURITY WARNING: P2P_KEYFILE_HARDWARE_KEK=disabled overriding production hardware-KEK policy"
+            raise RuntimeError(
+                "HSM SECURITY VIOLATION: P2P_KEYFILE_HARDWARE_KEK=disabled is prohibited in P2P_PRODUCTION=1 mode"
             )
         return "disabled"
     if raw in ("prefer", "auto", "on", "1", "true", "yes"):
@@ -4125,9 +4126,14 @@ def _keyfile_hw_blob_path() -> str:
 def _keyfile_windows_seal(data: bytes) -> bytes:
     if not _CRYPTOGRAPHY_AVAILABLE or crypto_padding is None or crypto_hashes is None:
         raise KeyfileHardwareUnavailable("cryptography RSA padding unavailable")
-    handle, public_key = generate_tpm_backed_key(
+    res = generate_tpm_backed_key(
         _KEYFILE_HW_KEY_NAME, key_size=2048, allow_export=False, overwrite=False
     )
+    if not res:
+        raise KeyfileHardwareUnavailable(
+            f"TPM-backed key generation/opening returned no handle for {_KEYFILE_HW_KEY_NAME}"
+        )
+    handle, public_key = res
     if not handle or public_key is None:
         raise KeyfileHardwareUnavailable("TPM key creation failed")
     try:
@@ -6018,10 +6024,10 @@ def sign_with_tpm_key(key_identifier: typing.Union[wintypes.HANDLE, str],
         # the CNG pszAlgId MUST be the canonical "SHA3-512" (hyphenated);
         # L"sha3_512" is rejected by the Platform KSP with
         # NTE_INVALID_PARAMETER, so all TPM signing previously failed.
-        "SHA3-512": (crypto_hashes.sha3_512, wintypes.LPCWSTR("SHA3-512")),
+        "SHA3-512": (crypto_hashes.SHA3_512, wintypes.LPCWSTR("SHA3-512")),
     }
 
-    hash_alg_name_upper = hash_algorithm_name.upper()
+    hash_alg_name_upper = hash_algorithm_name.upper().replace("_", "-")
     if hash_alg_name_upper not in supported_hashes:
         logger.error(
             f"Unsupported hash algorithm for signing: {hash_algorithm_name}")
@@ -8340,8 +8346,10 @@ def enhanced_pkcs11_detection() -> dict:
 
     # Add detailed recommendations if using software HSM
     if result["using_software_hsm"]:
-        logger.critical("CRITICAL: Fallback attempted - this is not allowed in production")
-        raise RuntimeError("Production security violation: Fallback not permitted")
+        if _keyfile_production():
+            logger.critical("CRITICAL: Fallback attempted - this is not allowed in production")
+            raise RuntimeError("Production security violation: Fallback not permitted")
+        logger.warning("SECURITY NOTICE (lab only): No PKCS#11 tokens usable; software HSM fallback reported")
         result["diagnostics"].append(
             "CRITICAL: Fallback attempted - production security violation")
 

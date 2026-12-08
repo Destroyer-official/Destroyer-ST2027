@@ -45,9 +45,9 @@ def main() -> int:
     else:
         pk, sk = signer.keygen()
         key_path = args.config + ".mldsa87.sk"
-        with open(key_path, "wb") as f:
+        fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
             f.write(sk)
-        os.chmod(key_path, 0o600)
         print(f"[CEREMONY] Fresh ML-DSA-87 key generated. SECRET written to {key_path} (0600, offline only).")
 
     sig = signer.sign(sk, data)

@@ -241,26 +241,69 @@ pub fn write_secret_hex_file_exclusive(
     }
     #[cfg(not(unix))]
     {
-        // Pre-create empty file to establish DACL before writing sensitive key material
-        let f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .share_mode(0)
-            .open(path)
-            .map_err(|_| CoreError::FilePermissions)?;
-        drop(f);
-        harden_windows_file_dacl(path)?;
-
-        let mut f = OpenOptions::new()
-            .write(true)
-            .open(path)
-            .map_err(|_| CoreError::FilePermissions)?;
-        f.write_all(clean.as_bytes())
-            .map_err(|_| CoreError::FilePermissions)?;
-        f.write_all(b"\n").map_err(|_| CoreError::FilePermissions)?;
-        f.sync_all().map_err(|_| CoreError::FilePermissions)?;
-        Ok(())
+        write_windows_hardened_secret_file(path, clean.as_bytes())
     }
+}
+
+/// Create `path` exclusively on Windows with a write/delete-locked handle, enforce & verify
+/// owner-only DACL + handle identity BEFORE writing secret bytes, then write through the pinned handle.
+#[cfg(not(unix))]
+fn write_windows_hardened_secret_file(path: &str, contents: &[u8]) -> Result<(), CoreError> {
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let mut f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| CoreError::FilePermissions)?;
+    let handle_id = match query_windows_handle_identity(&f) {
+        Ok(id) => id,
+        Err(e) => {
+            drop(f);
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
+    };
+    if let Err(e) = harden_windows_file_dacl(path) {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    if let Err(e) = reject_symlink_or_reparse(path) {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    let check_f = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| {
+            let _ = std::fs::remove_file(path);
+            CoreError::FilePermissions
+        })?;
+    if query_windows_handle_identity(&check_f)? != handle_id {
+        drop(check_f);
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(CoreError::FilePermissions);
+    }
+    drop(check_f);
+    if f.write_all(contents)
+        .and_then(|_| f.write_all(b"\n"))
+        .and_then(|_| f.sync_all())
+        .is_err()
+    {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(CoreError::FilePermissions);
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -481,28 +524,7 @@ pub fn write_key_file_truncate(path: &str, hex: &str) -> Result<(), CoreError> {
     }
     #[cfg(not(unix))]
     {
-        // Pre-create empty temporary sibling file and apply restrictive DACL before writing key
-        let f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .share_mode(0)
-            .open(&tmp_path)
-            .map_err(|_| CoreError::FilePermissions)?;
-        drop(f);
-        if let Err(e) = harden_windows_file_dacl(&tmp_path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(e);
-        }
-
-        let mut f = OpenOptions::new()
-            .write(true)
-            .open(&tmp_path)
-            .map_err(|_| CoreError::FilePermissions)?;
-        if f.write_all(clean.as_bytes()).and_then(|_| f.write_all(b"\n")).and_then(|_| f.sync_all()).is_err() {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(CoreError::FilePermissions);
-        }
-        drop(f);
+        write_windows_hardened_secret_file(&tmp_path, clean.as_bytes())?;
     }
 
     // Atomic rename over target path

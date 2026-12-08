@@ -439,18 +439,20 @@ impl NativeHybridKex {
                 peer_ml_ek.len()
             )));
         }
+        if transcript_hash.len() != 48 {
+            return Err(PyValueError::new_err(format!(
+                "transcript_hash must be 48 bytes (SHA-384), got {}",
+                transcript_hash.len()
+            )));
+        }
         let mut p_arr = [0u8; kem::P384_PK];
         p_arr.copy_from_slice(&peer_p_pub);
         let (ct, hybrid_ss, eph_pub) = kem::EphemeralKeys::encapsulate(&p_arr, &peer_ml_ek)
             .map_err(|e| PyValueError::new_err(format!("encapsulate failed: {e:?}")))?;
 
-        let session_key = if transcript_hash.len() == 48 {
-            let mut th = [0u8; 48];
-            th.copy_from_slice(&transcript_hash);
-            kem::derive_session_key_transcript(&hybrid_ss, None, &th)
-        } else {
-            kem::derive_session_key(&hybrid_ss, b"ST2027-SESSION-KEY-V2")
-        };
+        let mut th = [0u8; 48];
+        th.copy_from_slice(&transcript_hash);
+        let session_key = kem::derive_session_key_transcript(&hybrid_ss, None, &th);
         ffi::check_production_key_export()?;
         Ok((eph_pub.to_vec(), ct, session_key.to_vec()))
     }
@@ -473,6 +475,12 @@ impl NativeHybridKex {
                 peer_ml_ct.len()
             )));
         }
+        if transcript_hash.len() != 48 {
+            return Err(PyValueError::new_err(format!(
+                "transcript_hash must be 48 bytes (SHA-384), got {}",
+                transcript_hash.len()
+            )));
+        }
         let keys = self
             .keys
             .take()
@@ -483,13 +491,9 @@ impl NativeHybridKex {
             .decapsulate(&p_arr, &peer_ml_ct)
             .map_err(|e| PyValueError::new_err(format!("decapsulate failed: {e:?}")))?;
 
-        let session_key = if transcript_hash.len() == 48 {
-            let mut th = [0u8; 48];
-            th.copy_from_slice(&transcript_hash);
-            kem::derive_session_key_transcript(&hybrid_ss, None, &th)
-        } else {
-            kem::derive_session_key(&hybrid_ss, b"ST2027-SESSION-KEY-V2")
-        };
+        let mut th = [0u8; 48];
+        th.copy_from_slice(&transcript_hash);
+        let session_key = kem::derive_session_key_transcript(&hybrid_ss, None, &th);
         Ok(session_key.to_vec())
     }
 }

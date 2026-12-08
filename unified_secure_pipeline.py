@@ -149,7 +149,9 @@ class UnifiedSecurePipeline:
 
             from destroyer_node import DestroyerNode
             node = DestroyerNode()
-            node.establish(frame_key, is_initiator=is_initiator)
+            est_ok = node.establish(frame_key, is_initiator=is_initiator)
+            if est_ok is False:
+                raise PipelineSecurityError("Rust data plane node.establish returned False")
 
             # Wipe the frame key from Python memory immediately
             from cnsa_crypto_gateway import cnsa_zeroize_memory
@@ -349,12 +351,15 @@ class UnifiedSecurePipeline:
 
         from production_gate import is_production
         prod = is_production()
+        mil = os.environ.get('P2P_MILITARY_MODE', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+        if (prod or mil) and stealth is False:
+            raise PipelineSecurityError("stealth=False is refused in production/military mode")
         try:
             is_stealth = (
-                stealth if stealth is not None else (
-                    os.environ.get('P2P_STEALTH_FRAMING', '0').strip().lower() in ('1', 'true', 'yes', 'on') or
-                    prod or
-                    os.environ.get('P2P_MILITARY_MODE', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+                True if (prod or mil) else (
+                    stealth if stealth is not None else (
+                        os.environ.get('P2P_STEALTH_FRAMING', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+                    )
                 )
             )
 
@@ -435,9 +440,19 @@ class UnifiedSecurePipeline:
         if ratchet is None:
             raise PipelineSecurityError("Double Ratchet not initialized")
 
+        from production_gate import is_production
+        prod = is_production()
+        mil = os.environ.get('P2P_MILITARY_MODE', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+        require_rust = (
+            os.environ.get('P2P_DATA_PLANE', '').lower() in ('rust', 'rust_udp', 'udp')
+            or prod
+            or mil
+        )
         try:
             # Step 1: Detect outer legacy header vs stealth zero-cleartext frame
             legacy_outer_header = (len(frame) >= 2 and frame[:2] == PIPELINE_MAGIC)
+            if (prod or mil) and legacy_outer_header:
+                raise PipelineSecurityError("Non-stealth outer header frame rejected in production/military mode")
             if legacy_outer_header:
                 msg_type, sealed_data = self._unwrap_header(frame)
             else:
@@ -453,6 +468,10 @@ class UnifiedSecurePipeline:
                     # Layer 2 active: authentication failure, replay, or session mismatch MUST fail closed
                     log.error("[OPEN] Rust AEAD outer envelope verification failed (invalid MAC, replay, or session mismatch)")
                     raise PipelineSecurityError("Rust AEAD outer verification failed")
+            elif require_rust:
+                raise PipelineSecurityError(
+                    "Rust data plane required in production/military mode but not established"
+                )
             else:
                 inner_sealed = sealed_data
 

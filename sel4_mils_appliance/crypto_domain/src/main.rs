@@ -127,6 +127,9 @@ impl ZeroCopyTxRing {
     pub fn available_write(&self) -> usize {
         let head = unsafe { (*self.ctrl).head.load(Ordering::Acquire) as usize };
         let tail = unsafe { (*self.ctrl).tail.load(Ordering::Acquire) as usize };
+        if head >= self.capacity || tail >= self.capacity {
+            return 0;
+        }
         if head >= tail {
             self.capacity - (head - tail) - 1
         } else {
@@ -139,9 +142,14 @@ impl ZeroCopyTxRing {
             return Err(RingError::SlotTooLarge);
         }
 
-        let needed = FRAME_HEADER_SIZE + payload_len;
+        let needed = FRAME_HEADER_SIZE
+            .checked_add(payload_len)
+            .ok_or(RingError::SlotTooLarge)?;
         let mut head = unsafe { (*self.ctrl).head.load(Ordering::Acquire) as usize };
         let tail = unsafe { (*self.ctrl).tail.load(Ordering::Acquire) as usize };
+        if head >= self.capacity || tail >= self.capacity {
+            return Err(RingError::InvalidFrame);
+        }
 
         if head >= tail {
             if head + needed > self.capacity {
@@ -192,9 +200,17 @@ impl ZeroCopyTxRing {
     }
 
     pub fn commit_tx_slot(&mut self, payload_len: usize) -> Result<(), RingError> {
-        let needed = FRAME_HEADER_SIZE + payload_len;
+        let needed = FRAME_HEADER_SIZE
+            .checked_add(payload_len)
+            .ok_or(RingError::SlotTooLarge)?;
         let head = unsafe { (*self.ctrl).head.load(Ordering::Acquire) as usize };
-        let new_head = (head + needed) % self.capacity;
+        if head >= self.capacity {
+            return Err(RingError::InvalidFrame);
+        }
+        let new_head = head
+            .checked_add(needed)
+            .ok_or(RingError::InvalidFrame)?
+            % self.capacity;
 
         fence(Ordering::Release);
         compiler_fence(Ordering::SeqCst);
@@ -237,13 +253,16 @@ impl ZeroCopyRxRing {
     pub fn peek_rx_slot(&self) -> Result<Option<RxFrame<'_>>, RingError> {
         let mut tail = unsafe { (*self.ctrl).tail.load(Ordering::Acquire) as usize };
         let head = unsafe { (*self.ctrl).head.load(Ordering::Acquire) as usize };
+        if head >= self.capacity || tail >= self.capacity {
+            return Err(RingError::InvalidFrame);
+        }
 
         if head == tail {
             return Ok(None);
         }
 
         // Check for end-of-buffer wrap
-        if self.capacity - tail < FRAME_HEADER_SIZE {
+        if self.capacity.saturating_sub(tail) < FRAME_HEADER_SIZE {
             tail = 0;
             unsafe { (*self.ctrl).tail.store(0, Ordering::Release) };
             if head == tail {
@@ -270,9 +289,11 @@ impl ZeroCopyRxRing {
             }
 
             let payload_len = header.length as usize;
-            let needed = FRAME_HEADER_SIZE + payload_len;
+            let needed = FRAME_HEADER_SIZE
+                .checked_add(payload_len)
+                .ok_or(RingError::InvalidFrame)?;
 
-            if tail + needed > self.capacity {
+            if tail.checked_add(needed).map_or(true, |end| end > self.capacity) {
                 return Err(RingError::InvalidFrame);
             }
 
@@ -290,7 +311,13 @@ impl ZeroCopyRxRing {
 
     pub fn commit_rx_slot(&mut self, frame_len: usize) -> Result<(), RingError> {
         let tail = unsafe { (*self.ctrl).tail.load(Ordering::Acquire) as usize };
-        let new_tail = (tail + frame_len) % self.capacity;
+        if tail >= self.capacity {
+            return Err(RingError::InvalidFrame);
+        }
+        let new_tail = tail
+            .checked_add(frame_len)
+            .ok_or(RingError::InvalidFrame)?
+            % self.capacity;
 
         fence(Ordering::Release);
         compiler_fence(Ordering::SeqCst);
@@ -456,11 +483,14 @@ pub struct CryptoDomainAppliance {
     tx_key: [u8; 32],
     rx_key: [u8; 32],
     keys_armed: bool,
+    scratch: [u8; RING_DATA_CAPACITY],
 }
 
 impl Drop for CryptoDomainAppliance {
     fn drop(&mut self) {
         self.zeroize_domain_keys();
+        self.scratch.zeroize();
+        compiler_fence(Ordering::SeqCst);
     }
 }
 
@@ -536,17 +566,20 @@ impl CryptoDomainAppliance {
             tx_key,
             rx_key,
             keys_armed,
+            scratch: [0u8; RING_DATA_CAPACITY],
         }
     }
 
     pub fn zeroize_domain_keys(&mut self) {
         self.tx_key.zeroize();
         self.rx_key.zeroize();
+        self.scratch.zeroize();
         self.keys_armed = false;
         compiler_fence(Ordering::SeqCst);
     }
 
-    /// Process outbound plaintext from RED domain, encrypt with AES-256-GCM in-place, and forward to BLACK domain.
+    /// Process outbound plaintext from RED domain: copy into CRYPTO-private scratch,
+    /// encrypt with AES-256-GCM inside CRYPTO memory, and write ONLY ciphertext+tag to BLACK.
     /// Wire frame layout: `[uint64 seq (8B)][ciphertext (pt_len B)][16-byte GCM tag]`
     pub fn process_red_to_black(&mut self) -> Result<bool, RingError> {
         if !self.keys_armed || is_all_zeros_32(&self.tx_key) {
@@ -555,34 +588,51 @@ impl CryptoDomainAppliance {
         if let Some(rx_frame) = self.red_rx.peek_rx_slot()? {
             let plaintext = rx_frame.payload;
             let pt_len = plaintext.len();
-            if pt_len > u16::MAX as usize {
+            if pt_len > u16::MAX as usize || pt_len + 24 > self.scratch.len() {
                 return Err(RingError::SlotTooLarge);
             }
             let seq = self.tx_seq;
             let next_seq = self.tx_seq.checked_add(1).ok_or(RingError::Zeroized)?;
             let ct_len = 8 + pt_len + 16;
-            let tx_slot = self.black_tx.acquire_tx_slot(ct_len, MSG_TYPE_CIPHERTEXT)?;
 
-            tx_slot[0..8].copy_from_slice(&seq.to_be_bytes());
-            tx_slot[8..8 + pt_len].copy_from_slice(plaintext);
+            // Encrypt solely inside CRYPTO-private scratch BEFORE ever touching black_tx (C-01).
+            self.scratch[0..8].copy_from_slice(&seq.to_be_bytes());
+            self.scratch[8..8 + pt_len].copy_from_slice(plaintext);
+            let flen = rx_frame.frame_len;
+            drop(rx_frame);
 
             let nonce_bytes = build_aead_nonce(DIR_RED_TO_BLACK, seq);
             let nonce = Nonce::from(nonce_bytes);
             let aad = build_aead_aad(DIR_RED_TO_BLACK, seq, pt_len);
             let cipher = Aes256Gcm::new((&self.tx_key).into());
-            let tag = cipher
-                .encrypt_inout_detached(
-                    &nonce,
-                    &aad,
-                    InOutBuf::from(&mut tx_slot[8..8 + pt_len]),
-                )
-                .map_err(|_| RingError::InvalidFrame)?;
-            tx_slot[8 + pt_len..8 + pt_len + 16].copy_from_slice(tag.as_slice());
+            let tag = match cipher.encrypt_inout_detached(
+                &nonce,
+                &aad,
+                InOutBuf::from(&mut self.scratch[8..8 + pt_len]),
+            ) {
+                Ok(t) => t,
+                Err(_) => {
+                    self.scratch[..ct_len].zeroize();
+                    compiler_fence(Ordering::SeqCst);
+                    return Err(RingError::InvalidFrame);
+                }
+            };
+            self.scratch[8 + pt_len..8 + pt_len + 16].copy_from_slice(tag.as_slice());
+
+            let tx_slot = match self.black_tx.acquire_tx_slot(ct_len, MSG_TYPE_CIPHERTEXT) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.scratch[..ct_len].zeroize();
+                    compiler_fence(Ordering::SeqCst);
+                    return Err(e);
+                }
+            };
+            tx_slot.copy_from_slice(&self.scratch[..ct_len]);
+            self.scratch[..ct_len].zeroize();
+            compiler_fence(Ordering::SeqCst);
 
             self.tx_seq = next_seq;
             self.black_tx.commit_tx_slot(ct_len)?;
-            let flen = rx_frame.frame_len;
-            drop(rx_frame);
             self.red_rx.commit_rx_slot(flen)?;
 
             microkit_notify(CHANNEL_BLACK);
@@ -592,69 +642,78 @@ impl CryptoDomainAppliance {
         }
     }
 
-    /// Process inbound ciphertext from BLACK domain, authenticate via AES-256-GCM before exposing plaintext, and forward to RED.
+    /// Process inbound ciphertext from BLACK domain: snapshot into CRYPTO-private scratch,
+    /// authenticate+decrypt via AES-256-GCM inside CRYPTO memory, and ONLY copy verified plaintext to RED.
     pub fn process_black_to_red(&mut self) -> Result<bool, RingError> {
         if !self.keys_armed || is_all_zeros_32(&self.rx_key) {
             return Err(RingError::Zeroized);
         }
         if let Some(rx_frame) = self.black_rx.peek_rx_slot()? {
             let ciphertext = rx_frame.payload;
-            if ciphertext.len() < 24 {
-                let flen = rx_frame.frame_len;
+            let ct_total = ciphertext.len();
+            let flen = rx_frame.frame_len;
+            if ct_total < 24 || ct_total > self.scratch.len() {
                 drop(rx_frame);
                 self.black_rx.commit_rx_slot(flen)?;
                 return Ok(false);
             }
+            // Snapshot untrusted BLACK-shared slice into CRYPTO-private buffer to close TOCTOU.
+            self.scratch[..ct_total].copy_from_slice(ciphertext);
+            drop(rx_frame);
+            self.black_rx.commit_rx_slot(flen)?;
 
             let mut seq_bytes = [0u8; 8];
-            seq_bytes.copy_from_slice(&ciphertext[0..8]);
+            seq_bytes.copy_from_slice(&self.scratch[0..8]);
             let seq = u64::from_be_bytes(seq_bytes);
 
             if !self.anti_replay.check(seq) {
-                let flen = rx_frame.frame_len;
-                drop(rx_frame);
-                self.black_rx.commit_rx_slot(flen)?;
+                self.scratch[..ct_total].zeroize();
+                compiler_fence(Ordering::SeqCst);
                 return Ok(false);
             }
 
-            let pt_len = ciphertext.len() - 24;
+            let pt_len = ct_total - 24;
             if pt_len > u16::MAX as usize {
-                let flen = rx_frame.frame_len;
-                drop(rx_frame);
-                self.black_rx.commit_rx_slot(flen)?;
+                self.scratch[..ct_total].zeroize();
+                compiler_fence(Ordering::SeqCst);
                 return Ok(false);
             }
             let mut tag_arr = [0u8; 16];
-            tag_arr.copy_from_slice(&ciphertext[8 + pt_len..8 + pt_len + 16]);
+            tag_arr.copy_from_slice(&self.scratch[8 + pt_len..8 + pt_len + 16]);
             let tag = Tag::<Aes256Gcm>::from(tag_arr);
-
-            let tx_slot = self.red_tx.acquire_tx_slot(pt_len, MSG_TYPE_PLAINTEXT)?;
-            tx_slot[..pt_len].copy_from_slice(&ciphertext[8..8 + pt_len]);
 
             let nonce_bytes = build_aead_nonce(DIR_BLACK_TO_RED, seq);
             let nonce = Nonce::from(nonce_bytes);
             let aad = build_aead_aad(DIR_BLACK_TO_RED, seq, pt_len);
             let cipher = Aes256Gcm::new((&self.rx_key).into());
             if cipher
-                .decrypt_inout_detached(&nonce, &aad, InOutBuf::from(&mut tx_slot[..pt_len]), &tag)
+                .decrypt_inout_detached(
+                    &nonce,
+                    &aad,
+                    InOutBuf::from(&mut self.scratch[8..8 + pt_len]),
+                    &tag,
+                )
                 .is_err()
             {
-                // Scrub unauthenticated buffer bytes immediately before dropping RX frame
-                for byte in tx_slot[..pt_len].iter_mut() {
-                    unsafe { ptr::write_volatile(byte as *mut u8, 0) };
-                }
+                self.scratch[..ct_total].zeroize();
                 compiler_fence(Ordering::SeqCst);
-                let flen = rx_frame.frame_len;
-                drop(rx_frame);
-                self.black_rx.commit_rx_slot(flen)?;
                 return Ok(false);
             }
 
+            let tx_slot = match self.red_tx.acquire_tx_slot(pt_len, MSG_TYPE_PLAINTEXT) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.scratch[..ct_total].zeroize();
+                    compiler_fence(Ordering::SeqCst);
+                    return Err(e);
+                }
+            };
+            tx_slot[..pt_len].copy_from_slice(&self.scratch[8..8 + pt_len]);
+            self.scratch[..ct_total].zeroize();
+            compiler_fence(Ordering::SeqCst);
+
             self.anti_replay.mark(seq);
             self.red_tx.commit_tx_slot(pt_len)?;
-            let flen = rx_frame.frame_len;
-            drop(rx_frame);
-            self.black_rx.commit_rx_slot(flen)?;
 
             microkit_notify(CHANNEL_RED);
             Ok(true)

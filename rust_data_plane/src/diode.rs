@@ -275,10 +275,11 @@ impl DiodePacket {
         signature.copy_from_slice(&wire[sig_offset..sig_offset + MLDSA87_SIG]);
 
         let payload_offset = sig_offset + MLDSA87_SIG;
-        let chunk_data = wire[payload_offset..].to_vec();
-        if chunk_data.len() != (chunk_len as usize) {
+        let actual_len = wire.len().saturating_sub(payload_offset);
+        if actual_len != (chunk_len as usize) || actual_len > CHUNK_PAYLOAD_SIZE {
             return Err(DiodeError::MalformedPacket("chunk payload length mismatch"));
         }
+        let chunk_data = wire[payload_offset..].to_vec();
 
         // 1. Verify SHA-256 chunk hash in constant time
         let mut hasher = Sha256::new();

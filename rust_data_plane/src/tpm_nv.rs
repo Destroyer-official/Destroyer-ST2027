@@ -125,18 +125,37 @@ impl Default for ToolPaths {
 }
 
 impl ToolPaths {
+    fn resolve_trusted_unix_tool(name: &str) -> String {
+        #[cfg(unix)]
+        {
+            for dir in ["/usr/bin", "/bin", "/usr/local/bin", "/usr/sbin"] {
+                let candidate = std::path::Path::new(dir).join(name);
+                if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+                    if !meta.file_type().is_symlink() && meta.file_type().is_file() {
+                        return candidate.to_string_lossy().into_owned();
+                    }
+                }
+            }
+            format!("/usr/bin/{name}")
+        }
+        #[cfg(not(unix))]
+        {
+            name.to_string()
+        }
+    }
+
     pub fn canonical_defaults() -> Self {
         Self {
-            nvread: "tpm2_nvread".to_string(),
-            nvincrement: "tpm2_nvincrement".to_string(),
-            nvdefine: "tpm2_nvdefine".to_string(),
-            pcrread: "tpm2_pcrread".to_string(),
-            createpolicy: "tpm2_createpolicy".to_string(),
-            createprimary: "tpm2_createprimary".to_string(),
-            create: "tpm2_create".to_string(),
-            load: "tpm2_load".to_string(),
-            unseal: "tpm2_unseal".to_string(),
-            flushcontext: "tpm2_flushcontext".to_string(),
+            nvread: Self::resolve_trusted_unix_tool("tpm2_nvread"),
+            nvincrement: Self::resolve_trusted_unix_tool("tpm2_nvincrement"),
+            nvdefine: Self::resolve_trusted_unix_tool("tpm2_nvdefine"),
+            pcrread: Self::resolve_trusted_unix_tool("tpm2_pcrread"),
+            createpolicy: Self::resolve_trusted_unix_tool("tpm2_createpolicy"),
+            createprimary: Self::resolve_trusted_unix_tool("tpm2_createprimary"),
+            create: Self::resolve_trusted_unix_tool("tpm2_create"),
+            load: Self::resolve_trusted_unix_tool("tpm2_load"),
+            unseal: Self::resolve_trusted_unix_tool("tpm2_unseal"),
+            flushcontext: Self::resolve_trusted_unix_tool("tpm2_flushcontext"),
         }
     }
 
@@ -1283,8 +1302,30 @@ pub fn seal_seed_to_pcrs(
             .map_err(|e| NvError::Tools(format!("temp dir creation: {e}")))?;
     }
     #[cfg(not(unix))]
-    std::fs::create_dir(&temp_dir)
-        .map_err(|e| NvError::Tools(format!("temp dir creation: {e}")))?;
+    {
+        std::fs::create_dir(&temp_dir)
+            .map_err(|e| NvError::Tools(format!("temp dir creation: {e}")))?;
+        let user = std::env::var("USERNAME")
+            .ok()
+            .filter(|u| !u.is_empty() && !u.contains(['\\', '"', ':', '/']))
+            .ok_or_else(|| {
+                let _ = std::fs::remove_dir(&temp_dir);
+                NvError::Tools("USERNAME unavailable for temp dir ACL".into())
+            })?;
+        let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let icacls = std::path::Path::new(&sysroot).join("System32").join("icacls.exe");
+        let dir_grant = format!("{user}:(OI)(CI)F");
+        let dir_ok = std::process::Command::new(&icacls)
+            .arg(&temp_dir)
+            .args(["/inheritance:r", "/grant:r", &dir_grant])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !dir_ok {
+            let _ = std::fs::remove_dir(&temp_dir);
+            return Err(NvError::Tools("failed enforcing owner-only ACL on TPM temp dir".into()));
+        }
+    }
 
     let primary_ctx = temp_dir.join("primary.ctx");
     let pcr_bin = temp_dir.join("pcr.bin");
@@ -1299,9 +1340,42 @@ pub fn seal_seed_to_pcrs(
             use std::os::unix::fs::OpenOptionsExt;
             s_opts.mode(0o600);
         }
+        #[cfg(not(unix))]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            s_opts.share_mode(0x0000_0001).custom_flags(0x0020_0000);
+        }
         let mut sf = s_opts
             .open(&seed_file)
             .map_err(|e| NvError::Tools(format!("seed file creation: {e}")))?;
+        #[cfg(not(unix))]
+        {
+            let user = match std::env::var("USERNAME") {
+                Ok(u) if !u.is_empty() && !u.contains(['\\', '"', ':', '/']) => u,
+                _ => {
+                    drop(sf);
+                    let _ = purge_temp_dir(&temp_dir, &seed_file);
+                    return Err(NvError::Tools("USERNAME unavailable for seed file ACL".into()));
+                }
+            };
+            let sysroot =
+                std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+            let icacls = std::path::Path::new(&sysroot).join("System32").join("icacls.exe");
+            let file_grant = format!("{user}:F");
+            let file_ok = std::process::Command::new(&icacls)
+                .arg(&seed_file)
+                .args(["/inheritance:r", "/grant:r", &file_grant])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if !file_ok {
+                drop(sf);
+                let _ = purge_temp_dir(&temp_dir, &seed_file);
+                return Err(NvError::Tools(
+                    "failed enforcing owner-only ACL on TPM seed file".into(),
+                ));
+            }
+        }
         sf.write_all(seed)
             .map_err(|e| NvError::Tools(format!("seed file write: {e}")))?;
         let _ = sf.sync_all();
@@ -1586,6 +1660,8 @@ pub const DEFAULT_TPM_CRL_INDEX: u64 = 0x1500017;
 /// Enforces monotonic sequence numbers for in-band Certificate Revocation Lists.
 /// Replay or rollback of older/equal CRL sequence numbers is rejected fail-closed
 /// by hardware anti-rollback counters.
+const MAX_CRL_NV_ADVANCE: u64 = 4096;
+
 pub fn guard_crl_sequence_with(t: &dyn NvTransport, crl_seq: u64) -> Result<(), String> {
     let live = counter_value(t)?;
     match live {
@@ -1596,6 +1672,11 @@ pub fn guard_crl_sequence_with(t: &dyn NvTransport, crl_seq: u64) -> Result<(), 
                 ));
             }
             let steps = crl_seq.saturating_sub(v);
+            if steps > MAX_CRL_NV_ADVANCE {
+                return Err(format!(
+                    "CRL sequence jump {steps} exceeds safe TPM NV increment cap ({MAX_CRL_NV_ADVANCE})"
+                ));
+            }
             for _ in 0..steps {
                 t.increment().map_err(|e| {
                     format!(
@@ -1607,8 +1688,19 @@ pub fn guard_crl_sequence_with(t: &dyn NvTransport, crl_seq: u64) -> Result<(), 
             Ok(())
         }
         None => {
-            let _ = t.define();
-            for _ in 0..crl_seq.max(1) {
+            let init_steps = crl_seq.max(1);
+            if init_steps > MAX_CRL_NV_ADVANCE {
+                return Err(format!(
+                    "Initial CRL sequence {init_steps} exceeds safe TPM NV increment cap ({MAX_CRL_NV_ADVANCE})"
+                ));
+            }
+            t.define().map_err(|e| {
+                format!(
+                    "TPM NV define failed initializing CRL counter: {}",
+                    e.describe()
+                )
+            })?;
+            for _ in 0..init_steps {
                 t.increment().map_err(|e| {
                     format!(
                         "TPM NV increment failed initializing CRL counter: {}",
@@ -1661,17 +1753,61 @@ pub fn guard_crl_sequence(state_path: Option<&str>, crl_seq: u64) -> Result<(), 
         .or_else(|| std::env::var("ST2027_CRL_SIDECAR").ok());
 
     if let Some(sidecar) = sidecar_opt {
-        if let Ok(content) = std::fs::read_to_string(&sidecar) {
-            if let Ok(last_seq) = content.trim().parse::<u64>() {
-                if crl_seq <= last_seq {
-                    return Err(format!(
-                        "CRL sequence rollback refused by anti-rollback counter: crl_seq={crl_seq} <= last_seq={last_seq}"
-                    ));
+        use fs2::FileExt;
+        use std::io::{Read, Seek, SeekFrom};
+        if let Ok(meta) = std::fs::symlink_metadata(&sidecar) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(format!("CRL sidecar '{sidecar}' must be a regular non-symlink file"));
+            }
+            #[cfg(not(unix))]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if (meta.file_attributes() & 0x400) != 0 {
+                    return Err(format!("CRL sidecar '{sidecar}' must not be a reparse point"));
+                }
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if (meta.permissions().mode() & 0o077) != 0 {
+                    return Err(format!("CRL sidecar '{sidecar}' permissions must be 0600"));
                 }
             }
         }
-        std::fs::write(&sidecar, crl_seq.to_string())
-            .map_err(|e| format!("failed to persist CRL sidecar sequence: {e}"))?;
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts
+            .open(&sidecar)
+            .map_err(|e| format!("failed opening CRL sidecar '{sidecar}': {e}"))?;
+        f.lock_exclusive()
+            .map_err(|e| format!("failed locking CRL sidecar '{sidecar}': {e}"))?;
+        let mut content = String::new();
+        f.read_to_string(&mut content)
+            .map_err(|e| format!("failed reading CRL sidecar '{sidecar}': {e}"))?;
+        let trimmed = content.trim();
+        if !trimmed.is_empty() {
+            let last_seq = trimmed.parse::<u64>().map_err(|_| {
+                format!("corrupt CRL anti-rollback sidecar '{sidecar}'; failing closed")
+            })?;
+            if crl_seq <= last_seq {
+                return Err(format!(
+                    "CRL sequence rollback refused by anti-rollback counter: crl_seq={crl_seq} <= last_seq={last_seq}"
+                ));
+            }
+        }
+        f.seek(SeekFrom::Start(0))
+            .map_err(|e| format!("failed seeking CRL sidecar '{sidecar}': {e}"))?;
+        f.set_len(0)
+            .map_err(|e| format!("failed truncating CRL sidecar '{sidecar}': {e}"))?;
+        f.write_all(crl_seq.to_string().as_bytes())
+            .map_err(|e| format!("failed persisting CRL sidecar '{sidecar}': {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("failed syncing CRL sidecar '{sidecar}': {e}"))?;
     }
 
     Ok(())

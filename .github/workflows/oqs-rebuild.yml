@@ -54,8 +54,21 @@ jobs:
 
       - name: Clone liboqs at pinned tag
         shell: bash
+        env:
+          LIBOQS_TAG: ${{ inputs.liboqs_tag }}
         run: |
-          git clone --depth 1 --branch "${{ inputs.liboqs_tag }}" \
+          if ! [[ "$LIBOQS_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "FAIL: invalid liboqs_tag format '$LIBOQS_TAG' (must be X.Y.Z)" >&2
+            exit 1
+          fi
+          python - <<'PY'
+          import os, sys
+          v = tuple(int(x) for x in os.environ["LIBOQS_TAG"].split("."))
+          if v < (0, 16, 0):
+              print(f"FAIL: liboqs_tag {v} below minimum 0.16.0", file=sys.stderr)
+              sys.exit(1)
+          PY
+          git clone --depth 1 --branch "$LIBOQS_TAG" -- \
             https://github.com/open-quantum-safe/liboqs.git "$RUNNER_TEMP/liboqs"
           cd "$RUNNER_TEMP/liboqs"
           git rev-parse HEAD > "$GITHUB_WORKSPACE/liboqs.commit"

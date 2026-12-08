@@ -144,6 +144,11 @@ impl RatchetStep {
 pub const REKEY_MSG_ADVERT: u8 = 0x01;
 pub const REKEY_MSG_STEP: u8 = 0x02;
 pub const REKEY_MSG_CONFIRM: u8 = 0x03;
+pub const REKEY_MSG_SIGNED_ADVERT: u8 = 0x04;
+pub const REKEY_MSG_SIGNED_STEP: u8 = 0x05;
+
+pub const DOMAIN_RATCHET_ADVERT_SIG: &[u8] = b"ST2027-RATCHET-ADVERT-MLDSA87-V1";
+pub const DOMAIN_RATCHET_STEP_SIG: &[u8] = b"ST2027-RATCHET-STEP-MLDSA87-V1";
 
 /// Wire envelope for in-band Continuous Epoch Ratchet exchanges.
 #[derive(Debug, Clone)]
@@ -151,6 +156,8 @@ pub enum RekeyMessage {
     Advert(AdvertBundle),
     Step(RatchetStep),
     Confirm { epoch: u64, auth_tag: [u8; 32] },
+    SignedAdvert { bundle: AdvertBundle, sig: Vec<u8> },
+    SignedStep { step: RatchetStep, sig: Vec<u8> },
 }
 
 impl RekeyMessage {
@@ -173,6 +180,20 @@ impl RekeyMessage {
                 out.push(REKEY_MSG_CONFIRM);
                 out.extend_from_slice(&epoch.to_be_bytes());
                 out.extend_from_slice(auth_tag);
+                out
+            }
+            RekeyMessage::SignedAdvert { bundle, sig } => {
+                let mut out = Vec::with_capacity(1 + ADVERT_WIRE_LEN + sig.len());
+                out.push(REKEY_MSG_SIGNED_ADVERT);
+                out.extend_from_slice(&bundle.to_bytes());
+                out.extend_from_slice(sig);
+                out
+            }
+            RekeyMessage::SignedStep { step, sig } => {
+                let mut out = Vec::with_capacity(1 + RATCHET_STEP_WIRE_LEN + sig.len());
+                out.push(REKEY_MSG_SIGNED_STEP);
+                out.extend_from_slice(&step.to_bytes());
+                out.extend_from_slice(sig);
                 out
             }
         }
@@ -201,6 +222,22 @@ impl RekeyMessage {
                 auth_tag.copy_from_slice(&slice[9..41]);
                 Ok(RekeyMessage::Confirm { epoch, auth_tag })
             }
+            REKEY_MSG_SIGNED_ADVERT => {
+                if slice.len() != 1 + ADVERT_WIRE_LEN + crate::policy::MLDSA87_SIG {
+                    return Err(CoreError::Malformed);
+                }
+                let bundle = AdvertBundle::from_bytes(&slice[1..1 + ADVERT_WIRE_LEN])?;
+                let sig = slice[1 + ADVERT_WIRE_LEN..].to_vec();
+                Ok(RekeyMessage::SignedAdvert { bundle, sig })
+            }
+            REKEY_MSG_SIGNED_STEP => {
+                if slice.len() != 1 + RATCHET_STEP_WIRE_LEN + crate::policy::MLDSA87_SIG {
+                    return Err(CoreError::Malformed);
+                }
+                let step = RatchetStep::from_bytes(&slice[1..1 + RATCHET_STEP_WIRE_LEN])?;
+                let sig = slice[1 + RATCHET_STEP_WIRE_LEN..].to_vec();
+                Ok(RekeyMessage::SignedStep { step, sig })
+            }
             _ => Err(CoreError::Malformed),
         }
     }
@@ -217,6 +254,8 @@ pub struct PcsRatchet {
     bundle: EphemeralKeys,
     /// Last received advertised bundle from the peer.
     peer_bundle: Option<AdvertBundle>,
+    /// Highest peer advert epoch already accepted (monotonic replay/stale-advert guard).
+    last_peer_advert_epoch: Option<u64>,
     /// Optional pinned peer ML-DSA-87 verifying key for authenticated epoch rekeying.
     peer_vk: Option<crate::auth::Mldsa87VerifyingKey>,
     /// Skipped message keys (bounded).
@@ -256,6 +295,7 @@ impl PcsRatchet {
             send_seq: 0,
             bundle,
             peer_bundle: None,
+            last_peer_advert_epoch: None,
             peer_vk: None,
             skipped: VecDeque::new(),
             packets_transmitted: 0,
@@ -279,16 +319,90 @@ impl PcsRatchet {
         }
     }
 
-    /// Set or update the peer's advertised bundle.
+    /// Set or update the peer's advertised bundle (monotonic by epoch: ignores stale/duplicate adverts).
     pub fn set_peer_bundle(&mut self, bundle: AdvertBundle) {
+        if bundle.epoch < self.epoch
+            || self
+                .last_peer_advert_epoch
+                .is_some_and(|prev| bundle.epoch <= prev)
+        {
+            return;
+        }
+        self.last_peer_advert_epoch = Some(bundle.epoch);
         self.peer_bundle = Some(bundle);
     }
 
     /// Pin the peer's long-term ML-DSA-87 identity verifying key.
-    /// When set, `process_in_band_epoch_rekey` rejects any rekey payload lacking
-    /// a valid ML-DSA-87 signature from this identity even if Epoch root RAM leaked.
+    /// When set, `process_in_band_epoch_rekey`, `verify_peer_advert`, and
+    /// `verify_peer_step` fail closed without valid signatures even if Epoch RAM leaked.
     pub fn set_peer_auth_vk(&mut self, vk: crate::auth::Mldsa87VerifyingKey) {
         self.peer_vk = Some(vk);
+    }
+
+    /// Return pinned peer verifying key, if configured.
+    pub fn peer_vk(&self) -> Option<&crate::auth::Mldsa87VerifyingKey> {
+        self.peer_vk.as_ref()
+    }
+
+    /// Verify a peer `AdvertBundle` with optional detached ML-DSA-87 signature.
+    pub fn verify_peer_advert(
+        &self,
+        bundle: &AdvertBundle,
+        sig: Option<&[u8]>,
+    ) -> Result<(), CoreError> {
+        if let Some(ref vk) = self.peer_vk {
+            let s = sig.ok_or(CoreError::AuthRequired)?;
+            vk.verify(DOMAIN_RATCHET_ADVERT_SIG, &bundle.to_bytes(), s)?;
+        } else if sig.is_some() {
+            return Err(CoreError::AuthRequired);
+        }
+        Ok(())
+    }
+
+    /// Verify a peer `RatchetStep` with optional detached ML-DSA-87 signature.
+    pub fn verify_peer_step(
+        &self,
+        step: &RatchetStep,
+        sig: Option<&[u8]>,
+    ) -> Result<(), CoreError> {
+        if let Some(ref vk) = self.peer_vk {
+            let s = sig.ok_or(CoreError::AuthRequired)?;
+            vk.verify(DOMAIN_RATCHET_STEP_SIG, &step.to_bytes(), s)?;
+        } else if sig.is_some() {
+            return Err(CoreError::AuthRequired);
+        }
+        Ok(())
+    }
+
+    /// Serialize an `AdvertBundle` as `SignedAdvert` when `signer` is provided.
+    pub fn advertise_signed_wire(
+        &self,
+        signer: Option<&crate::auth::AuthSigner>,
+    ) -> Result<Vec<u8>, CoreError> {
+        let bundle = self.advertise_bundle();
+        if let Some(s) = signer {
+            let sig = s.sign(DOMAIN_RATCHET_ADVERT_SIG, &bundle.to_bytes())?;
+            Ok(RekeyMessage::SignedAdvert { bundle, sig }.to_wire())
+        } else {
+            Ok(RekeyMessage::Advert(bundle).to_wire())
+        }
+    }
+
+    /// Serialize a `RatchetStep` as `SignedStep` when `signer` is provided.
+    pub fn step_signed_wire(
+        step: &RatchetStep,
+        signer: Option<&crate::auth::AuthSigner>,
+    ) -> Result<Vec<u8>, CoreError> {
+        if let Some(s) = signer {
+            let sig = s.sign(DOMAIN_RATCHET_STEP_SIG, &step.to_bytes())?;
+            Ok(RekeyMessage::SignedStep {
+                step: step.clone(),
+                sig,
+            }
+            .to_wire())
+        } else {
+            Ok(RekeyMessage::Step(step.clone()).to_wire())
+        }
     }
 
     /// Peer's current advertised bundle, if received.
@@ -296,22 +410,33 @@ impl PcsRatchet {
         self.peer_bundle.as_ref()
     }
 
-    /// Autonomous send step using the stored peer advertised bundle.
+    /// Autonomous send step using the stored peer advertised bundle (single-use: consumes `peer_bundle`).
     pub fn send_step_auto(&mut self) -> Result<(RatchetStep, [u8; 32]), CoreError> {
-        let b = self.peer_bundle.as_ref().ok_or(CoreError::AuthRequired)?;
-        let p_pub = b.p_pub;
-        let ek = b.ek.clone();
-        self.send_step(&p_pub, &ek)
+        let b = self.peer_bundle.take().ok_or(CoreError::AuthRequired)?;
+        match self.send_step(&b.p_pub, &b.ek) {
+            Ok(res) => Ok(res),
+            Err(e) => {
+                self.peer_bundle = Some(b);
+                Err(e)
+            }
+        }
     }
 
-    /// Receiving step that also captures the peer's next advertised bundle.
+    /// Receiving step that validates epoch, next P-384 point, and next ML-KEM-1024 EK
+    /// before decapsulating and capturing the peer's next advertised bundle.
     pub fn receive_step_with_advert(&mut self, step: &RatchetStep) -> Result<[u8; 32], CoreError> {
+        let expected_epoch = self.epoch.checked_add(1).ok_or(CoreError::Oversize)?;
+        if step.epoch != expected_epoch {
+            return Err(CoreError::Stale);
+        }
+        if step.next_ek.len() != MLKEM_PK {
+            return Err(CoreError::Malformed);
+        }
+        p384::PublicKey::from_sec1_bytes(&step.next_p_pub).map_err(|_| CoreError::Malformed)?;
+        let next_bundle = AdvertBundle::new(step.next_p_pub, step.next_ek.clone(), step.epoch)?;
         let msg_key = self.receive_step(&step.eph_p_pub, &step.ml_ct)?;
-        self.peer_bundle = Some(AdvertBundle {
-            p_pub: step.next_p_pub,
-            ek: step.next_ek.clone(),
-            epoch: step.epoch,
-        });
+        self.last_peer_advert_epoch = Some(next_bundle.epoch);
+        self.peer_bundle = Some(next_bundle);
         Ok(msg_key)
     }
 
@@ -333,12 +458,17 @@ impl PcsRatchet {
         &self.chain
     }
 
-    /// Derive an AEAD FrameKey from the current chain secret.
-    pub fn current_frame_key(&self) -> Result<crate::aead::FrameKey, CoreError> {
+    /// Derive the 32-byte raw frame key material matching `current_frame_key()`.
+    pub fn current_frame_key_bytes(&self) -> Result<[u8; 32], CoreError> {
         let mut info = Vec::with_capacity(DOMAIN_RATCHET_CHAIN.len() + 8);
         info.extend_from_slice(DOMAIN_RATCHET_CHAIN);
         info.extend_from_slice(&self.epoch.to_be_bytes());
-        let fk_bytes = hkdf32(&self.chain, DOMAIN_RATCHET_CHAIN, &info)?;
+        hkdf32(&self.chain, DOMAIN_RATCHET_CHAIN, &info)
+    }
+
+    /// Derive an AEAD FrameKey from the current chain secret.
+    pub fn current_frame_key(&self) -> Result<crate::aead::FrameKey, CoreError> {
+        let fk_bytes = self.current_frame_key_bytes()?;
         Ok(crate::aead::FrameKey::from_bytes(fk_bytes))
     }
 
@@ -454,7 +584,8 @@ impl PcsRatchet {
         if peer_ml_ek.len() != MLKEM1024_PK {
             return Err(CoreError::Malformed);
         }
-        let next_epoch = (self.epoch as u32)
+        let next_epoch = u32::try_from(self.epoch)
+            .map_err(|_| CoreError::Oversize)?
             .checked_add(1)
             .ok_or(CoreError::Oversize)?;
         let (ct_vec, hybrid_ss, eph_p_pub) =
@@ -576,20 +707,41 @@ impl PcsRatchet {
         self.chain = new_chain;
         self.epoch = parsed.epoch as u64;
         self.bundle = fresh_bundle;
+        self.last_peer_advert_epoch = Some(next_peer_bundle.epoch);
         self.peer_bundle = Some(next_peer_bundle);
         self.reset_rollover_counters();
 
-        let mut frame_key_bytes = [0u8; 32];
-        frame_key_bytes.copy_from_slice(&self.chain);
-        Ok(frame_key_bytes)
+        self.current_frame_key_bytes()
     }
 
-    /// Autonomous send step using stored peer advertised hybrid `(p_pub, ek)` bundle.
+    /// Autonomous send step using stored peer advertised hybrid `(p_pub, ek)` bundle (consumes `peer_bundle`).
     pub fn build_in_band_epoch_rekey_auto(
         &mut self,
     ) -> Result<[u8; IN_BAND_REKEY_PAYLOAD_LEN], CoreError> {
-        let peer_adv = self.peer_bundle.clone().ok_or(CoreError::AuthRequired)?;
-        self.build_in_band_epoch_rekey(&peer_adv.p_pub, &peer_adv.ek)
+        let peer_adv = self.peer_bundle.take().ok_or(CoreError::AuthRequired)?;
+        match self.build_in_band_epoch_rekey(&peer_adv.p_pub, &peer_adv.ek) {
+            Ok(res) => Ok(res),
+            Err(e) => {
+                self.peer_bundle = Some(peer_adv);
+                Err(e)
+            }
+        }
+    }
+
+    /// Autonomous send step using stored peer advertised hybrid `(p_pub, ek)` bundle,
+    /// signing the 3366B base payload with `signer` (7993B) when present (consumes `peer_bundle`).
+    pub fn build_in_band_epoch_rekey_auto_signed(
+        &mut self,
+        signer: Option<&crate::auth::AuthSigner>,
+    ) -> Result<Vec<u8>, CoreError> {
+        let peer_adv = self.peer_bundle.take().ok_or(CoreError::AuthRequired)?;
+        match self.build_in_band_epoch_rekey_signed(&peer_adv.p_pub, &peer_adv.ek, signer) {
+            Ok(res) => Ok(res),
+            Err(e) => {
+                self.peer_bundle = Some(peer_adv);
+                Err(e)
+            }
+        }
     }
 
     /// Sending step against the peer's advertised `(peer_p_pub, peer_ek)`:
@@ -651,21 +803,24 @@ impl PcsRatchet {
     }
 
     /// Calculate the next root+chain without mutating the current state.
+    /// Chains `new_root` directly into `new_chain` under distinct `DOMAIN_RATCHET_CHAIN` salt.
     fn evolved(&self, hybrid: &[u8; HYBRID_SS]) -> Result<([u8; 32], [u8; 32]), CoreError> {
         let epoch_b = self.epoch.to_be_bytes();
         let mut root_info = Vec::with_capacity(DOMAIN_RATCHET_ROOT.len() + 8);
         root_info.extend_from_slice(DOMAIN_RATCHET_ROOT);
         root_info.extend_from_slice(&epoch_b);
-        let new_root = hkdf64(&self.root, hybrid, &root_info)?;
+        let new_root = hkdf64_with_salt(&self.root, DOMAIN_RATCHET_ROOT, hybrid, &root_info)?;
+        let mut r32 = Zeroizing::new([0u8; 32]);
+        r32.copy_from_slice(&new_root[..32]);
+
         let mut chain_info = Vec::with_capacity(DOMAIN_RATCHET_CHAIN.len() + 8);
         chain_info.extend_from_slice(DOMAIN_RATCHET_CHAIN);
         chain_info.extend_from_slice(&epoch_b);
-        let new_chain_full = hkdf64(&self.chain, hybrid, &chain_info)?;
+        let new_chain_full =
+            hkdf64_with_salt(&r32, DOMAIN_RATCHET_CHAIN, hybrid, &chain_info)?;
         let mut new_chain = [0u8; 32];
         new_chain.copy_from_slice(&new_chain_full[..32]);
-        let mut r32 = [0u8; 32];
-        r32.copy_from_slice(&new_root[..32]);
-        Ok((r32, new_chain))
+        Ok((*r32, new_chain))
     }
 
     fn commit(
@@ -719,11 +874,16 @@ fn hkdf32(key: &[u8], salt: &[u8], info: &[u8]) -> Result<[u8; 32], CoreError> {
     Ok(out)
 }
 
-fn hkdf64(root: &[u8; 32], pq: &[u8; HYBRID_SS], info: &[u8]) -> Result<[u8; 64], CoreError> {
+fn hkdf64_with_salt(
+    root: &[u8; 32],
+    salt: &[u8],
+    pq: &[u8; HYBRID_SS],
+    info: &[u8],
+) -> Result<[u8; 64], CoreError> {
     let mut ikm = Zeroizing::new([0u8; 32 + HYBRID_SS]);
     ikm[..32].copy_from_slice(root);
     ikm[32..].copy_from_slice(&pq[..]);
-    let hk = Hkdf::<Sha384>::new(Some(DOMAIN_RATCHET_ROOT), &ikm[..]);
+    let hk = Hkdf::<Sha384>::new(Some(salt), &ikm[..]);
     let mut out = [0u8; 64];
     hk.expand(info, &mut out)
         .map_err(|_| CoreError::Malformed)?;

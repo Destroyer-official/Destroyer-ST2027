@@ -1188,11 +1188,16 @@ class SecureKeyStorage:
                 fd = os.open(master_kek_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(fd, 'wb') as f:
                     f.write(enc_kek)
-            # AUDITED (B110): intentional best-effort cleanup/probe fallback; no security decision swallowed (triaged 2026-09 waves)
-            except Exception:  # nosec: B110
-                pass
-            self._master_kek = raw_kek
-            return self._master_kek
+                self._master_kek = raw_kek
+                return self._master_kek
+            except Exception as exc_dpapi:
+                if not getattr(self, 'in_memory_only', False):
+                    raise ConfigurationError(
+                        f"Windows DPAPI master storage KEK sealing failed ({exc_dpapi}); "
+                        "refusing volatile RAM-only KEK for persisted storage."
+                    ) from exc_dpapi
+                self._master_kek = raw_kek
+                return self._master_kek
         # H28: non-Windows without a passphrase has no DPAPI/keyring seal.
         # A RAM-only KEK would silently orphan every sealed file at restart,
         # so fail closed instead (in-memory-only instances are exempt: they
@@ -2127,6 +2132,34 @@ class SecureKeyManager:
                     log.warning(f"Could not remove temporary service script {service_script_path}: {e_remove}")
 
 
+    def _validate_windows_username(self) -> str:
+        import re as _re
+        username = (os.environ.get('USERNAME') or '').strip()
+        if not username or not _re.fullmatch(r'[A-Za-z0-9._@-]+', username):
+            raise SecurityPolicyViolationError(
+                "Invalid or missing USERNAME for Windows ACL hardening"
+            )
+        return username
+
+    def _safe_key_path(self, key_name: str) -> Path:
+        import re as _re
+        if (
+            not isinstance(key_name, str)
+            or not key_name
+            or ".." in key_name
+            or not _re.fullmatch(r'[A-Za-z0-9._-]+', key_name)
+        ):
+            raise SecurityPolicyViolationError(
+                f"Invalid key_name rejected to prevent path traversal: {key_name!r}"
+            )
+        base_dir = self.secure_dir.resolve()
+        candidate = (base_dir / f"{key_name}.key").resolve()
+        if candidate.parent != base_dir:
+            raise SecurityPolicyViolationError(
+                f"Resolved key path escapes secure_dir: {candidate}"
+            )
+        return candidate
+
     def _create_service_script(self) -> str:
         """Create a temporary script for the key service and return its path."""
         try:
@@ -2137,9 +2170,7 @@ class SecureKeyManager:
                 if platform.system() == "Windows":
                     # On Windows, create directory in %TEMP% with restrictive ACLs
                     temp_dir = tempfile.mkdtemp(prefix="secure_key_service_")
-                    # Set directory to be accessible only by the current user
-                    # Use shlex.quote to safely handle any special characters in username
-                    username = shlex.quote(os.environ['USERNAME'])
+                    username = self._validate_windows_username()
                     subprocess.run(["icacls", temp_dir, "/inheritance:r", "/grant:r", f"{username}:(OI)(CI)F"],  # nosec: B607
                                    # AUDITED (B603): list-form argv (shell=False by default), zero shell=True repo-wide (verified)
                                    check=True, capture_output=True, shell=False)  # nosec: B603
@@ -2150,9 +2181,11 @@ class SecureKeyManager:
 
                 log.debug(f"Created secure temporary directory: {temp_dir}")
             except Exception as e:
-                log.warning(f"Failed to create secure temporary directory with restricted permissions: {e}")
-                # Fall back to standard temp directory
-                temp_dir = tempfile.mkdtemp(prefix="secure_key_service_")
+                log.error(f"Failed to create secure temporary directory with restricted permissions: {e}")
+                if temp_dir and os.path.isdir(temp_dir):
+                    import shutil
+                    shutil.rmtree(temp_dir, ignore_errors=True)
+                raise
 
             # Generate a unique filename with cryptographically secure random token
             script_name = f"key_service_{secrets.token_hex(16)}.py"
@@ -2166,12 +2199,9 @@ class SecureKeyManager:
             if platform.system() != "Windows":
                 os.chmod(script_path, 0o600)
             else:
-                # On Windows, use icacls to set restrictive permissions
-                try:
-                    subprocess.run(["icacls", script_path, "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:R"],  # nosec: B603 B607
-                                   check=True, capture_output=True)
-                except Exception as e:
-                    log.warning(f"Failed to set restrictive permissions on script file: {e}")
+                username = self._validate_windows_username()
+                subprocess.run(["icacls", script_path, "/inheritance:r", "/grant:r", f"{username}:R"],  # nosec: B603 B607
+                               check=True, capture_output=True)
 
             log.info(f"Created key service script: {script_path}")
             return script_path
@@ -2182,6 +2212,7 @@ class SecureKeyManager:
     def _get_service_script_content(self):
         """Get the content of the key service script."""
         # Convert paths to string and properly escape
+        import json as _json
         safe_secure_dir = str(self.secure_dir).replace('\\', '/')
         app_name = self.app_name
         ipc_path = self.ipc_path
@@ -2190,7 +2221,7 @@ class SecureKeyManager:
         content = '''
 import os
 import sys
-project_dir = "''' + project_dir + '''"
+project_dir = ''' + _json.dumps(project_dir) + '''
 if project_dir not in sys.path:
     sys.path.insert(0, project_dir)
 import hmac
@@ -2218,9 +2249,9 @@ if not log.handlers and not logging.getLogger().handlers:
     )
 
 # Service configuration
-SERVICE_APP_NAME = "''' + app_name + '''"
-IPC_PATH = "''' + ipc_path + '''"
-SECURE_DIR_PATH = "''' + safe_secure_dir + '''" # Renamed to avoid conflict with os.mkdir
+SERVICE_APP_NAME = ''' + _json.dumps(app_name) + '''
+IPC_PATH = ''' + _json.dumps(ipc_path) + '''
+SECURE_DIR_PATH = ''' + _json.dumps(safe_secure_dir) + ''' # Renamed to avoid conflict with os.mkdir
 
 # Try to import keyring (dependency for the service)
 try:
@@ -2678,7 +2709,7 @@ if __name__ == "__main__":
                     log.warning(f"Keyring storage failed for '{key_name}': {e_kr}")
 
             # Encrypted file storage at rest (Finding 7.1)
-            key_path = self.secure_dir / f"{key_name}.key"
+            key_path = self._safe_key_path(key_name)
 
             # Ensure the parent directory exists with correct permissions before writing
             os.makedirs(self.secure_dir, mode=0o700, exist_ok=True)
@@ -2796,15 +2827,17 @@ if __name__ == "__main__":
                         return base64.b64decode(key_data)
                     return key_data
 
-            key_path = self.secure_dir / f"{key_name}.key"
+            key_path = self._safe_key_path(key_name)
             if key_path.exists():
-                # Permission check before reading (optional, as read would fail anyway)
+                # Permission check before reading
                 if os.name == 'posix':
                     file_stat = os.stat(key_path)
-                    # Check if only owner has read access (0400 or 0600)
-                    if not (file_stat.st_mode & (stat.S_IRUSR and not (file_stat.st_mode & (stat.S_IRGRP | stat.S_IROTH)))):
-                        log.warning(f"Key file {key_path} has insecure read permissions. Expected owner-read only.")
-                        # Depending on policy, could raise error or refuse to read
+                    # Verify owner read permission and NO group/other permissions (0400/0600)
+                    if (file_stat.st_mode & 0o077) or not (file_stat.st_mode & stat.S_IRUSR):
+                        log.error(f"Key file {key_path} has insecure permissions ({oct(stat.S_IMODE(file_stat.st_mode))}); refusing to read.")
+                        raise SecurityPolicyViolationError(
+                            f"Key file {key_path} has insecure POSIX permissions (expected 0400/0600)"
+                        )
 
                 with open(key_path, 'rb') as f:
                     file_content = f.read()
@@ -2918,7 +2951,7 @@ if __name__ == "__main__":
                 success = False # If keyring was expected to have it and failed, it might be an issue
 
         try:
-            key_path = self.secure_dir / f"{key_name}.key"
+            key_path = self._safe_key_path(key_name)
             if key_path.exists():
                 from secure_memory_wiper import secure_shred_file
                 secure_shred_file(key_path, passes=3)

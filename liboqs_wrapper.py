@@ -182,7 +182,6 @@ def _ensure_liboqs_linux(repo_dir: Path) -> Optional[Path]:
         Path("/usr/local/lib/liboqs.so"),
         Path("/usr/lib/x86_64-linux-gnu/liboqs.so"),
         Path("/usr/lib/liboqs.so"),
-        Path(tempfile.gettempdir()) / "liboqs_src" / "build" / "lib" / "liboqs.so",  # nosec: B108
         repo_dir / "liboqs.so"
     ]
     # Check if a candidate already meets the 0.16.0 floor
@@ -198,18 +197,16 @@ def _ensure_liboqs_linux(repo_dir: Path) -> Optional[Path]:
 
     # Pinned hermetic build from source if native tools exist
     if shutil.which("git") and shutil.which("cmake"):
+        build_dir = None
         try:
             pin_sha = "5a1a854b0dc9f2141bdc771c555ee60c37950183"
             import tempfile
-            build_dir = Path(tempfile.gettempdir()) / "liboqs_src"  # nosec: B108
-            if not build_dir.exists():
-                subprocess.run(["git", "clone", "--depth", "1", "--branch", "0.16.0", "https://github.com/open-quantum-safe/liboqs.git", str(build_dir)], check=True, timeout=90)  # nosec: B603, B607
+            build_dir = Path(tempfile.mkdtemp(prefix="liboqs_src_"))
+            os.chmod(build_dir, 0o700)
+            subprocess.run(["git", "clone", "--depth", "1", "--branch", "0.16.0", "https://github.com/open-quantum-safe/liboqs.git", str(build_dir)], check=True, timeout=90)  # nosec: B603, B607
             res = subprocess.run(["git", "-C", str(build_dir), "rev-parse", "HEAD"], capture_output=True, text=True, check=True)  # nosec: B603, B607
             if res.stdout.strip() == pin_sha:
                 cmake_b = build_dir / "build"
-                if cmake_b.exists():
-                    shutil.rmtree(cmake_b, ignore_errors=True)
-                cmake_b.mkdir(parents=True, exist_ok=True)
                 cmake_args = [
                     "cmake", "-S", str(build_dir), "-B", str(cmake_b),
                     "-DBUILD_SHARED_LIBS=ON", "-DOQS_BUILD_ONLY_LIB=ON",
@@ -231,6 +228,9 @@ def _ensure_liboqs_linux(repo_dir: Path) -> Optional[Path]:
                     shutil.copy2(target_so, repo_dir / "liboqs.so")
         except Exception:  # nosec: B110
             pass
+        finally:
+            if build_dir is not None and build_dir.exists():
+                shutil.rmtree(build_dir, ignore_errors=True)
 
     for p in check_paths:
         if p.exists() and p.is_file():
@@ -335,15 +335,18 @@ try:
             print(f"[FAIL] {lib_name} security verification failed")
             raise ImportError(f"{lib_name} failed security verification - loading blocked")
     else:
-        # Linux (.so) or macOS (.dylib): enforce absolute path existence, regular file, and basic safety
-        if not LIBOQS_DLL_PATH.is_file():
-            raise ImportError(f"Target shared library {LIBOQS_DLL_PATH} is not a valid regular file")
-        # Ensure path is not world-writable on POSIX
+        # Linux (.so) or macOS (.dylib): enforce non-symlink regular file, safe permissions, and verifier check
+        if LIBOQS_DLL_PATH.is_symlink() or not LIBOQS_DLL_PATH.is_file():
+            raise ImportError(f"Target shared library {LIBOQS_DLL_PATH} is a symlink or not a valid regular file")
+        # Ensure path is not group/world-writable on POSIX
         if hasattr(os, 'stat'):
             st = os.stat(str(LIBOQS_DLL_PATH))
-            if hasattr(st, 'st_mode') and (st.st_mode & 0o002):
-                raise ImportError(f"FATAL: Shared library {LIBOQS_DLL_PATH} is world-writable (insecure permissions)")
-        print(f"[OK] {lib_name} file integrity and permission verification passed")
+            if hasattr(st, 'st_mode') and (st.st_mode & 0o022):
+                raise ImportError(f"FATAL: Shared library {LIBOQS_DLL_PATH} is group/world-writable (insecure permissions)")
+        from dependency_security_verifier import verify_critical_dependency
+        if not verify_critical_dependency(lib_name, str(LIBOQS_DLL_PATH)):
+            raise ImportError(f"{lib_name} failed security verification - loading blocked")
+        print(f"[OK] {lib_name} security verification passed")
 
 except DependencySecurityError as e:
     print(f"[FAIL] Native library security verification error: {e}")

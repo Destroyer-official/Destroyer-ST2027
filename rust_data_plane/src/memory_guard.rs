@@ -27,12 +27,16 @@ impl Drop for GuardedBuffer {
         // Check live border canaries against expected reference BEFORE unlocking/wiping.
         let intact = self.check_canaries();
         self.secure_wipe();
-        self.slab.zeroize();
+        self.slab.as_mut_slice().zeroize();
         self.expected_pre.zeroize();
         self.expected_post.zeroize();
+        compiler_fence(Ordering::SeqCst);
         if self.is_locked {
+            // Unlock BEFORE dropping/clearing Vec so len == total_len and OS quota is released.
             unlock_slice(&self.slab);
+            self.is_locked = false;
         }
+        self.slab.clear();
         if !intact {
             eprintln!(
                 "CRITICAL SECURITY ALERT: GuardedBuffer canary corruption detected! Memory wiped."

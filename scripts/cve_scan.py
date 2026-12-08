@@ -80,6 +80,13 @@ def _parse_args(argv=None):
         action="store_false",
         help="Exit 0 even when vulns are found (report only).",
     )
+    p.add_argument(
+        "--fail-on-error",
+        dest="fail_on_error",
+        action="store_true",
+        default=False,
+        help="Exit 1 when --online queries encounter transport errors.",
+    )
     return p.parse_args(argv)
 
 
@@ -203,6 +210,7 @@ def main(argv=None):
 
     results = []
     vuln_count = 0
+    error_count = 0
     if not args.online:
         # Offline: no network by design. Never fail on network error
         # (no request is made at all); warn only.
@@ -240,11 +248,11 @@ def main(argv=None):
                     print(f"  OK   {pin['name']}=={pin['version']}: no known vulns",
                           file=sys.stderr)
             except Exception as e:
-                # Never fail the scan on transport errors; record + warn.
+                error_count += 1
                 entry["osv_ids"] = []
                 entry["osv_query_error"] = str(e)[:200]
                 _warn(f"{pin['name']}=={pin['version']}: OSV query failed "
-                      f"({e}); treated as unknown, not a failure")
+                      f"({e}); recorded error")
             results.append(entry)
         print(f"[INFO] online scan: {len(pins)} pins, {vuln_count} with vulns, "
               f"{len(warnings)} warning(s).", file=sys.stderr)
@@ -259,6 +267,14 @@ def main(argv=None):
 
     if args.online and args.fail_on_vuln and vuln_count:
         return 1
+    if args.online and error_count:
+        try:
+            from production_gate import is_production
+            _in_prod = is_production()
+        except Exception:
+            _in_prod = False
+        if args.fail_on_error or _in_prod:
+            return 1
     return 0
 
 

@@ -4851,17 +4851,25 @@ class TLSSecureChannel:
 
             cert_pem = cert.public_bytes(serialization.Encoding.PEM)
 
-            # Save to files if not in-memory
+            # Save to files if not in-memory (refused in production mode)
             if not in_memory:
-                # Create certs directory if it doesn't exist
+                if _tls_is_production():
+                    raise SecurityError("On-disk self-signed certificate/key generation refused in P2P_PRODUCTION=1 mode")
                 os.makedirs("certs", exist_ok=True)
                 cert_path = "certs/self-signed.crt"
                 key_path = "certs/self-signed.key"
 
                 with open(cert_path, "wb") as f:
                     f.write(cert_pem)
-                with open(key_path, "wb") as f:
-                    f.write(key_pem)
+                fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    with os.fdopen(fd, "wb") as kf:
+                        kf.write(key_pem)
+                finally:
+                    try:
+                        os.chmod(key_path, 0o600)
+                    except OSError:
+                        pass
                 log.info(f"Generated self-signed certificate and key at {cert_path}, {key_path}")
 
             else:
@@ -4963,7 +4971,7 @@ class TLSSecureChannel:
             return None
 
     def _get_dane_tlsa_records(self, hostname: str, port: int = 443) -> List[Dict]:
-        """Fetches and parses TLSA records for a given hostname and port."""
+        """Fetches and parses DNSSEC-authenticated TLSA records for a given hostname and port."""
         if not HAVE_DNSPYTHON:
             return []
 
@@ -4972,6 +4980,20 @@ class TLSSecureChannel:
         try:
             log.debug(f"Querying TLSA records for: {tlsa_domain}")
             answers = dns.resolver.resolve(tlsa_domain, 'TLSA')
+            try:
+                from dns import flags as _dns_flags
+                if not (answers.response.flags & _dns_flags.AD):
+                    log.warning(
+                        "DANE: TLSA response for %s is not DNSSEC authenticated (AD flag not set). Ignoring records.",
+                        tlsa_domain,
+                    )
+                    return []
+            except Exception:
+                log.warning(
+                    "DANE: Unable to confirm DNSSEC authenticity for %s. Ignoring TLSA records.",
+                    tlsa_domain,
+                )
+                return []
             for rdata in answers:
                 records.append({
                     "usage": rdata.usage,
@@ -5342,11 +5364,13 @@ def secure_socket(socket_obj: socket.socket, is_server: bool = False,
 
 class DirectX25519KeyExchange:
     """
-    X25519 key exchange implementation.
+    X25519 key exchange implementation (lab/legacy; refused in CNSA 2.0 production).
     """
 
     def __init__(self):
         """Initialize with a new X25519 key pair."""
+        if _tls_is_production():
+            raise SecurityError("Standalone classical DirectX25519KeyExchange refused in production (requires P-384 + ML-KEM-1024)")
         self.private_key = x25519.X25519PrivateKey.generate()
         self.public_key = self.private_key.public_key()
 
@@ -5360,23 +5384,22 @@ class DirectX25519KeyExchange:
     def compute_shared_secret(self, peer_public_key_bytes: bytes) -> bytes:
         """
         Compute the shared secret with a peer's public key.
-
-        Args:
-            peer_public_key_bytes: Raw bytes of peer's public key
-
-        Returns:
-            Shared secret bytes
         """
         peer_public_key = x25519.X25519PublicKey.from_public_bytes(peer_public_key_bytes)
-        return self.private_key.exchange(peer_public_key)
+        shared = self.private_key.exchange(peer_public_key)
+        if not shared or secrets.compare_digest(shared, b"\x00" * len(shared)):
+            raise SecurityError("Rejected all-zero X25519 shared secret")
+        return shared
 
 class Ed25519Signer:
     """
-    Ed25519 signature implementation.
+    Ed25519 signature implementation (lab/legacy; refused in CNSA 2.0 production).
     """
 
     def __init__(self):
         """Initialize with a new Ed25519 key pair."""
+        if _tls_is_production():
+            raise SecurityError("Classical Ed25519Signer refused in production (CNSA 2.0 requires ML-DSA-87)")
         self.private_key = ed25519.Ed25519PrivateKey.generate()
         self.public_key = self.private_key.public_key()
 
@@ -5423,35 +5446,33 @@ class CustomCipherSuite:
     Custom cipher suite implementation combining post-quantum and classical ciphers.
     """
 
-    def __init__(self, key: bytes):
+    def __init__(self, key: bytes, salt: Optional[bytes] = None):
         """
-        Initialize with a 32-byte key.
+        Initialize with a 32-byte key and explicit domain salt.
 
         Args:
             key: 32-byte encryption key
+            salt: Explicit HKDF salt shared across peers (defaults to domain constant)
         """
         if len(key) < 32:
             raise ValueError("Key must be at least 32 bytes")
 
-        # Derive keys for each cipher using NIST SP 800-56C Rev. 2 HKDF-SHA3_512
-        salt = secrets.token_bytes(64)  # 64-byte random salt for enhanced security
+        effective_salt = salt if salt is not None else b"ST2027-CustomCipherSuite-HKDF-Salt-v2"
         hkdf = HKDF(
-            algorithm=hashes.SHA3_512(),  # Use SHA3-512 per NIST SP 800-56C
-            length=160,  # 32 bytes for AES, 32 bytes for ChaCha20, 96 bytes for Krypton
-            salt=salt,
+            algorithm=hashes.SHA3_512(),
+            length=160,
+            salt=effective_salt,
             info=b"CustomCipherSuite NIST-SP-800-56C-Rev2 Key Derivation"
         )
 
         derived_keys = hkdf.derive(key)
         self.aes_key = derived_keys[0:32]
         self.chacha_key = derived_keys[32:64]
-        self.krypton_key = derived_keys[64:160]  # Krypton requires at least 64 bytes
+        self.krypton_key = derived_keys[64:160]
 
-        # Create ciphers
         self.aes = AESGCM(self.aes_key)
         self.chacha = ChaCha20Poly1305(self.chacha_key)
 
-        # Initialize post-quantum cipher if available
         self.has_krypton = False
         if HAVE_QUANTCRYPT:
             try:
@@ -5459,7 +5480,11 @@ class CustomCipherSuite:
                 self.has_krypton = True
                 log.info("Initialized Krypton post-quantum cipher for CustomCipherSuite")
             except Exception as e:
+                if _tls_is_production():
+                    raise SecurityError(f"Post-quantum Krypton initialization failed in production: {e}") from e
                 log.warning(f"Failed to initialize Krypton cipher: {e}")
+        elif _tls_is_production():
+            raise SecurityError("Post-quantum Krypton cipher unavailable in CustomCipherSuite under production posture")
 
         # Nonce managers using counter-based approach for AEAD security
         self.aes_nonce_manager = CounterBasedNonceManager()  # 12-byte nonce (8-byte counter, 4-byte salt)
@@ -5504,7 +5529,7 @@ class CustomCipherSuite:
                 if log.isEnabledFor(logging.DEBUG):
                     log.debug("Applied triple-layer encryption with post-quantum protection")
             except Exception as e:
-                log.warning(f"Post-quantum encryption layer failed: {e}, falling back to classical encryption")
+                raise SecurityError(f"Post-quantum encryption layer failed (fail-closed): {e}") from e
 
         return ciphertext
 
@@ -5531,11 +5556,9 @@ class CustomCipherSuite:
 
         if has_krypton_layer:
             try:
-                # Extract Krypton tag and ciphertext
                 krypton_tag = data[0:160]
                 krypton_ciphertext = data[160:]
 
-                # First layer: Krypton post-quantum decryption using stateful API
                 self.krypton.begin_decryption(verif_data=krypton_tag)
                 data = self.krypton.decrypt(krypton_ciphertext)
                 self.krypton.finish_decryption()
@@ -5543,9 +5566,7 @@ class CustomCipherSuite:
                 if log.isEnabledFor(logging.DEBUG):
                     log.debug("Successfully decrypted post-quantum Krypton layer")
             except Exception as e:
-                # If Krypton decryption fails, maybe it wasn't encrypted with Krypton
-                log.warning(f"Krypton decryption failed: {e}, attempting classical-only decryption")
-                # Continue with classical decryption assuming no Krypton layer
+                raise SecurityError(f"Post-quantum Krypton decryption failed (fail-closed): {e}") from e
 
         # Extract ChaCha20-Poly1305 nonce and ciphertext
         chacha_nonce = data[0:12]
@@ -5642,791 +5663,6 @@ class SocketSelector:
         except (OSError, select.error):
             return False, False
 
-    def verify_quantum_resistance(connection):
-        """
-        Verify if a connection is using quantum-resistant cryptography.
-
-        Args:
-            connection: The TLSSecureChannel connection to check
-
-        Returns:
-            Dict with status and details of quantum resistance
-        """
-        if not isinstance(connection, TLSSecureChannel):
-            return {
-                "status": "ERROR",
-                "quantum_resistant": False,
-                "message": "Not a TLSSecureChannel connection"
-            }
-
-        session_info = connection.get_session_info()
-
-        is_quantum_resistant = session_info.get('post_quantum', False)
-        algorithm = session_info.get('pq_algorithm', 'None')
-
-        if is_quantum_resistant:
-            return {
-                "status": "OK",
-                "quantum_resistant": True,
-                "algorithm": algorithm,
-                "message": f"Connection is using quantum-resistant cryptography: {algorithm}"
-            }
-        else:
-            return {
-                "status": "WARNING",
-                "quantum_resistant": False,
-                "message": "Connection is not using quantum-resistant cryptography"
-            }
-
-    # OCSP Stapling Callback (real implementation; the old "placeholder"
-    # section label was stale and is corrected -- no-demo rule).
-    def _ocsp_stapling_callback(self, ssl_connection):
-        """
-        Callback for OCSP stapling.
-        This function will be called by OpenSSL to get an OCSP response to staple.
-        For self-signed certificates, this will generate a basic "good" response signed by the cert itself.
-
-        Wired to real verification: the generated staple is verified via
-        ca_services OCSP verification when available, else via local
-        GOOD/fresh (<=24h) checks; fail-closed in production (no staple sent
-        and CRITICAL logged when verification is unavailable/fails in prod).
-
-        Args:
-            ssl_connection: The SSLConnection object.
-        """
-        log.info("OCSP stapling callback triggered.")
-        try:
-            _cert_data = getattr(self, "certificate_data", None)
-            _key_data = getattr(self, "private_key_data", None)
-            if not _cert_data or not _key_data:
-                log.error("OCSP Stapling: Server certificate or private key data is not available.")
-                if _tls_is_production():
-                    log.critical("OCSP Stapling fail-closed in production: no cert/key for staple.")
-                return
-
-            # Load server certificate (which is also the issuer for self-signed)
-            server_cert = x509.load_pem_x509_certificate(_cert_data)
-            issuer_cert = server_cert # For self-signed
-
-            # Load private key (issuer's key for self-signed)
-            issuer_key = serialization.load_pem_private_key(
-                _key_data,
-                password=None # Assuming no password for the key
-            )
-
-            # Basic OCSP response builder
-            builder = ocsp.OCSPResponseBuilder()
-
-            # Add response for the server certificate
-            # For self-signed, the issuer_key_hash and issuer_name_hash are derived from the cert itself.
-            # NOTE: cryptography OCSP restricts issuer-hash to SHA1/224/256/384/512.
-            builder = builder.add_response(
-                cert=server_cert,
-                issuer=issuer_cert,
-                algorithm=hashes.SHA512(), # Algorithm used to hash issuer name/key
-                cert_status=ocsp.OCSPCertStatus.GOOD,
-                this_update=datetime.datetime.now(datetime.timezone.utc),
-                next_update=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=24),
-                revocation_time=None, # No revocation for a good status
-                revocation_reason=None # No reason for a good status
-            ).responder_id(
-                ocsp.OCSPResponderEncoding.NAME, issuer_cert # Responder is the issuer itself
-            )
-
-            # Sign the OCSP response
-            # The hash algorithm for signing should be strong, e.g., SHA512
-            ocsp_response = builder.sign(issuer_key, hashes.SHA512())
-
-            ocsp_der = ocsp_response.public_bytes(serialization.Encoding.DER)
-
-            # Wire to real verify: prefer ca_services OCSP verify when available.
-            verified = False
-            verify_source = "none"
-            try:
-                from ca_services import CAExchange as _CAExchange  # type: ignore
-                try:
-                    _tmp = _CAExchange.__new__(_CAExchange)
-                    _tmp.enable_ocsp_stapling = True
-                    if hasattr(_tmp, "verify_peer_ocsp_staple"):
-                        verified = bool(_tmp.verify_peer_ocsp_staple(ocsp_der))
-                        verify_source = "ca_services"
-                    else:
-                        verified = _tls_verify_ocsp_der_local(ocsp_der)
-                        verify_source = "local-fallback"
-                except Exception as e:
-                    log.debug(f"ca_services OCSP verify failed, falling back to local: {e}")
-                    verified = _tls_verify_ocsp_der_local(ocsp_der)
-                    verify_source = "local-fallback"
-            except Exception as e:
-                # ca_services unavailable: local GOOD/fresh check.
-                log.debug(f"ca_services unavailable for OCSP verify ({e}); using local check.")
-                verified = _tls_verify_ocsp_der_local(ocsp_der)
-                verify_source = "local"
-
-            if not verified:
-                if _tls_is_production():
-                    log.critical(
-                        "OCSP staple verification failed in production; fail-closed: "
-                        "no staple sent."
-                    )
-                    return
-                log.warning(
-                    f"OCSP staple self-verify failed via {verify_source} (lab-permissive); "
-                    "staple still sent with warning."
-                )
-
-            # Set the DER-encoded OCSP response for stapling
-            ssl_connection.set_ocsp_response(ocsp_der)
-            log.info(f"Successfully generated and set OCSP response for stapling (verified via {verify_source}).")
-
-        except Exception as e:
-            log.error(f"Error in OCSP stapling callback: {e}", exc_info=True)
-            # Do not call set_ocsp_response on error, so no staple is sent.
-
-    def verify_peer_ocsp_staple(self, ocsp_der: Optional[bytes], peer_cert_pem: Optional[bytes] = None) -> bool:
-        """Verify a peer's stapled OCSP response (GOOD + fresh <=24h).
-
-        Prefers ca_services OCSP verification when available, else performs a
-        local SUCCESSFUL/GOOD/freshness check. Fail-closed in production:
-        returns False (callers must reject) and logs CRITICAL when no valid
-        staple can be established; lab-permissive (warning) otherwise.
-
-        Args:
-            ocsp_der: DER-encoded stapled OCSP response (or None).
-            peer_cert_pem: Optional peer certificate (reserved for issuer checks).
-
-        Returns:
-            True only when a valid GOOD/fresh staple is verified.
-        """
-        try:
-            if not ocsp_der:
-                if _tls_ocsp_must_staple() or _tls_is_production():
-                    log.critical("OCSP Must-Staple reject: peer presented no staple.")
-                else:
-                    log.warning("OCSP staple missing (lab-permissive).")
-                return False
-            # Prefer ca_services real verify.
-            try:
-                from ca_services import CAExchange as _CAExchange  # type: ignore
-                _tmp = _CAExchange.__new__(_CAExchange)
-                _tmp.enable_ocsp_stapling = True
-                if hasattr(_tmp, "verify_peer_ocsp_staple"):
-                    ok = bool(_tmp.verify_peer_ocsp_staple(ocsp_der, peer_cert_pem))
-                    if not ok and (_tls_ocsp_must_staple() or _tls_is_production()):
-                        log.critical("OCSP Must-Staple reject: ca_services reports invalid staple.")
-                    elif not ok:
-                        log.warning("OCSP staple invalid (lab-permissive).")
-                    return ok
-            except Exception as e:
-                log.debug(f"ca_services OCSP verify unavailable ({e}); local check.")
-            ok = _tls_verify_ocsp_der_local(ocsp_der)
-            if not ok and (_tls_ocsp_must_staple() or _tls_is_production()):
-                log.critical("OCSP Must-Staple reject: staple not GOOD/fresh (<=24h).")
-            elif not ok:
-                log.warning("OCSP staple invalid (lab-permissive).")
-            return ok
-        except Exception as e:
-            log.debug(f"verify_peer_ocsp_staple error: {e}")
-            return False
-
-    def is_crl_fresh(self, last_refresh: Optional[datetime.datetime] = None) -> bool:
-        """Check CRL freshness against P2P_CRL_REFRESH_HOURS (default 24h)."""
-        try:
-            ts = last_refresh
-            if ts is None:
-                ts = getattr(self, "_crl_last_refresh", None)
-            if ts is None:
-                return False
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=datetime.timezone.utc)
-            age = datetime.datetime.now(datetime.timezone.utc) - ts
-            return age <= datetime.timedelta(hours=_tls_crl_refresh_hours())
-        except Exception:
-            return False
-
-    def enforce_crl_freshness(self, last_refresh: Optional[datetime.datetime] = None, context: str = "tls") -> bool:
-        """Enforce CRL freshness: False+CRITICAL in prod when stale, warning in lab."""
-        try:
-            if self.is_crl_fresh(last_refresh):
-                return True
-            msg = f"CRL stale (> {_tls_crl_refresh_hours():g}h, P2P_CRL_REFRESH_HOURS) in {context}."
-            if _tls_is_production():
-                log.critical(f"CRITICAL: {msg} Fail-closed reject.")
-                return False
-            log.warning(f"{msg} Lab-permissive: continuing with warning.")
-            return True
-        except Exception as e:
-            log.debug(f"CRL freshness check error: {e}")
-            return False
-
-    def _get_certificate_association_data(self, certificate_der: bytes, selector: int, matching_type: int) -> Optional[bytes]:
-        """
-        Extracts data from a certificate for DANE validation based on selector and matching type.
-
-        Args:
-            certificate_der: The peer's certificate in DER format.
-            selector: DANE selector (0 for full cert, 1 for public key).
-            matching_type: DANE matching type (0 for raw data, 1 for SHA3_512, 2 for SHA3_512).
-
-        Returns:
-            The certificate association data, or None if extraction fails.
-        """
-        if selector == 0:  # Full certificate
-            cert_data = certificate_der
-        elif selector == 1:  # SubjectPublicKeyInfo (SPKI)
-            cert_data = self._extract_spki_from_cert(certificate_der)
-        else:
-            log.warning(f"DANE: Unsupported selector type: {selector}")
-            return None
-
-        if cert_data is None:
-                return None
-
-        if matching_type == 0:  # Raw data
-            return cert_data
-        elif matching_type == 1:  # SHA3_512 hash
-            return hashlib.SHA3_512(cert_data).digest()
-        elif matching_type == 2:  # SHA3_512 hash
-            return hashlib.SHA3_512(cert_data).digest()
-        else:
-            log.warning(f"DANE: Unsupported matching type: {matching_type}")
-            return None
-
-    def _validate_certificate_with_dane(self, peer_cert_der: bytes, hostname: str) -> bool:
-        """Validate a peer's certificate using DANE TLSA records."""
-        if not self.enforce_dane_validation:
-            log.debug("DANE validation is not enforced by configuration.")
-            return True
-
-        if not HAVE_DNSPYTHON:
-            log.critical("SECURITY: dnspython library not available — DANE validation CANNOT proceed. Failing closed.")
-            return False
-
-        try:
-            tlsa_records = self._get_dane_tlsa_records(hostname, self.port)
-            if not tlsa_records:
-                log.critical(f"SECURITY: No DANE TLSA records found for {hostname}. Cannot validate certificate. Failing closed.")
-                return False
-
-            log.info(f"Found {len(tlsa_records)} DANE TLSA records for {hostname}. Performing validation.")
-
-            for record in tlsa_records:
-                usage = record['usage']
-                selector = record['selector']
-                mtype = record['mtype']
-                cert_association_data = record['data']
-
-                # We only support DANE-EE (End-Entity) with selector 0 (full cert) or 1 (SPKI)
-                if usage != 3 or selector not in [0, 1]:
-                    log.debug(f"Skipping unsupported TLSA record: usage={usage}, selector={selector}")
-                    continue
-
-                # Get the part of the certificate to be matched
-                if selector == 0:  # Full certificate
-                    data_to_hash = peer_cert_der
-                elif selector == 1:  # SubjectPublicKeyInfo
-                    data_to_hash = self._extract_spki_from_cert(peer_cert_der)
-                else:
-                    continue
-
-                if not data_to_hash:
-                    log.warning(f"Could not extract data for selector {selector} from peer certificate.")
-                    continue
-
-                # Hash the data based on the matching type (RFC 6698 TLSA)
-                if mtype == 0: # Full content, no hash
-                    hashed_data = data_to_hash
-                elif mtype == 1: # SHA-256 (RFC 6698 mtype 1)
-                    hashed_data = hashlib.sha256(data_to_hash).digest()
-                elif mtype == 2: # SHA-512 (RFC 6698 mtype 2)
-                    hashed_data = hashlib.sha512(data_to_hash).digest()
-                else:
-                    log.debug(f"Skipping unsupported TLSA matching type: {mtype}")
-                    continue
-
-                # Compare the computed hash with the record's data
-                if ConstantTime.compare(hashed_data, cert_association_data):
-                    log.info(f"DANE validation successful for {hostname} with TLSA record {usage} {selector} {mtype}.")
-                    return True
-
-            log.warning(f"DANE validation failed for {hostname}. No matching TLSA records found for the provided certificate.")
-            return False
-
-        except Exception as e:
-            log.error(f"An unexpected error occurred during DANE validation for {hostname}: {e}")
-            return False # Fail closed on any error
-
-    def _extract_spki_from_cert(self, cert_der: bytes) -> Optional[bytes]:
-        """
-        Extract the Subject Public Key Info (SPKI) from a certificate.
-
-        Args:
-            cert_der: Certificate in DER format
-
-        Returns:
-            SPKI bytes or None if extraction failed
-        """
-        try:
-            from cryptography import x509
-            from cryptography.hazmat.backends import default_backend
-
-            cert = x509.load_der_x509_certificate(cert_der, default_backend())
-            public_key = cert.public_key()
-            public_bytes = public_key.public_bytes(
-                encoding=serialization.Encoding.DER,
-                format=serialization.PublicFormat.SubjectPublicKeyInfo
-            )
-            return public_bytes
-        except Exception as e:
-            log.error(f"Failed to extract SPKI from certificate: {e}")
-            return None
-
-    def _get_dane_tlsa_records(self, hostname: str, port: int = 443) -> List[Dict]:
-        """Retrieve DANE TLSA records for a given hostname."""
-        # This implementation requires the 'dns' module from 'dnspython'
-        try:
-            import dns.resolver
-            import dns.rdatatype
-
-            tlsa_query = f"_{port}._tcp.{hostname}"
-
-            # Format the TLSA query name: _port._tcp.hostname
-            query_name = f"_{port}._tcp.{hostname}"
-
-            # Query for TLSA records
-            answers = dns.resolver.resolve(query_name, 'TLSA')
-
-            # Ensure the DNS response is authenticated via DNSSEC (AD flag).
-            try:
-                from dns import flags as _dns_flags  # local alias to avoid polluting namespace
-                if not (answers.response.flags & _dns_flags.AD):
-                    log.warning(
-                        "DANE: TLSA response for %s is not DNSSEC authenticated (AD flag not set). Ignoring records.",
-                        query_name,
-                    )
-                    return []
-            except Exception:
-                # Safety: if we cannot determine DNSSEC status, assume untrusted.
-                log.warning(
-                    "DANE: Unable to confirm DNSSEC authenticity for %s. Ignoring TLSA records.",
-                    query_name,
-                )
-                return []
-
-            tlsa_records = []
-            for rdata in answers:
-                tlsa_record = {
-                    'usage': rdata.usage,
-                    'selector': rdata.selector,
-                    'matching_type': rdata.mtype,
-                    'certificate_association': rdata.cert,
-                }
-                tlsa_records.append(tlsa_record)
-
-            return tlsa_records
-
-        except ImportError:
-            log.error("dnspython module not installed, cannot fetch DANE TLSA records")
-            return []
-        except Exception as e:
-            log.error(f"Error fetching DANE TLSA records: {e}")
-            return []
-
-    def connect(self, host: str, port: int) -> bool:
-        """
-        Connect to a TLS server
-
-        Args:
-            host: The hostname to connect to
-            port: The port to connect to
-
-        Returns:
-            True if connection was successful, False otherwise
-        """
-        try:
-            # Check if we need to authenticate first
-            if self.require_authentication:
-                status = self.check_authentication_status()
-                if not status:
-                    log.warning("Authentication failed, unable to connect")
-                    return False
-
-            # Create a new socket
-            self.raw_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-
-            # Check if socket is non-blocking
-            is_nonblocking = self.raw_socket.getblocking() == False
-
-            # Connect to the server
-            log.info(f"Connecting to {host}:{port}")
-            self.raw_socket.connect((host, port))
-
-            # Create client context
-            context = self._create_client_context()
-
-            # Wrap with SSL
-            self.ssl_socket = context.wrap_socket(
-                self.raw_socket,
-                server_hostname=host,
-                do_handshake_on_connect=not is_nonblocking
-            )
-
-            # For non-blocking sockets, handshake needs to be done manually later
-            if is_nonblocking:
-                log.info("Non-blocking socket detected, handshake will be performed later")
-                self.handshake_complete = False
-            else:
-                self.handshake_complete = True
-
-                # Log TLS version and cipher
-                version = self.ssl_socket.version()
-                if version != "TLSv1.3":
-                    log.error(f"SECURITY ALERT: Connected with {version} instead of TLS 1.3")
-                    self.close()
-                    raise ssl.SSLError(f"TLS version downgrade detected: {version} (TLS 1.3 required)")
-                else:
-                    log.info(f"Connected using TLS 1.3")
-
-                cipher = self.ssl_socket.cipher()
-                log.info(f"Using cipher: {cipher[0]}")
-
-                # Send authentication if required
-                if self.require_authentication:
-                    auth_sent = self.send_authentication()
-                    if not auth_sent:
-                        log.error("Failed to send authentication")
-                        self.close()
-                        return False
-
-            return True
-
-        except ssl.SSLError as e:
-            log.error(f"SSL error during connection: {e}")
-            self.close()
-            return False
-
-        except Exception as e:
-            log.error(f"Error during connection: {e}")
-            self.close()
-            return False
-
-    def _secure_wipe_memory(self, data_bytes: Optional[Union[bytes, bytearray]], description: str):
-        """
-        Securely wipes a mutable bytearray object in-place using memset and attempts to pin memory.
-        If an immutable bytes object is passed, logs a warning and does not wipe it,
-        as immutable objects cannot be changed in-place. The caller is responsible
-        for managing the lifecycle of immutable bytes objects.
-        Logs a warning if data_bytes is None or empty.
-        """
-        if not data_bytes:
-            log.debug(f"No data to wipe for {description} (data is None/empty).")
-            return
-
-        if isinstance(data_bytes, bytes) and not isinstance(data_bytes, bytearray):
-            log.warning(f"_secure_wipe_memory: {description} is an immutable bytes object. Cannot wipe in-place. "
-                           f"The original bytes object remains in memory until garbage collected. "
-                           f"Ensure no references to the original object are retained if it contained sensitive data.")
-            return
-
-        if not isinstance(data_bytes, bytearray):
-            log.error(f"_secure_wipe_memory: {description} is not a bytearray. Cannot wipe. Type: {type(data_bytes)}")
-            return
-
-        key_len = len(data_bytes)
-        if key_len == 0:
-            log.debug(f"Zero length bytearray for {description}, no wipe needed.")
-            return
-
-        locked_address = None
-        locked_length = 0
-        locked_platform_type = None # To store if it's 'Windows' or 'POSIX' for unlocking
-        memory_pinned = False
-
-        try:
-            # 1. Attempt to pin memory
-            current_os = platform.system()
-            if key_len > 0:
-                try:
-                    address = ctypes.addressof(ctypes.c_byte.from_buffer(data_bytes))
-                    if current_os == "Windows":
-                        if ctypes.windll.kernel32.VirtualLock(ctypes.c_void_p(address), ctypes.c_size_t(key_len)):
-                            locked_address, locked_length, locked_platform_type = address, key_len, "Windows"
-                            memory_pinned = True
-                            log.debug(f"_secure_wipe_memory: VirtualLock successful for {description}.")
-                        else:
-                            log.warning(f"_secure_wipe_memory: VirtualLock failed for {description}. Error: {ctypes.get_last_error()}")
-                    elif current_os in ["Linux", "Darwin"]:
-                        libc = ctypes.CDLL(None) # Auto-finds libc
-                        if libc.mlock(ctypes.c_void_p(address), ctypes.c_size_t(key_len)) == 0:
-                            locked_address, locked_length, locked_platform_type = address, key_len, "POSIX"
-                            memory_pinned = True
-                            log.debug(f"_secure_wipe_memory: mlock successful for {description}.")
-                        else:
-                            errno = ctypes.get_errno()
-                            log.warning(f"_secure_wipe_memory: mlock failed for {description}. Errno: {errno} ({os.strerror(errno)})")
-                    else:
-                        log.info(f"_secure_wipe_memory: Memory pinning not supported on this platform ({current_os}) for {description}.")
-                except Exception as e_pin:
-                    log.error(f"_secure_wipe_memory: Exception during memory pinning for {description}: {e_pin}")
-
-            # 2. Zeroize memory (memset)
-            ctypes.memset(ctypes.addressof(ctypes.c_byte.from_buffer(data_bytes)), 0, key_len)
-            log.debug(f"Securely zeroized {key_len} bytes for: {description} (bytearray). Memory pinned: {memory_pinned}")
-
-        except Exception as e_wipe:
-            log.error(f"Failed to zeroize memory for {description} (bytearray) using ctypes: {e_wipe}", exc_info=True)
-            # Fallback manual overwrite
-            try:
-                for i in range(key_len):
-                    data_bytes[i] = 0
-                log.debug(f"Fallback manual overwrite for {description} (bytearray) completed. Memory pinned: {memory_pinned}")
-            except Exception as e_fallback:
-                log.error(f"Fallback manual overwrite for {description} (bytearray) also failed: {e_fallback}")
-        finally:
-            # 3. Unpin memory if it was locked
-            if locked_address and locked_length > 0:
-                try:
-                    if locked_platform_type == "Windows":
-                        if not ctypes.windll.kernel32.VirtualUnlock(ctypes.c_void_p(locked_address), ctypes.c_size_t(locked_length)):
-                            log.warning(f"_secure_wipe_memory: VirtualUnlock failed for {description}. Error: {ctypes.get_last_error()}")
-                    elif locked_platform_type == "POSIX":
-                        libc = ctypes.CDLL(None)
-                        if libc.munlock(ctypes.c_void_p(locked_address), ctypes.c_size_t(locked_length)) != 0:
-                            errno = ctypes.get_errno()
-                            log.warning(f"_secure_wipe_memory: munlock failed for {description}. Errno: {errno} ({os.strerror(errno)})")
-                except Exception as e_unpin:
-                    log.error(f"_secure_wipe_memory: Exception during memory unpinning for {description}: {e_unpin}")
-
-            gc.collect() # Suggest garbage collection
-
-    def _create_client_context(self):
-        """Create an SSL context for client-side TLS connections with enhanced security."""
-        # PROTOCOL_TLS_CLIENT requires OpenSSL 1.1.0g+ or LibreSSL 2.9.1+
-        # PROTOCOL_TLS is deprecated but more general for older versions.
-        # We aim for TLS 1.3, so PROTOCOL_TLS_CLIENT is appropriate.
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-
-        # A-11 (2026-10-16): TLS 1.3 ciphersuites cannot be pinned via
-        # SSLContext.set_ciphers() (pre-1.3 list only; TLS 1.3 names raise
-        # "No cipher can be selected"). Pin the protocol version instead and
-        # record PQ posture from the empirical hybrid-group probe; the
-        # negotiated suite is gated post-handshake where a suite gate exists.
-        try:
-            if hasattr(context, 'minimum_version') and hasattr(ssl, 'TLSVersion'):
-                context.minimum_version = ssl.TLSVersion.TLSv1_3
-                context.maximum_version = ssl.TLSVersion.TLSv1_3
-        except Exception as e:
-            log.warning(f"TLS 1.3 version pin failed: {e}")
-        self.using_pq_ciphers = bool(getattr(self, 'enable_pq_kem', False)) and tls13_client_offers_hybrid_group()
-        context._pq_enabled = self.using_pq_ciphers
-        if log.isEnabledFor(logging.DEBUG):
-            log.debug(f"Client TLS 1.3 posture: pq_kex_offered={self.using_pq_ciphers}")
-
-        # Set options for security
-        if not (hasattr(context, 'minimum_version') and hasattr(ssl, 'TLSVersion')):
-            context.options |= ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1 | ssl.OP_NO_TLSv1_2 # Require TLS 1.3 effectively
-        context.options |= ssl.OP_NO_COMPRESSION
-        context.options |= ssl.OP_SINGLE_DH_USE
-        context.options |= ssl.OP_SINGLE_ECDH_USE
-        # Consider ssl.OP_NO_RENEGOTIATION if issues arise, though secure renegotiation is preferred.
-
-        # Post-quantum groups (curves) for key exchange
-        # NOTE (verified 2026-09-29): CPython's ssl has NEITHER set_groups NOR
-        # set_ecdh_curves, so this block never executes on CPython — TLS 1.3
-        # groups ride build defaults. Kept for non-CPython TLS stacks only.
-        if self.enable_pq_kem and hasattr(context, 'set_ecdh_curves'): # OpenSSL 1.1.1+
-            try:
-                # Correct method for setting groups in OpenSSL 1.1.1+ for TLS 1.3 is set_groups
-                # set_ecdh_curves is for older TLS versions or specific elliptic curve context setup.
-                if hasattr(context, 'set_groups'):
-                    context.set_groups(self.HYBRID_PQ_GROUPS)
-                    log.info(f"Client KEM groups set to: {self.HYBRID_PQ_GROUPS}")
-                else: # Fallback for slightly older OpenSSL 1.1.1 versions that might only have set_ecdh_curves for this
-                    context.set_ecdh_curves(self.HYBRID_PQ_GROUPS)
-                    log.info(f"Client elliptic curve groups set to: {self.HYBRID_PQ_GROUPS}")
-            except Exception as e:
-                log.critical(f"FATAL: Failed to set post-quantum key exchange groups for client: {e}")
-                raise TlsChannelException(f"Cannot establish secure client connection without proper PQ groups: {e}")
-
-        # Load private key if specified (for client certificate authentication)
-        if self.cert_path and self.key_path: # Check if paths for client cert/key are provided
-            try:
-                if self.in_memory_only and self.private_key_data and self.certificate_data:
-                    # Client is using an in-memory cert and key to authenticate itself
-                    context.load_pem_private_key(self.private_key_data, password=None)
-                    self._secure_wipe_memory(self.private_key_data, "in-memory client private key data")
-                    self.private_key_data = None
-
-                    temp_cert_file_client = None
-                    try:
-                        with tempfile.NamedTemporaryFile(delete=False, mode='wb') as tmp_cert:
-                            tmp_cert.write(self.certificate_data)
-                            temp_cert_file_client = tmp_cert.name
-                        context.load_cert_chain(certfile=temp_cert_file_client)
-                    finally:
-                        if temp_cert_file_client and os.path.exists(temp_cert_file_client):
-                            from secure_memory_wiper import secure_shred_file
-                            secure_shred_file(temp_cert_file_client, passes=3)
-                        log.info("Loaded in-memory client certificate and wiped private key.")
-
-                elif not self.in_memory_only and os.path.exists(self.key_path) and os.path.exists(self.cert_path):
-                    context.load_cert_chain(certfile=self.cert_path, keyfile=self.key_path)
-                    log.info(f"Loaded client certificate and key from disk: {self.cert_path}, {self.key_path}")
-                # else: Client not configured to use a certificate to authenticate itself.
-            except Exception as e:
-                log.critical(f"FATAL: Failed to load client certificate/key for client authentication: {e}", exc_info=True)
-                raise TlsChannelException(f"Cannot perform client authentication: {e}")
-
-        # Configure server certificate verification
-        if self.verify_certs:
-            if self.ca_path and os.path.exists(self.ca_path):
-                context.verify_mode = ssl.CERT_REQUIRED
-                context.check_hostname = True
-                context.load_verify_locations(self.ca_path)
-                log.info(f"Server certificate verification enabled using CA: {self.ca_path}")
-            elif self.ca_path and not os.path.exists(self.ca_path):
-                log.error(f"CA path {self.ca_path} specified for server cert verification, but file does not exist. Falling back to default CAs.")
-                context.verify_mode = ssl.CERT_REQUIRED
-                context.check_hostname = True
-                context.load_default_certs(ssl.Purpose.SERVER_AUTH)
-                log.info("Server certificate verification enabled using default system CAs (specified CA not found).")
-            else: # No specific CA path, use system default CAs
-                context.verify_mode = ssl.CERT_REQUIRED
-                context.check_hostname = True
-                context.load_default_certs(ssl.Purpose.SERVER_AUTH)
-                log.info("Server certificate verification enabled using default system CAs.")
-        else:
-            log.critical("SECURITY VIOLATION: Disabling server certificate verification is prohibited.")
-            raise SecurityError("Disabling server certificate verification (CERT_NONE) is strictly prohibited under military fail-closed policy.")
-
-        # OCSP Must-Staple callback configuration for client
-        if hasattr(context, 'stapled_ocsp_response_cb') and self.ocsp_stapling:
-            context.stapled_ocsp_response_cb = self._ocsp_stapling_callback
-            log.debug("OCSP Must-Staple callback configured for client context.")
-
-        return context
-
-    def _create_server_context(self) -> ssl.SSLContext:
-        """Create an SSL context for server-side TLS connections with NIST Level 5 quantum-resistant security per FIPS 203/205."""
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-
-        # STRICT ENFORCEMENT: TLS 1.3 ONLY
-        # Set TLS 1.3 as both minimum and maximum version
-        try:
-            if hasattr(context, 'minimum_version') and hasattr(ssl, 'TLSVersion'):
-                context.minimum_version = ssl.TLSVersion.TLSv1_3
-                context.maximum_version = ssl.TLSVersion.TLSv1_3
-                log.info("Server: TLS 1.3 explicitly set as both minimum and maximum version")
-            else:
-                context.options |= ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1 | ssl.OP_NO_TLSv1_2 | ssl.OP_NO_SSLv2 | ssl.OP_NO_SSLv3
-
-            log.info("Server: ENFORCED TLS 1.3 only policy - all older versions and fallbacks disabled")
-        except Exception as e:
-            log.error(f"Error enforcing TLS 1.3 for server: {e}")
-            # Continue with existing context but apply minimum security options on legacy runtimes
-            if not hasattr(context, 'minimum_version'):
-                context.options |= ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1 | ssl.OP_NO_TLSv1_2 | ssl.OP_NO_SSLv2 | ssl.OP_NO_SSLv3
-
-        # A-11 (2026-10-16): see client builder — TLS 1.3 suites are not
-        # selectable via set_ciphers(); version pin above enforces TLS 1.3
-        # and PQ KEX posture comes from the empirical hybrid-group probe.
-        self.using_pq_ciphers = bool(getattr(self, 'enable_pq_kem', False)) and tls13_client_offers_hybrid_group()
-        context._pq_enabled = self.using_pq_ciphers
-        if log.isEnabledFor(logging.DEBUG):
-            log.debug(f"Server TLS 1.3 posture: pq_kex_offered={self.using_pq_ciphers}")
-
-        if not (hasattr(context, 'minimum_version') and hasattr(ssl, 'TLSVersion')):
-            context.options |= ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1 | ssl.OP_NO_TLSv1_2
-        context.options |= ssl.OP_NO_COMPRESSION
-        context.options |= ssl.OP_SINGLE_DH_USE
-        context.options |= ssl.OP_SINGLE_ECDH_USE
-
-        # Post-quantum groups for key exchange
-        # NOTE (verified 2026-09-29): dead branch on CPython (no set_ecdh_curves
-        # / set_groups on ssl.SSLContext). Kept for non-CPython TLS stacks only.
-        if self.enable_pq_kem and hasattr(context, 'set_ecdh_curves'): # OpenSSL 1.1.1+
-            try:
-                if hasattr(context, 'set_groups'):
-                    context.set_groups(self.HYBRID_PQ_GROUPS)
-                    log.info(f"Server KEM groups set to: {self.HYBRID_PQ_GROUPS}")
-                else:
-                    context.set_ecdh_curves(self.HYBRID_PQ_GROUPS)
-                    log.info(f"Server elliptic curve groups set to: {self.HYBRID_PQ_GROUPS}")
-            except Exception as e:
-                log.error(f"Failed to set post-quantum key exchange groups for server: {e}")
-
-        # Ensure cert and key are available, generate if necessary
-        if self.in_memory_only or \
-           not self.cert_path or not self.key_path or \
-           (not os.path.exists(self.cert_path) or not os.path.exists(self.key_path)):
-            if not self.in_memory_only:
-                 log.info("Certificate or key file not found or not specified for disk mode. Generating default self-signed certificate.")
-            self._create_default_certificates() # Populates self.private_key_data and self.certificate_data
-
-        # Load certificates for the server
-        try:
-            if self.in_memory_only and self.private_key_data and self.certificate_data:
-                context.load_pem_private_key(self.private_key_data, password=None)
-                self._secure_wipe_memory(self.private_key_data, "in-memory server private key data")
-                self.private_key_data = None
-
-                temp_cert_file_server = None
-                try:
-                    with tempfile.NamedTemporaryFile(delete=False, mode='wb') as tmp_cert:
-                        tmp_cert.write(self.certificate_data)
-                        temp_cert_file_server = tmp_cert.name
-                    context.load_cert_chain(certfile=temp_cert_file_server)
-                finally:
-                    if temp_cert_file_server and os.path.exists(temp_cert_file_server):
-                        from secure_memory_wiper import secure_shred_file
-                        secure_shred_file(temp_cert_file_server, passes=3)
-                    log.info("Loaded in-memory server certificate and wiped private key.")
-
-            elif not self.in_memory_only and self.cert_path and self.key_path and os.path.exists(self.cert_path) and os.path.exists(self.key_path):
-                context.load_cert_chain(certfile=self.cert_path, keyfile=self.key_path)
-                log.info(f"Loaded server certificates from disk: {self.cert_path}")
-            else:
-                # This path should ideally not be hit if _create_default_certificates works or paths are valid for disk mode.
-                # If we are in_memory_only and private_key_data is None here, _create_default_certificates failed.
-                missing_reason = "files not found on disk" if not self.in_memory_only else "in-memory data not generated"
-                log.critical(f"Server certificate and key could not be loaded ({missing_reason}). Cannot create server context.")
-                raise TlsChannelException(f"Server certificate/key material unavailable ({missing_reason}).")
-
-        except Exception as e:
-            log.critical(f"CRITICAL: Failed to load or establish server certificates: {e}", exc_info=True)
-            raise TlsChannelException(f"Failed to load/establish server certificates: {e}") from e
-
-        # Configure client certificate verification (mutual TLS) per RFC 8446 Section 4.4.2
-        if self.verify_certs: # In server context, verify_certs means require and verify client cert
-            context.verify_mode = ssl.CERT_REQUIRED  # Always require client certificates
-
-            if self.ca_path and os.path.exists(self.ca_path):
-                # Load specific CA certificate
-                context.load_verify_locations(self.ca_path)
-                log.info(f"Client certificate verification REQUIRED using CA: {self.ca_path}")
-            else:
-                # Load system CAs as fallback when no specific CA is provided
-                try:
-                    context.load_default_certs(purpose=ssl.Purpose.CLIENT_AUTH)
-                    log.info("Client certificate verification REQUIRED using system CA store")
-                except Exception as e:
-                    log.error(f"Failed to load system CA certificates: {e}")
-                    log.warning("Client certificates will be required but not properly verified due to CA loading failure")
-
-            # Set verification flags if available for stricter checking
-            if hasattr(context, 'verify_flags'):
-                context.verify_flags = ssl.VERIFY_X509_STRICT | ssl.VERIFY_X509_TRUSTED_FIRST
-                log.info("Strict X.509 verification enabled for client certificates")
-        else:
-            log.critical("SECURITY VIOLATION: Disabling client certificate verification on mTLS server is prohibited.")
-            raise SecurityError("Disabling client certificate verification (CERT_NONE) on TLS server is strictly prohibited under mTLS policy.")
-
-        # Enable OCSP Must-Staple for server
-        if self.ocsp_stapling:
-            context.ocsp_stapling_cb = self._ocsp_stapling_callback
-            log.debug("OCSP Must-Staple callback configured for server context.")
-
-        return context
 
 class CounterBasedNonceManager:
     """
@@ -6550,127 +5786,6 @@ class CounterBasedNonceManager:
         max_counter = (2 ** (self.counter_size * 8)) - 1
         return self.counter > (max_counter // 100)
 
-    def verify_certificate_fingerprint(self, ssl_socket, server_hostname=None):
-        """
-        Verify the server certificate fingerprint against pinned fingerprints.
-
-        Args:
-            ssl_socket: The SSL socket with the peer certificate
-            server_hostname: The hostname to verify (for SNI)
-
-        Returns:
-            True if verification passes, False otherwise
-
-        Raises:
-            ssl.SSLError: If certificate pinning is enabled and verification fails
-        """
-        if not hasattr(self, 'certificate_pinning') or not self.certificate_pinning:
-            # No certificate pinning configured, nothing to check
-            return True
-
-        # Get the peer certificate in DER format
-        try:
-            der_cert = ssl_socket.getpeercert(binary_form=True)
-            if not der_cert:
-                log.error("No peer certificate available")
-                raise ssl.SSLError("Certificate verification failed: No peer certificate")
-
-            # Calculate SHA3_512 fingerprint
-            import hashlib
-            actual_fingerprint = hashlib.sha3_512(der_cert).hexdigest()
-            log.debug(f"Peer certificate fingerprint: {actual_fingerprint}")
-
-            # Check if we have a fingerprint for this hostname
-            hostname = server_hostname or ssl_socket.server_hostname or '*'
-            expected_fingerprint = None
-
-            # Try exact hostname match first
-            if hostname in self.certificate_pinning:
-                expected_fingerprint = self.certificate_pinning[hostname]
-            # Try wildcard match
-            elif '*' in self.certificate_pinning:
-                expected_fingerprint = self.certificate_pinning['*']
-
-            # If we have an expected fingerprint, verify it
-            if expected_fingerprint:
-                if ConstantTime.compare(actual_fingerprint.lower(), expected_fingerprint.lower()):
-                    log.info(f"Certificate fingerprint verification passed for {hostname}")
-                    return True
-                else:
-                    log.critical(f"SECURITY ALERT: Certificate fingerprint mismatch for {hostname}! Expected {expected_fingerprint}, got {actual_fingerprint}")
-                    raise ssl.SSLError(f"Certificate fingerprint verification failed for {hostname}")
-            else:
-                log.warning(f"No pinned certificate fingerprint found for {hostname}")
-                # If enforce_dane_validation is True, we should fail if no fingerprint is found
-                if hasattr(self, 'enforce_dane_validation') and self.enforce_dane_validation:
-                    raise ssl.SSLError(f"No pinned certificate fingerprint found for {hostname} and enforce_dane_validation is enabled")
-
-        except ssl.SSLError:
-            # Re-raise SSL errors
-            raise
-        except Exception as e:
-            log.error(f"Error during certificate fingerprint verification: {e}")
-            if hasattr(self, 'enforce_dane_validation') and self.enforce_dane_validation:
-                raise ssl.SSLError(f"Certificate fingerprint verification failed: {e}")
-
-        return True
-
-    def wrap_socket_client(self, sock: socket.socket, server_hostname: str = None) -> ssl.SSLSocket:
-        """
-        Wraps an existing socket with TLS as a client.
-
-        Args:
-            sock: The socket to wrap
-            server_hostname: The server hostname for SNI
-
-        Returns:
-            The wrapped SSL socket
-        """
-        try:
-            # Create client context
-            context = self._create_client_context()
-
-            # Check if socket is non-blocking
-            is_nonblocking = sock.getblocking() == False
-
-            # Wrap with SSL, handling non-blocking sockets correctly
-            self.ssl_socket = context.wrap_socket(
-                sock,
-                server_hostname=server_hostname,
-                do_handshake_on_connect=not is_nonblocking
-            )
-
-            # For non-blocking sockets, handshake will be done manually later
-            if is_nonblocking:
-                log.info("Non-blocking socket detected, handshake will be performed later")
-                self.handshake_complete = False
-            else:
-                self.handshake_complete = True
-
-                # Log TLS version and cipher used
-                version = self.ssl_socket.version()
-                if version != "TLSv1.3":
-                    log.error(f"SECURITY ALERT: Connected with {version} instead of TLS 1.3")
-                    raise ssl.SSLError(f"TLS version downgrade detected: {version} (TLS 1.3 required)")
-                else:
-                    log.info(f"Connected using TLS 1.3")
-
-                cipher = self.ssl_socket.cipher()
-                log.info(f"Using cipher: {cipher[0]}")
-
-                # Verify certificate fingerprint (certificate pinning)
-                self.verify_certificate_fingerprint(self.ssl_socket, server_hostname)
-
-            return self.ssl_socket
-
-        except ssl.SSLError as e:
-            log.error(f"SSL error during client wrapping: {e}")
-            raise
-
-        except Exception as e:
-            log.error(f"Error during client wrapping: {e}")
-            raise
-
 def constant_time_compare(a: bytes, b: bytes) -> bool:
     """
     Compare two byte strings in constant time to prevent timing attacks.
@@ -6715,9 +5830,9 @@ class SideChannelProtection:
     @staticmethod
     def add_timing_jitter():
         """
-        Add timing jitter to mask operation duration.
+        Add 1-5ms timing jitter to mask operation duration.
         """
-        jitter_amount = secrets.randbelow(5) + 1 / 1000.0
+        jitter_amount = (secrets.randbelow(5) + 1) / 1000.0
         time.sleep(jitter_amount)
 
     @staticmethod
@@ -6754,41 +5869,24 @@ class SideChannelProtection:
     @staticmethod
     def secure_unpad_data(data: bytes) -> bytes:
         """
-        Remove padding in a way that doesn't leak timing information.
-
-        Args:
-            data: Padded data
-
-        Returns:
-            Unpadded data
+        Remove PKCS#7 padding in constant time without leaking padding oracle timing.
         """
         if not data:
-            return data
+            raise ValueError("Cannot unpad empty data")
 
-        # Get the padding value (last byte indicates padding length)
         pad_value = data[-1]
+        in_range = int(1 <= pad_value <= len(data))
 
-        if pad_value > len(data):
-            # Invalid padding, but process it in constant time anyway
-            # to prevent padding oracle attacks
-            return data
+        bad = 0 if in_range else 1
+        scan_len = pad_value if in_range else 1
+        for i in range(1, min(len(data), 256) + 1):
+            is_pad_pos = 1 if i <= scan_len else 0
+            mismatch = 1 if data[-i] != pad_value else 0
+            bad |= (is_pad_pos & mismatch)
 
-        # Verify all padding bytes in constant time
-        valid_padding = True
-        for i in range(1, pad_value + 1):
-            if i <= len(data) and data[-i] != pad_value:
-                # Don't return early - must check all bytes in constant time
-                valid_padding = False
-
-        # In constant time, either return the unpadded data or the original
-        # This prevents timing attacks based on whether padding was valid
-        if valid_padding:
-            return data[:-pad_value]
-        else:
-            # For invalid padding, a real system would typically raise an
-            # exception, but we need to do so without leaking timing information
-            # In production, this would be handled securely
-            return data
+        if bad != 0:
+            raise ValueError("Invalid padding")
+        return data[:-pad_value]
 
 # Apply side-channel protection to the XChaCha20Poly1305 class
 original_xchacha_encrypt = XChaCha20Poly1305.encrypt
@@ -7027,7 +6125,9 @@ class EndpointAuthenticationManager:
         tls_logger.info("Mutual TLS authentication enabled")
 
     def disable_mutual_authentication(self) -> None:
-        """Disable mutual TLS authentication."""
+        """Disable mutual TLS authentication (refused in production mode)."""
+        if _tls_is_production():
+            raise SecurityError("Mutual TLS authentication cannot be disabled in P2P_PRODUCTION=1 mode")
         self.mutual_auth_enabled = False
         tls_logger.warning("Mutual TLS authentication disabled")
 
@@ -7092,6 +6192,9 @@ class EndpointAuthenticationManager:
                         tls_logger.warning("Certificate failed CA trust verification")
                         return False
                 else:
+                    if _tls_is_production():
+                        tls_logger.error("Production mode requires an active CA service; rejecting unverified cert fail-closed")
+                        return False
                     tls_logger.warning(
                         "No CA service configured; chain trust deferred to "
                         "pinning/DANE/TOFU continuity (TOFU mode)")
@@ -7131,15 +6234,17 @@ class EndpointAuthenticationManager:
 
             from cryptography.hazmat.primitives.asymmetric import ed25519, ec, padding
             from cryptography.hazmat.primitives import hashes
+            _prod = _tls_is_production()
+            _allow_legacy = False if _prod else is_env_true("P2P_ALLOW_LEGACY_CERTS")
             if isinstance(pubkey, ed25519.Ed25519PublicKey):
+                if _prod:
+                    tls_logger.critical("Classical Ed25519 identity proof refused in production (CNSA 2.0 requires ML-DSA-87)")
+                    return False
                 pubkey.verify(sig, data)
                 return True
             # 2026-09-18 production-grade: CNSA 2.0 mandates ML-DSA-87;
             # classical EC/RSA identity proofs are legacy interop only.
             # Fail-closed in production unless explicitly allowed for migration.
-            import os as _os
-            _prod = _tls_is_production()
-            _allow_legacy = False if _prod else is_env_true("P2P_ALLOW_LEGACY_CERTS")
             if isinstance(pubkey, ec.EllipticCurvePublicKey):
                 if _prod or not _allow_legacy:
                     tls_logger.critical("Legacy EC identity proof refused (CNSA 2.0 requires ML-DSA-87 / Ed25519)")

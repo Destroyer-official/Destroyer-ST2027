@@ -26,7 +26,7 @@ use curve25519_dalek::{
 use sha2::{Digest as Sha2Digest, Sha512};
 use sha3::Sha3_256;
 use subtle::ConstantTimeEq;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::policy::CoreError;
 
@@ -147,7 +147,8 @@ pub struct TacticalIdentityRecord {
 }
 
 impl TacticalIdentityRecord {
-    /// Computes canonical leaf commitment hash (legacy/compatibility API).
+    /// Generates an independent CSPRNG-backed Ristretto255 ring secret key.
+    /// Never derive ring secrets deterministically from public identity metadata.
     pub fn leaf_hash(&self) -> [u8; 32] {
         let mut hasher = Sha3_256::new();
         hasher.update(DOMAIN_LEAF);
@@ -159,22 +160,46 @@ impl TacticalIdentityRecord {
         hasher.update(self.public_key_fingerprint);
         hasher.finalize().into()
     }
+}
 
-    fn derive_ring_secret(&self) -> Result<Scalar, CoreError> {
-        if crate::policy::is_production_env() {
-            return Err(CoreError::AuthRequired);
+/// CSPRNG-backed private Ristretto255 bLSAG ring signing seed (32 bytes, zeroized on drop).
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct RingSecretKey {
+    seed: [u8; 32],
+}
+
+impl RingSecretKey {
+    /// Generates a fresh 256-bit OS-CSPRNG ring secret seed yielding a non-zero scalar.
+    pub fn generate() -> Result<Self, CoreError> {
+        for _ in 0..16 {
+            let mut seed = [0u8; 32];
+            getrandom::fill(&mut seed).map_err(|_| CoreError::OsRandom)?;
+            let candidate = Self { seed };
+            seed.zeroize();
+            if candidate.scalar().is_ok() {
+                return Ok(candidate);
+            }
         }
-        if !(CLEARANCE_UNCLASSIFIED..=CLEARANCE_TOP_SECRET_SCI_NC3).contains(&self.clearance_level) {
-            return Err(CoreError::Malformed);
-        }
+        Err(CoreError::OsRandom)
+    }
+
+    /// Loads an explicit 32-byte ring secret seed, validating that it derives a non-zero scalar.
+    pub fn from_bytes(bytes: &[u8; 32]) -> Result<Self, CoreError> {
+        let candidate = Self { seed: *bytes };
+        let mut sk = candidate.scalar()?;
+        sk.zeroize();
+        Ok(candidate)
+    }
+
+    /// Returns the raw 32-byte secret seed slice.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.seed
+    }
+
+    fn scalar(&self) -> Result<Scalar, CoreError> {
         let mut hasher = Sha512::new();
         hasher.update(DOMAIN_RING_SK);
-        hasher.update((self.callsign.len() as u16).to_be_bytes());
-        hasher.update(self.callsign.as_bytes());
-        hasher.update((self.serial_number.len() as u16).to_be_bytes());
-        hasher.update(self.serial_number.as_bytes());
-        hasher.update([self.clearance_level]);
-        hasher.update(self.public_key_fingerprint);
+        hasher.update(self.seed);
         let mut wide = [0u8; 64];
         wide.copy_from_slice(&hasher.finalize());
         let sk = Scalar::from_bytes_mod_order_wide(&wide);
@@ -185,9 +210,9 @@ impl TacticalIdentityRecord {
         Ok(sk)
     }
 
-    /// Public Ristretto255 identity point enrolled in clearance rings.
-    pub fn ring_public_key(&self) -> Result<[u8; 32], CoreError> {
-        let mut sk = self.derive_ring_secret()?;
+    /// Derives the public Ristretto255 identity point enrolled in clearance rings.
+    pub fn public_key(&self) -> Result<[u8; 32], CoreError> {
+        let mut sk = self.scalar()?;
         let pk = RistrettoPoint::mul_base(&sk).compress().to_bytes();
         sk.zeroize();
         Ok(pk)
@@ -259,22 +284,29 @@ pub struct RingAccumulator {
 }
 
 impl RingAccumulator {
-    pub fn build(records: &[TacticalIdentityRecord]) -> Result<Self, CoreError> {
-        if records.is_empty() || records.len() > MAX_RING_MEMBERS {
+    /// Builds a tiered clearance accumulator exclusively from `(clearance_level, ring_public_key)` pairs.
+    pub fn build(members: &[(u8, [u8; 32])]) -> Result<Self, CoreError> {
+        if members.is_empty() || members.len() > MAX_RING_MEMBERS {
             return Err(CoreError::Malformed);
         }
         let mut tier_rings: [Vec<[u8; 32]>; NUM_TIERS] = Default::default();
-        let mut seen_all = HashSet::with_capacity(records.len());
+        let mut seen_all = HashSet::with_capacity(members.len());
 
-        for rec in records {
-            if !(CLEARANCE_UNCLASSIFIED..=CLEARANCE_TOP_SECRET_SCI_NC3).contains(&rec.clearance_level) {
+        for &(clearance_level, pk) in members {
+            if !(CLEARANCE_UNCLASSIFIED..=CLEARANCE_TOP_SECRET_SCI_NC3).contains(&clearance_level) {
                 return Err(CoreError::Malformed);
             }
-            let pk = rec.ring_public_key()?;
+            let pt = CompressedRistretto::from_slice(&pk)
+                .map_err(|_| CoreError::Malformed)?
+                .decompress()
+                .ok_or(CoreError::Malformed)?;
+            if pt.is_identity() {
+                return Err(CoreError::Malformed);
+            }
             if !seen_all.insert(pk) {
                 return Err(CoreError::Malformed);
             }
-            for t in 1..=rec.clearance_level {
+            for t in 1..=clearance_level {
                 tier_rings[(t - 1) as usize].push(pk);
             }
         }
@@ -316,7 +348,8 @@ impl PqZkpIdentityProof {
     }
 
     pub fn prove_ring(
-        identity: &TacticalIdentityRecord,
+        signer_clearance_level: u8,
+        secret_key: &RingSecretKey,
         accumulator: &RingAccumulator,
         claimed_min_clearance: u8,
         epoch_id: &[u8; 16],
@@ -325,7 +358,7 @@ impl PqZkpIdentityProof {
         if !(CLEARANCE_UNCLASSIFIED..=CLEARANCE_TOP_SECRET_SCI_NC3).contains(&claimed_min_clearance) {
             return Err(CoreError::Malformed);
         }
-        if identity.clearance_level < claimed_min_clearance {
+        if signer_clearance_level < claimed_min_clearance {
             return Err(CoreError::AuthRequired);
         }
 
@@ -335,7 +368,7 @@ impl PqZkpIdentityProof {
             return Err(CoreError::Malformed);
         }
 
-        let my_pk = identity.ring_public_key()?;
+        let my_pk = secret_key.public_key()?;
         let signer_idx = ring_pks
             .iter()
             .position(|pk| bool::from(pk.ct_eq(&my_pk)))
@@ -354,7 +387,7 @@ impl PqZkpIdentityProof {
             points.push(pt);
         }
 
-        let mut sk = identity.derive_ring_secret()?;
+        let mut sk = secret_key.scalar()?;
         let h_ep = hash_to_ristretto(DOMAIN_HASH_POINT, epoch_id)?;
         let key_image = h_ep * sk;
         if key_image.is_identity() {
@@ -643,38 +676,57 @@ impl PqZkpIdentityProof {
 mod tests {
     use super::*;
 
-    fn sample_records() -> (TacticalIdentityRecord, TacticalIdentityRecord, TacticalIdentityRecord) {
-        let sub = TacticalIdentityRecord {
+    fn sample_members() -> (
+        (TacticalIdentityRecord, RingSecretKey, [u8; 32]),
+        (u8, RingSecretKey, [u8; 32]),
+        (u8, RingSecretKey, [u8; 32]),
+    ) {
+        let sub_rec = TacticalIdentityRecord {
             callsign: "TITAN-SSBN-773".to_string(),
             serial_number: "USN-STRAT-9912".to_string(),
             clearance_level: CLEARANCE_TOP_SECRET_SCI_NC3,
             public_key_fingerprint: [0x42u8; 32],
         };
-        let silo = TacticalIdentityRecord {
-            callsign: "MINUTEMAN-SILO-08".to_string(),
-            serial_number: "USAF-NC3-4410".to_string(),
-            clearance_level: CLEARANCE_TOP_SECRET,
-            public_key_fingerprint: [0x55u8; 32],
-        };
-        let uav = TacticalIdentityRecord {
-            callsign: "REAPER-UAV-14".to_string(),
-            serial_number: "USAF-UAV-8812".to_string(),
-            clearance_level: CLEARANCE_SECRET,
-            public_key_fingerprint: [0x66u8; 32],
-        };
-        (sub, silo, uav)
+        let sub_sk = RingSecretKey::generate().unwrap();
+        let sub_pk = sub_sk.public_key().unwrap();
+
+        let silo_sk = RingSecretKey::generate().unwrap();
+        let silo_pk = silo_sk.public_key().unwrap();
+
+        let uav_sk = RingSecretKey::generate().unwrap();
+        let uav_pk = uav_sk.public_key().unwrap();
+
+        (
+            (sub_rec, sub_sk, sub_pk),
+            (CLEARANCE_TOP_SECRET, silo_sk, silo_pk),
+            (CLEARANCE_SECRET, uav_sk, uav_pk),
+        )
     }
 
     #[test]
     fn test_blsag_ring_roundtrip_and_replay_rejection() {
-        let (sub, silo, uav) = sample_records();
-        let acc = RingAccumulator::build(&[sub.clone(), silo, uav]).unwrap();
+        let ((sub_rec, sub_sk, sub_pk), (silo_lvl, _, silo_pk), (uav_lvl, _, uav_pk)) =
+            sample_members();
+        let acc = RingAccumulator::build(&[
+            (sub_rec.clearance_level, sub_pk),
+            (silo_lvl, silo_pk),
+            (uav_lvl, uav_pk),
+        ])
+        .unwrap();
         let epoch = [0xEEu8; 16];
         let nonce = [0xAAu8; 32];
 
-        let proof = PqZkpIdentityProof::prove_ring(&sub, &acc, CLEARANCE_SECRET, &epoch, &nonce).unwrap();
+        let proof = PqZkpIdentityProof::prove_ring(
+            sub_rec.clearance_level,
+            &sub_sk,
+            &acc,
+            CLEARANCE_SECRET,
+            &epoch,
+            &nonce,
+        )
+        .unwrap();
         // Leaf hash must never leak on the wire
-        let leaf = sub.leaf_hash();
+        let leaf = sub_rec.leaf_hash();
         let wire = proof.to_bytes();
         assert!(!wire.windows(32).any(|w| w == leaf));
 
@@ -691,11 +743,25 @@ mod tests {
 
     #[test]
     fn test_tampered_response_nullifier_and_pqzkp1_rejected() {
-        let (sub, silo, uav) = sample_records();
-        let acc = RingAccumulator::build(&[sub.clone(), silo, uav]).unwrap();
+        let ((sub_rec, sub_sk, sub_pk), (silo_lvl, _, silo_pk), (uav_lvl, _, uav_pk)) =
+            sample_members();
+        let acc = RingAccumulator::build(&[
+            (sub_rec.clearance_level, sub_pk),
+            (silo_lvl, silo_pk),
+            (uav_lvl, uav_pk),
+        ])
+        .unwrap();
         let epoch = [0x11u8; 16];
         let nonce = [0x22u8; 32];
-        let proof = PqZkpIdentityProof::prove_ring(&sub, &acc, CLEARANCE_SECRET, &epoch, &nonce).unwrap();
+        let proof = PqZkpIdentityProof::prove_ring(
+            sub_rec.clearance_level,
+            &sub_sk,
+            &acc,
+            CLEARANCE_SECRET,
+            &epoch,
+            &nonce,
+        )
+        .unwrap();
 
         // 1. Corrupting ANY response scalar must fail verification
         let mut bad_resp = proof.clone();
@@ -721,23 +787,39 @@ mod tests {
 
     #[test]
     fn test_strict_pq_refuses_classical_blsag_and_insufficient_clearance_denied() {
-        let (sub, silo, _) = sample_records();
-        let patrol = TacticalIdentityRecord {
-            callsign: "COAST-GUARD-PATROL-11".to_string(),
-            serial_number: "USCG-991".to_string(),
-            clearance_level: CLEARANCE_CONFIDENTIAL,
-            public_key_fingerprint: [0x11u8; 32],
-        };
-        let acc = RingAccumulator::build(&[sub, silo, patrol.clone()]).unwrap();
+        let ((sub_rec, _, sub_pk), (silo_lvl, _, silo_pk), _) = sample_members();
+        let patrol_sk = RingSecretKey::generate().unwrap();
+        let patrol_pk = patrol_sk.public_key().unwrap();
+        let acc = RingAccumulator::build(&[
+            (sub_rec.clearance_level, sub_pk),
+            (silo_lvl, silo_pk),
+            (CLEARANCE_CONFIDENTIAL, patrol_pk),
+        ])
+        .unwrap();
         let epoch = [0x01u8; 16];
         let nonce = [0x02u8; 32];
 
         assert_eq!(
-            PqZkpIdentityProof::prove_ring(&patrol, &acc, CLEARANCE_TOP_SECRET, &epoch, &nonce),
+            PqZkpIdentityProof::prove_ring(
+                CLEARANCE_CONFIDENTIAL,
+                &patrol_sk,
+                &acc,
+                CLEARANCE_TOP_SECRET,
+                &epoch,
+                &nonce,
+            ),
             Err(CoreError::AuthRequired)
         );
 
-        let proof = PqZkpIdentityProof::prove_ring(&patrol, &acc, CLEARANCE_CONFIDENTIAL, &epoch, &nonce).unwrap();
+        let proof = PqZkpIdentityProof::prove_ring(
+            CLEARANCE_CONFIDENTIAL,
+            &patrol_sk,
+            &acc,
+            CLEARANCE_CONFIDENTIAL,
+            &epoch,
+            &nonce,
+        )
+        .unwrap();
         let mut cache = Vec::new();
         assert!(!PqZkpIdentityProof::is_post_quantum());
         assert_eq!(

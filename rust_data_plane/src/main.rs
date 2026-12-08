@@ -549,28 +549,33 @@ fn seq_journal_path(state_path: &str) -> String {
     format!("{state_path}.seqlog")
 }
 
-/// Read the max reserved end-seq from the journal (empty/missing → 0).
+/// Read the max reserved end-seq from the journal (missing → 0; unreadable/corrupt → fail closed).
 fn seq_journal_high_water(jpath: &str) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(jpath) else {
-        return 0;
+    let meta = match std::fs::symlink_metadata(jpath) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return 0,
+        Err(e) => fail(&format!("seq journal '{jpath}' unreadable: {e}")),
     };
     if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > 4 * 1024 * 1024
     {
         fail("seq journal is a symlink, non-regular file, or exceeds 4 MiB cap");
     }
-    let Ok(contents) = std::fs::read_to_string(jpath) else {
-        return 0;
-    };
+    let contents = std::fs::read_to_string(jpath)
+        .unwrap_or_else(|e| fail(&format!("seq journal '{jpath}' corrupted/unreadable: {e}")));
     let mut max_hw: u64 = 0;
-    for line in contents.lines() {
-        let line = line.trim();
+    for (idx, raw_line) in contents.lines().enumerate() {
+        let line = raw_line.trim();
         if line.is_empty() {
             continue;
         }
-        if let Ok(v) = line.parse::<u64>() {
-            if v > max_hw {
-                max_hw = v;
-            }
+        let v = line.parse::<u64>().unwrap_or_else(|_| {
+            fail(&format!(
+                "seq journal '{jpath}' malformed integer on line {}",
+                idx + 1
+            ))
+        });
+        if v > max_hw {
+            max_hw = v;
         }
     }
     max_hw
@@ -801,6 +806,43 @@ fn write_state_locked(f: &mut File, st: &SessionState, key: &[u8; 32]) {
 /// additionally refused when the hardware guard is enabled
 /// (`P2P_TPM_NV_INDEX` — see `tpm_nv`): a TPM 2.0 NV counter generation
 /// cannot be rolled back in software or by the owner hierarchy.
+/// Advance and journal a 512-sequence window reservation atomically against
+/// the append-only `.seqlog` high-water journal + TPM 2.0 NV guard (`channel` & `terminal`).
+#[allow(clippy::too_many_arguments)]
+fn reserve_window_seq(
+    state: &str,
+    sf: &mut File,
+    key_bytes: &[u8; 32],
+    key_id: [u8; 16],
+    base_seq: u64,
+    recv_last: u64,
+    recv_bitmap: [u64; destroyer_core::replay::WINDOW_WORDS],
+    guarded_seq: u64,
+    fresh: bool,
+) -> u64 {
+    let jpath = seq_journal_path(state);
+    tpm_nv::guard_recv(state, key_bytes, guarded_seq, recv_last, fresh)
+        .unwrap_or_else(|e| fail(&e));
+    let journal_hw = seq_journal_high_water(&jpath);
+    if guarded_seq < journal_hw {
+        fail("state rollback detected (send_seq behind append-only seq journal) — refusing to reuse nonces under this key; rekey with fresh key+state");
+    }
+    let res_limit = base_seq
+        .checked_add(512)
+        .unwrap_or_else(|| fail("sequence exhausted"));
+    let st = SessionState {
+        key_id,
+        send_seq: res_limit,
+        recv_last,
+        recv_bitmap,
+    };
+    write_state_locked(sf, &st, key_bytes);
+    seq_journal_append(&jpath, res_limit);
+    tpm_nv::checkpoint_recv(state, key_bytes, res_limit, recv_last)
+        .unwrap_or_else(|e| fail(&e));
+    res_limit
+}
+
 fn reserve_send_seq(path: &str, key: &[u8; 32], key_id: &[u8; 16], count: u64) -> u64 {
     if count == 0 {
         fail("reservation count must be >= 1");
@@ -990,7 +1032,7 @@ fn cmd_auth_keygen(args: &[String]) {
         fail("OS RNG unavailable");
     }
     let (_sk, vk) = Mldsa87SigningKey::from_seed(&seed);
-    let seed_hex = hex_of(&seed);
+    let seed_hex = Zeroizing::new(hex_of(&seed));
     seed.zeroize();
     write_key_file(&out_sk, &seed_hex);
 
@@ -2360,6 +2402,7 @@ fn maybe_queue_cer_or_step(
     outbound_rekeys: &mut std::collections::VecDeque<Vec<u8>>,
     rekey_chunk_size: usize,
     trigger_step: bool,
+    signer_opt: Option<&destroyer_core::auth::AuthSigner>,
     log_tag: &str,
 ) {
     if pcs_ratchet.peer_bundle().is_none()
@@ -2369,7 +2412,7 @@ fn maybe_queue_cer_or_step(
         return;
     }
     if pcs_ratchet.needs_rollover() {
-        match pcs_ratchet.build_in_band_epoch_rekey_auto() {
+        match pcs_ratchet.build_in_band_epoch_rekey_auto_signed(signer_opt) {
             Ok(cer_bytes) => {
                 let next_epoch = pcs_ratchet.epoch();
                 if let Ok(fk) = pcs_ratchet.current_frame_key() {
@@ -2395,12 +2438,11 @@ fn maybe_queue_cer_or_step(
                 if let Ok(fk) = pcs_ratchet.current_frame_key() {
                     *pending_frame_key = Some(fk);
                 }
-                if let Ok(frags) = fragment::fragment(
-                    &ratchet::RekeyMessage::Step(step).to_wire(),
-                    rekey_chunk_size,
-                ) {
-                    for f in frags {
-                        outbound_rekeys.push_back(f.to_wire());
+                if let Ok(step_wire) = PcsRatchet::step_signed_wire(&step, signer_opt) {
+                    if let Ok(frags) = fragment::fragment(&step_wire, rekey_chunk_size) {
+                        for f in frags {
+                            outbound_rekeys.push_back(f.to_wire());
+                        }
                     }
                 }
                 if log_tag == "channel:" {
@@ -2430,6 +2472,7 @@ fn handle_inbound_rekey_bytes(
     prev_frame_key: &mut Option<FrameKey>,
     prev_key_remaining_ticks: &mut u64,
     grace_ticks: u64,
+    signer_opt: Option<&destroyer_core::auth::AuthSigner>,
     log_tag: &str,
 ) -> Result<(), ()> {
     if raw_rekey.len() == destroyer_core::frame::IN_BAND_REKEY_PAYLOAD_LEN
@@ -2450,10 +2493,11 @@ fn handle_inbound_rekey_bytes(
                         }
                     }
                 }
-                let adv_msg = ratchet::RekeyMessage::Advert(pcs_ratchet.advertise_bundle());
-                if let Ok(frags) = fragment::fragment(&adv_msg.to_wire(), rekey_chunk_size) {
-                    for f in frags {
-                        outbound_rekeys.push_back(f.to_wire());
+                if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
+                    if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
+                        for f in frags {
+                            outbound_rekeys.push_back(f.to_wire());
+                        }
                     }
                 }
                 if let Ok(new_fk) = pcs_ratchet.current_frame_key() {
@@ -2471,19 +2515,46 @@ fn handle_inbound_rekey_bytes(
     } else {
         match ratchet::RekeyMessage::from_wire(raw_rekey) {
             Ok(ratchet::RekeyMessage::Advert(bundle)) => {
+                if pcs_ratchet.verify_peer_advert(&bundle, None).is_err() {
+                    println!("{log_tag} PEER_ADVERT_REJECTED: missing pinned ML-DSA-87 signature");
+                    return Err(());
+                }
                 println!("{log_tag} PEER_ADVERT_STORED epoch={}", bundle.epoch);
                 pcs_ratchet.set_peer_bundle(bundle);
                 if role == "responder" && outbound_rekeys.is_empty() {
-                    let adv_msg = ratchet::RekeyMessage::Advert(pcs_ratchet.advertise_bundle());
-                    if let Ok(frags) = fragment::fragment(&adv_msg.to_wire(), rekey_chunk_size) {
-                        for f in frags {
-                            outbound_rekeys.push_back(f.to_wire());
+                    if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
+                        if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
+                            for f in frags {
+                                outbound_rekeys.push_back(f.to_wire());
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Ok(ratchet::RekeyMessage::SignedAdvert { bundle, sig }) => {
+                if pcs_ratchet.verify_peer_advert(&bundle, Some(&sig)).is_err() {
+                    println!("{log_tag} PEER_SIGNED_ADVERT_REJECTED: invalid ML-DSA-87 signature");
+                    return Err(());
+                }
+                println!("{log_tag} PEER_ADVERT_STORED epoch={}", bundle.epoch);
+                pcs_ratchet.set_peer_bundle(bundle);
+                if role == "responder" && outbound_rekeys.is_empty() {
+                    if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
+                        if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
+                            for f in frags {
+                                outbound_rekeys.push_back(f.to_wire());
+                            }
                         }
                     }
                 }
                 Ok(())
             }
             Ok(ratchet::RekeyMessage::Step(step)) => {
+                if pcs_ratchet.verify_peer_step(&step, None).is_err() {
+                    println!("{log_tag} RATCHET_STEP_REJECTED: missing pinned ML-DSA-87 signature");
+                    return Err(());
+                }
                 match pcs_ratchet.receive_step_with_advert(&step) {
                     Ok(_msg_key) => {
                         let new_epoch = pcs_ratchet.epoch();
@@ -2500,11 +2571,11 @@ fn handle_inbound_rekey_bytes(
                                 }
                             }
                         }
-                        let adv_msg = ratchet::RekeyMessage::Advert(pcs_ratchet.advertise_bundle());
-                        if let Ok(frags) = fragment::fragment(&adv_msg.to_wire(), rekey_chunk_size)
-                        {
-                            for f in frags {
-                                outbound_rekeys.push_back(f.to_wire());
+                        if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
+                            if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
+                                for f in frags {
+                                    outbound_rekeys.push_back(f.to_wire());
+                                }
                             }
                         }
                         if let Ok(new_fk) = pcs_ratchet.current_frame_key() {
@@ -2518,6 +2589,49 @@ fn handle_inbound_rekey_bytes(
                                     "{log_tag} Step accepted. Stream epoch advanced to {new_epoch}"
                                 );
                             }
+                        }
+                        Ok(())
+                    }
+                    Err(e) => {
+                        println!("{log_tag} RATCHET_STEP_ERR {e:?}");
+                        Err(())
+                    }
+                }
+            }
+            Ok(ratchet::RekeyMessage::SignedStep { step, sig }) => {
+                if pcs_ratchet.verify_peer_step(&step, Some(&sig)).is_err() {
+                    println!("{log_tag} RATCHET_SIGNED_STEP_REJECTED: invalid ML-DSA-87 signature");
+                    return Err(());
+                }
+                match pcs_ratchet.receive_step_with_advert(&step) {
+                    Ok(_msg_key) => {
+                        let new_epoch = pcs_ratchet.epoch();
+                        if let Ok(tag) = pcs_ratchet.compute_confirm_tag(new_epoch) {
+                            let conf_msg = ratchet::RekeyMessage::Confirm {
+                                epoch: new_epoch,
+                                auth_tag: tag,
+                            };
+                            if let Ok(frags) =
+                                fragment::fragment(&conf_msg.to_wire(), rekey_chunk_size)
+                            {
+                                for f in frags {
+                                    outbound_rekeys.push_back(f.to_wire());
+                                }
+                            }
+                        }
+                        if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
+                            if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
+                                for f in frags {
+                                    outbound_rekeys.push_back(f.to_wire());
+                                }
+                            }
+                        }
+                        if let Ok(new_fk) = pcs_ratchet.current_frame_key() {
+                            *prev_frame_key = Some(std::mem::replace(current_frame_key, new_fk));
+                            *prev_key_remaining_ticks = grace_ticks;
+                            println!(
+                                "{log_tag} Signed step accepted. Stream epoch advanced to {new_epoch}"
+                            );
                         }
                         Ok(())
                     }
@@ -2884,25 +2998,19 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
             let mut sf = open_locked_state(state);
             let state_fresh = sf.metadata().map(|m| m.len() == 0).unwrap_or(true);
             let initial_st = read_state_locked(&mut sf, &key_bytes, &key_id);
-            tpm_nv::guard_recv(
-                state,
-                &key_bytes,
-                initial_st.send_seq,
-                initial_st.recv_last,
-                state_fresh,
-            )
-            .unwrap_or_else(|e| fail(&e));
             let next_seq = initial_st.send_seq;
             let w = AntiReplayWindow::from_parts(initial_st.recv_last, initial_st.recv_bitmap);
-
-            let res_limit = next_seq
-                .checked_add(512)
-                .unwrap_or_else(|| fail("sequence exhausted"));
-            let mut st = read_state_locked(&mut sf, &key_bytes, &key_id);
-            st.send_seq = res_limit;
-            write_state_locked(&mut sf, &st, &key_bytes);
-            tpm_nv::checkpoint_recv(state, &key_bytes, res_limit, initial_st.recv_last)
-                .unwrap_or_else(|e| fail(&e));
+            let res_limit = reserve_window_seq(
+                state,
+                &mut sf,
+                &key_bytes,
+                key_id,
+                next_seq,
+                initial_st.recv_last,
+                initial_st.recv_bitmap,
+                next_seq,
+                state_fresh,
+            );
             (Some(sf), next_seq, w, res_limit)
         } else {
             (
@@ -3067,6 +3175,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             &mut outbound_rekeys,
                             rekey_chunk_size,
                             want_step,
+                            None,
                             "channel:",
                         );
                     }
@@ -3075,24 +3184,18 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                         if let (Some(state), Some(sf)) =
                             (state_opt.as_ref(), state_file.as_mut())
                         {
-                            // Persisted send_seq is still the previous limit here
-                            // (fresh=false): guard the chain before moving it up.
-                            let (last_check, _) = window.parts();
-                            tpm_nv::guard_recv(state, &key_bytes, reserved_limit, last_check, false)
-                                .unwrap_or_else(|e| fail(&e));
-                            reserved_limit = next_send_seq
-                                .checked_add(512)
-                                .unwrap_or_else(|| fail("sequence exhausted"));
                             let (last, bitmap) = window.parts();
-                            let st = SessionState {
+                            reserved_limit = reserve_window_seq(
+                                state,
+                                sf,
+                                &key_bytes,
                                 key_id,
-                                send_seq: reserved_limit,
-                                recv_last: last,
-                                recv_bitmap: bitmap,
-                            };
-                            write_state_locked(sf, &st, &key_bytes);
-                            tpm_nv::checkpoint_recv(state, &key_bytes, reserved_limit, last)
-                                .unwrap_or_else(|e| fail(&e));
+                                next_send_seq,
+                                last,
+                                bitmap,
+                                reserved_limit,
+                                false,
+                            );
                         }
                     }
 
@@ -3242,6 +3345,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                         &mut prev_frame_key,
                                         &mut prev_key_remaining_ticks,
                                         rekey_grace_ticks,
+                                        None,
                                         "channel:",
                                     )
                                     .is_err()
@@ -3583,25 +3687,19 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
             let mut sf = open_locked_state(state);
             let state_fresh = sf.metadata().map(|m| m.len() == 0).unwrap_or(true);
             let initial_st = read_state_locked(&mut sf, &key_bytes, &key_id);
-            tpm_nv::guard_recv(
-                state,
-                &key_bytes,
-                initial_st.send_seq,
-                initial_st.recv_last,
-                state_fresh,
-            )
-            .unwrap_or_else(|e| fail(&e));
             let next_seq = initial_st.send_seq;
             let w = AntiReplayWindow::from_parts(initial_st.recv_last, initial_st.recv_bitmap);
-
-            let res_limit = next_seq
-                .checked_add(512)
-                .unwrap_or_else(|| fail("sequence exhausted"));
-            let mut st = read_state_locked(&mut sf, &key_bytes, &key_id);
-            st.send_seq = res_limit;
-            write_state_locked(&mut sf, &st, &key_bytes);
-            tpm_nv::checkpoint_recv(state, &key_bytes, res_limit, initial_st.recv_last)
-                .unwrap_or_else(|e| fail(&e));
+            let res_limit = reserve_window_seq(
+                state,
+                &mut sf,
+                &key_bytes,
+                key_id,
+                next_seq,
+                initial_st.recv_last,
+                initial_st.recv_bitmap,
+                next_seq,
+                state_fresh,
+            );
             (Some(sf), next_seq, w, res_limit)
         } else {
             (
@@ -3875,6 +3973,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             &mut outbound_rekeys,
                             rekey_chunk_size,
                             trigger_step,
+                            None,
                             "[POST-QUANTUM RATCHET]",
                         );
                     }
@@ -3883,22 +3982,18 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                         if let (Some(state), Some(sf)) =
                             (state_opt.as_ref(), term_state_file.as_mut())
                         {
-                            let (last_check, _) = window.parts();
-                            tpm_nv::guard_recv(state, &key_bytes, reserved_limit, last_check, false)
-                                .unwrap_or_else(|e| fail(&e));
-                            reserved_limit = next_send_seq
-                                .checked_add(512)
-                                .unwrap_or_else(|| fail("sequence exhausted"));
                             let (last, bitmap) = window.parts();
-                            let st = SessionState {
+                            reserved_limit = reserve_window_seq(
+                                state,
+                                sf,
+                                &key_bytes,
                                 key_id,
-                                send_seq: reserved_limit,
-                                recv_last: last,
-                                recv_bitmap: bitmap,
-                            };
-                            write_state_locked(sf, &st, &key_bytes);
-                            tpm_nv::checkpoint_recv(state, &key_bytes, reserved_limit, last)
-                                .unwrap_or_else(|e| fail(&e));
+                                next_send_seq,
+                                last,
+                                bitmap,
+                                reserved_limit,
+                                false,
+                            );
                         }
                     }
 
@@ -4055,6 +4150,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                         &mut prev_frame_key,
                                         &mut prev_key_remaining_ticks,
                                         20,
+                                        None,
                                         "[POST-QUANTUM RATCHET]",
                                     )
                                     .is_err()
@@ -4246,11 +4342,35 @@ fn cmd_node(args: &[String]) {
     }
 }
 
+fn is_safe_executable_candidate(p: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(p) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(not(unix))]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if (meta.file_attributes() & 0x400) != 0 {
+            return false;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (meta.permissions().mode() & 0o022) != 0 {
+            return false;
+        }
+    }
+    true
+}
+
 fn find_tor_bridge_binary(args: &[String]) -> std::path::PathBuf {
     if let Some(explicit) = get_flag(args, "--tor-bridge-bin") {
         let p = std::path::PathBuf::from(&explicit);
-        if !p.is_file() {
-            fail(&format!("--tor-bridge-bin not found: {explicit}"));
+        if !is_safe_executable_candidate(&p) {
+            fail(&format!("--tor-bridge-bin invalid or missing regular non-symlink binary: {explicit}"));
         }
         return p;
     }
@@ -4262,7 +4382,7 @@ fn find_tor_bridge_binary(args: &[String]) -> std::path::PathBuf {
     if let Ok(cur) = std::env::current_exe() {
         if let Some(parent) = cur.parent() {
             let sibling = parent.join(exe_name);
-            if sibling.is_file() {
+            if is_safe_executable_candidate(&sibling) {
                 return sibling;
             }
         }
@@ -4272,33 +4392,27 @@ fn find_tor_bridge_binary(args: &[String]) -> std::path::PathBuf {
                 format!("tor_transport/target/debug/{exe_name}"),
             ] {
                 let cand = anc.join(&rel);
-                if cand.is_file() {
+                if is_safe_executable_candidate(&cand) {
                     return cand;
                 }
             }
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        for rel in [
-            format!("tor_transport/target/release/{exe_name}"),
-            format!("tor_transport/target/debug/{exe_name}"),
-        ] {
-            let cand = cwd.join(&rel);
-            if cand.is_file() {
-                return cand;
-            }
-        }
-    }
-    if let Some(path_os) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_os) {
-            let cand = dir.join(exe_name);
-            if cand.is_file() {
-                return cand;
+    if !policy::is_production_env() {
+        if let Ok(cwd) = std::env::current_dir() {
+            for rel in [
+                format!("tor_transport/target/release/{exe_name}"),
+                format!("tor_transport/target/debug/{exe_name}"),
+            ] {
+                let cand = cwd.join(&rel);
+                if is_safe_executable_candidate(&cand) {
+                    return cand;
+                }
             }
         }
     }
     fail(&format!(
-        "Tor bridge binary '{exe_name}' not found (pass --tor-bridge-bin PATH)"
+        "Tor bridge binary '{exe_name}' not found adjacent to executable (pass --tor-bridge-bin PATH)"
     ));
 }
 
@@ -4815,18 +4929,18 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             },
         };
         let kex_res = if role == "initiator" {
-            stream_transport::in_stream_kex_paced_initiator(
+            stream_transport::in_stream_kex_paced_initiator_ref(
                 &mut transport,
-                signer,
+                &signer,
                 psk,
                 &expected_peer_pk,
                 kex_cfg,
             )
             .await
         } else {
-            stream_transport::in_stream_kex_paced_responder(
+            stream_transport::in_stream_kex_paced_responder_ref(
                 &mut transport,
-                signer,
+                &signer,
                 psk,
                 &expected_peer_pk,
                 kex_cfg,
@@ -4838,6 +4952,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         let mut current_frame_key = FrameKey::from_slice(keys.frame_key.as_bytes());
         let mut pcs_ratchet = PcsRatchet::new(keys.ratchet_root.as_bytes())
             .unwrap_or_else(|e| fail(&format!("ratchet init failed: {e:?}")));
+        pcs_ratchet.set_peer_auth_vk(pinned_peer_vk.clone());
         let mut pending_frame_key: Option<FrameKey> = None;
         let mut prev_frame_key: Option<FrameKey> = None;
         let mut prev_key_remaining_ticks: u64 = 0;
@@ -4857,11 +4972,17 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             std::collections::HashMap::new();
         let mut inbound_doc_buffers: std::collections::HashMap<[u8; 8], fragment::ReassemblyBuffer> =
             std::collections::HashMap::new();
-        let my_adv = pcs_ratchet.advertise_bundle();
-        if let Ok(frags) = fragment::fragment(&ratchet::RekeyMessage::Advert(my_adv).to_wire(), rekey_chunk_size) {
-            for f in frags {
-                outbound_rekeys.push_back(f.to_wire());
+        let mut initial_advert_queued = false;
+        if outbound_msgs.is_empty() && outbound_docs.is_empty() {
+            let adv_wire = pcs_ratchet
+                .advertise_signed_wire(Some(&signer))
+                .unwrap_or_else(|e| fail(&format!("ratchet advert signing failed: {e:?}")));
+            if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
+                for f in frags {
+                    outbound_rekeys.push_back(f.to_wire());
+                }
             }
+            initial_advert_queued = true;
         }
 
         let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<String>(32);
@@ -5083,11 +5204,25 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     }
 
                     if peer_confirmed {
+                        if !initial_advert_queued && outbound_msgs.is_empty() && outbound_docs.is_empty() {
+                            let adv_wire = pcs_ratchet
+                                .advertise_signed_wire(Some(&signer))
+                                .unwrap_or_else(|e| fail(&format!("ratchet advert signing failed: {e:?}")));
+                            if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
+                                for f in frags {
+                                    outbound_rekeys.push_back(f.to_wire());
+                                }
+                            }
+                            initial_advert_queued = true;
+                        }
                         let auto_rekey_due = rekey_interval > 0
                             && ticks_emitted > 0
                             && ticks_emitted.is_multiple_of(rekey_interval)
                             && role == "initiator";
-                        if (manual_rekey_queued || auto_rekey_due)
+                        if auto_rekey_due {
+                            manual_rekey_queued = true;
+                        }
+                        if manual_rekey_queued
                             && pcs_ratchet.peer_bundle().is_some()
                             && pending_frame_key.is_none()
                             && outbound_rekeys.is_empty()
@@ -5099,6 +5234,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                 &mut outbound_rekeys,
                                 rekey_chunk_size,
                                 true,
+                                Some(&signer),
                                 "[POST-QUANTUM RATCHET]",
                             );
                         } else if role == "initiator" {
@@ -5108,6 +5244,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                 &mut outbound_rekeys,
                                 rekey_chunk_size,
                                 false,
+                                Some(&signer),
                                 "[POST-QUANTUM RATCHET]",
                             );
                         }
@@ -5307,6 +5444,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                     &mut prev_frame_key,
                                     &mut prev_key_remaining_ticks,
                                     rekey_grace_ticks,
+                                    Some(&signer),
                                     "[POST-QUANTUM RATCHET]",
                                 )
                                 .is_err()
@@ -6345,7 +6483,11 @@ over a directive; it does not query a personnel system or hardware token store."
     // officer public keys). When absent, verification still proceeds on the
     // four provided key/sig files, but a stderr warning records that no
     // roster cross-check was performed (tests invoke without a manifest).
-    if get_flag(args, "--officers-manifest").is_none() {
+    let manifest_opt = get_flag(args, "--officers-manifest");
+    if policy::is_production_env() && manifest_opt.is_none() {
+        fail("PRODUCTION REFUSAL: eam-auth requires --officers-manifest PATH under P2P_PRODUCTION=1");
+    }
+    if manifest_opt.is_none() {
         eprintln!(
             "WARNING (stderr): no --officers-manifest provided; dual-officer signature \
 verification runs without a roster cross-check of officer identity."
@@ -6377,6 +6519,30 @@ verification runs without a roster cross-check of officer identity."
         .unwrap_or_else(|_| fail("invalid officer 1 ML-DSA-87 public key"));
     let vk2 = Mldsa87VerifyingKey::from_bytes(&pk2_bytes)
         .unwrap_or_else(|_| fail("invalid officer 2 ML-DSA-87 public key"));
+
+    if let Some(ref manifest_path) = manifest_opt {
+        ensure_non_symlink_regular_input(manifest_path, "--officers-manifest");
+        let manifest_raw = std::fs::read_to_string(manifest_path)
+            .unwrap_or_else(|e| fail(&format!("unreadable --officers-manifest: {e}")));
+        let mut authorized_pks: Vec<Vec<u8>> = Vec::new();
+        for token in manifest_raw.split(|c: char| !c.is_ascii_hexdigit()) {
+            if token.len() == MLDSA87_PK * 2 {
+                if let Ok(pk) = decode_hex(token) {
+                    if Mldsa87VerifyingKey::from_bytes(&pk).is_ok() {
+                        authorized_pks.push(pk);
+                    }
+                }
+            }
+        }
+        if authorized_pks.len() < 2 {
+            fail("NC3 ROSTER REFUSAL: --officers-manifest contains fewer than 2 valid ML-DSA-87 officer public keys");
+        }
+        let pk1_authorized = authorized_pks.iter().any(|k| ct::ct_eq(k, &pk1_bytes));
+        let pk2_authorized = authorized_pks.iter().any(|k| ct::ct_eq(k, &pk2_bytes));
+        if !pk1_authorized || !pk2_authorized {
+            fail("NC3 ROSTER REFUSAL: presenting officer public key is NOT authorized in --officers-manifest");
+        }
+    }
 
     let sig1_hex =
         std::fs::read_to_string(&of1_sig).unwrap_or_else(|_| fail("officer1-sig unreadable"));
@@ -6772,7 +6938,9 @@ fn cmd_dtn_seal(args: &[String]) {
             .to_anonymous_bytes(&recipient_ek, bucket_bytes_opt)
             .unwrap_or_else(|e| fail(&format!("anonymous DTN 0-RTT seal failed: {e:?}")))
     } else {
-        bundle.to_bytes()
+        bundle
+            .try_to_bytes()
+            .unwrap_or_else(|e| fail(&format!("DTN 0-RTT serialization failed: {e:?}")))
     };
     write_exclusive_regular_file(&out_path, &wire, "--out");
     println!(
@@ -6844,7 +7012,7 @@ fn cmd_dtn_open(args: &[String]) {
             .unwrap_or_else(|e| fail(&format!("malformed DTN bundle: {e:?}")));
         let exp_ms = validate_dtn_open_timing(&b, now_ms).unwrap_or_else(|msg| fail(msg));
         let pt = Zeroizing::new(
-            b.open_0rtt_pinned(&dk, &sender_vk.to_bytes())
+            b.open_0rtt_pinned_at(&dk, &sender_vk.to_bytes(), now_ms)
                 .unwrap_or_else(|e| fail(&format!("DTN 0-RTT open/pinning failed: {e:?}"))),
         );
         if let Some(ref rdb) = replay_db_opt {
@@ -7086,10 +7254,76 @@ fn cmd_mix_peel(args: &[String]) {
         fail("mix-peel REFUSED: packet length != 32768B");
     }
 
-    let mut cache = load_mix_replay_cache(replay_db_opt.as_deref());
-    let outcome = destroyer_core::mixnet::mix_peel_hop(&wire, &dk, &mut cache)
-        .unwrap_or_else(|e| fail(&format!("mix-peel REFUSED: {e:?}")));
-    append_mix_replay_digest(replay_db_opt.as_deref(), &wire).unwrap_or_else(|e| fail(&e));
+    let outcome = if let Some(ref db_path) = replay_db_opt {
+        use sha2::{Digest, Sha384};
+        if let Ok(meta) = std::fs::symlink_metadata(db_path) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                fail("--replay-db must be a regular non-symlink file");
+            }
+        }
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts
+            .open(db_path)
+            .unwrap_or_else(|e| fail(&format!("open --replay-db: {e}")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = f.metadata() {
+                let mode = meta.permissions().mode();
+                if mode & 0o077 != 0 {
+                    let _ = f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
+                }
+            }
+        }
+        f.lock_exclusive()
+            .unwrap_or_else(|e| fail(&format!("lock --replay-db: {e}")));
+        let mut raw_db = String::new();
+        f.read_to_string(&mut raw_db)
+            .unwrap_or_else(|e| fail(&format!("read --replay-db: {e}")));
+        let mut cache = destroyer_core::mixnet::MixReplayCache::new(MIX_REPLAY_CACHE_CAP);
+        for line in raw_db.lines() {
+            let h = line.trim();
+            if h.is_empty() {
+                continue;
+            }
+            if h.len() != 96 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+                fail("corrupt digest length/hex in --replay-db");
+            }
+            let bytes = decode_hex(h).unwrap_or_else(|_| fail("corrupt entry in --replay-db"));
+            let tag: [u8; 48] = bytes
+                .try_into()
+                .unwrap_or_else(|_| fail("bad digest length in --replay-db"));
+            if cache.is_full() {
+                fail("mix-peel REFUSED: persistent --replay-db reached capacity; rotate mix keypair");
+            }
+            cache.insert(tag);
+        }
+        if cache.is_full() {
+            fail("mix-peel REFUSED: persistent --replay-db at capacity; rotate mix keypair");
+        }
+        let out = destroyer_core::mixnet::mix_peel_hop(&wire, &dk, &mut cache)
+            .unwrap_or_else(|e| fail(&format!("mix-peel REFUSED: {e:?}")));
+        let kem_digest: [u8; 48] = Sha384::digest(&wire[6..6 + MLKEM_CT]).into();
+        f.seek(SeekFrom::End(0))
+            .unwrap_or_else(|e| fail(&format!("seek --replay-db: {e}")));
+        writeln!(f, "{}", hex_of(&kem_digest).trim())
+            .unwrap_or_else(|e| fail(&format!("write --replay-db: {e}")));
+        f.flush()
+            .unwrap_or_else(|e| fail(&format!("flush --replay-db: {e}")));
+        f.sync_all()
+            .unwrap_or_else(|e| fail(&format!("sync --replay-db: {e}")));
+        out
+    } else {
+        let mut cache = destroyer_core::mixnet::MixReplayCache::new(MIX_REPLAY_CACHE_CAP);
+        destroyer_core::mixnet::mix_peel_hop(&wire, &dk, &mut cache)
+            .unwrap_or_else(|e| fail(&format!("mix-peel REFUSED: {e:?}")))
+    };
 
     match outcome {
         destroyer_core::mixnet::MixPeelOutcome::Forward {
@@ -8626,28 +8860,35 @@ fn cmd_eam_auth_hw(args: &[String]) {
 
         let directive_hash =
             destroyer_core::nc3::compute_directive_hash(now_secs, &target, directive.as_bytes());
-        let mut domain_hash = Vec::with_capacity(
-            destroyer_core::nc3::NC3_EAM_DOMAIN.len() + directive_hash.len(),
-        );
-        domain_hash.extend_from_slice(destroyer_core::nc3::NC3_EAM_DOMAIN);
-        domain_hash.extend_from_slice(&directive_hash);
 
         let t1_millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
+        let msg1 = destroyer_core::nc3::compute_officer_signed_digest(&directive_hash, t1_millis);
+        let mut domain_hash1 = Vec::with_capacity(
+            destroyer_core::nc3::NC3_EAM_DOMAIN.len() + msg1.len(),
+        );
+        domain_hash1.extend_from_slice(destroyer_core::nc3::NC3_EAM_DOMAIN);
+        domain_hash1.extend_from_slice(&msg1);
 
         let sig1 = hsm1
-            .sign(k1, &domain_hash)
+            .sign(k1, &domain_hash1)
             .unwrap_or_else(|e| fail(&format!("Officer 1 silicon sign failed: {e}")));
 
         let t2_millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
+        let msg2 = destroyer_core::nc3::compute_officer_signed_digest(&directive_hash, t2_millis);
+        let mut domain_hash2 = Vec::with_capacity(
+            destroyer_core::nc3::NC3_EAM_DOMAIN.len() + msg2.len(),
+        );
+        domain_hash2.extend_from_slice(destroyer_core::nc3::NC3_EAM_DOMAIN);
+        domain_hash2.extend_from_slice(&msg2);
 
         let sig2 = hsm2
-            .sign(k2, &domain_hash)
+            .sign(k2, &domain_hash2)
             .unwrap_or_else(|e| fail(&format!("Officer 2 silicon sign failed: {e}")));
 
         let skew_ms = t1_millis.abs_diff(t2_millis);

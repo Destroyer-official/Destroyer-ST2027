@@ -1222,6 +1222,8 @@ class HybridKeyExchange:
                     return raw_secret
             except Exception as e:
                 hybrid_kex_logger.warning(f"Windows DPAPI master secret sealing failed: {e}")
+                if self._production_posture() and not getattr(self, "in_memory_only", False) and not getattr(self, "ephemeral", False):
+                    raise SecurityError(f"Persistent hardware DPAPI sealing failed in production: {e}") from e
                 if os.environ.get("P2P_FAIL_ON_SOFTWARE_FALLBACK", "1") == "1":
                     hybrid_kex_logger.info("Enforcing in-memory ephemeral mode due to hardware sealing failure")
                     self.in_memory_only = True
@@ -3186,13 +3188,13 @@ class HybridKeyExchange:
             info=b'HybridKEX-X25519-MLKEM1024-Extract'
         ).derive(dh_secret + pq_shared_secret)
 
-        # Stage 2: Expand to final key with explicit algorithm binding
+        # Stage 2: Expand to final 32B key with explicit algorithm binding
         final_key = HKDF(
             algorithm=hashes.SHA3_512(),
-            length=64,
-            salt=prk[:32],  # Use first half of PRK as salt
+            length=32,
+            salt=prk[:32],
             info=b'HybridKEX-NIST-L5-X25519-MLKEM1024-Expand'
-        ).derive(prk[32:] + dh_secret[-16:] + pq_shared_secret[-16:])  # Include parts of both secrets
+        ).derive(prk[32:] + dh_secret[-16:] + pq_shared_secret[-16:])
 
         # Validate output
         if len(final_key) != 32:

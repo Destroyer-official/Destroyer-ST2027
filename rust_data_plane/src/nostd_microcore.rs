@@ -16,8 +16,8 @@ pub const NOSTD_MAX_FRAME_SIZE: usize = 1232;
 /// Fixed-size stack buffer for frame processing with zero dynamic allocation.
 #[repr(C, align(8))]
 pub struct StackFrameBuffer<const N: usize = NOSTD_MAX_FRAME_SIZE> {
-    pub data: [u8; N],
-    pub len: usize,
+    data: [u8; N],
+    len: usize,
 }
 
 impl<const N: usize> Default for StackFrameBuffer<N> {
@@ -35,11 +35,21 @@ impl<const N: usize> StackFrameBuffer<N> {
     }
 
     pub fn as_slice(&self) -> &[u8] {
-        &self.data[..self.len]
+        let bound = if self.len <= N { self.len } else { N };
+        &self.data[..bound]
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        &mut self.data[..self.len]
+        let bound = if self.len <= N { self.len } else { N };
+        &mut self.data[..bound]
+    }
+
+    pub fn len(&self) -> usize {
+        if self.len <= N { self.len } else { N }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     pub fn capacity(&self) -> usize {
@@ -69,8 +79,8 @@ impl<const N: usize> Drop for StackFrameBuffer<N> {
 /// Constant-time, zero-heap secret buffer holding cryptographic keys or plaintexts.
 #[repr(C, align(8))]
 pub struct StackSecretBuffer<const N: usize> {
-    pub data: [u8; N],
-    pub len: usize,
+    data: [u8; N],
+    len: usize,
 }
 
 impl<const N: usize> Default for StackSecretBuffer<N> {
@@ -98,7 +108,16 @@ impl<const N: usize> StackSecretBuffer<N> {
     }
 
     pub fn as_slice(&self) -> &[u8] {
-        &self.data[..self.len]
+        let bound = if self.len <= N { self.len } else { N };
+        &self.data[..bound]
+    }
+
+    pub fn len(&self) -> usize {
+        if self.len <= N { self.len } else { N }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     /// Constant-time equality comparison with another secret buffer.
@@ -182,7 +201,10 @@ impl<const N: usize> Drop for StackSecretBuffer<N> {
                 ptr::write_volatile(b, 0x00);
             }
         }
-        self.len = 0;
+        unsafe {
+            ptr::write_volatile(&mut self.len, 0);
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -419,9 +441,9 @@ mod tests {
     fn test_stack_secret_zeroize_on_drop() {
         let raw_arr = [0x55u8; 32];
         {
-            let mut sec = StackSecretBuffer::<32>::new();
-            sec.data.copy_from_slice(&raw_arr);
-            sec.len = 32;
+            let sec = StackSecretBuffer::<32>::from_slice(&raw_arr).unwrap();
+            assert_eq!(sec.len(), 32);
+            let _ = sec.as_slice();
             // Let sec drop
         }
         // Verification that drop executed without panic

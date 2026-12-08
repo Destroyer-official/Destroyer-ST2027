@@ -177,8 +177,11 @@ fn hex_decode_fixed(hex: &str, out: &mut [u8]) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn derive_docv2_aead_key(key: &[u8; 32]) -> Zeroizing<[u8; 32]> {
-    let hk = Hkdf::<Sha384>::new(Some(b"ST2027-DOCV2-SALT"), key);
+fn derive_docv2_aead_key(key: &[u8; 32], per_doc_nonce: &[u8; 12]) -> Zeroizing<[u8; 32]> {
+    let mut salt = [0u8; 18 + 12];
+    salt[..18].copy_from_slice(b"ST2027-DOCV2-SALT:");
+    salt[18..].copy_from_slice(per_doc_nonce);
+    let hk = Hkdf::<Sha384>::new(Some(&salt), key);
     let mut subkey = Zeroizing::new([0u8; 32]);
     hk.expand(b"ST2027-DOCV2-AEAD-KEY", subkey.as_mut())
         .expect("HKDF-SHA384 expand with 32-byte output cannot fail");
@@ -193,19 +196,19 @@ fn docv2_aad(filename: &str) -> Vec<u8> {
 /// 32-byte secret key into a standalone authenticated envelope:
 /// `DOCV2:<safe_filename>:<nonce_hex>:<base64_ciphertext_and_tag>`
 ///
-/// The filename and format version are authenticated via AAD; plaintext SHA-384
-/// is NOT exposed unencrypted on the wire to avoid content confirmation leaks.
+/// Uses a per-document HKDF-SHA384 subkey salted with the 96-bit nonce so
+/// repeated documents under the same root key never hit SP 800-38D's 2^32 limit.
+/// Plaintext SHA-384 is NOT exposed unencrypted on the wire.
 pub fn seal_document_authenticated(
     key: &[u8; 32],
     filename: &str,
     content: &[u8],
 ) -> Result<(DocTransferMeta, Vec<u8>), CoreError> {
     let safe_filename = sanitize_doc_filename(filename);
-    let subkey = derive_docv2_aead_key(key);
-    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*subkey));
-
     let mut nonce_bytes = [0u8; 12];
     getrandom::fill(&mut nonce_bytes).map_err(|_| CoreError::OsRandom)?;
+    let subkey = derive_docv2_aead_key(key, &nonce_bytes);
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*subkey));
     let nonce = Nonce::<Aes256Gcm>::from(nonce_bytes);
     let aad = docv2_aad(&safe_filename);
 
@@ -264,7 +267,7 @@ pub fn open_document_authenticated(
         return Err(CoreError::Malformed);
     }
 
-    let subkey = derive_docv2_aead_key(key);
+    let subkey = derive_docv2_aead_key(key, &nonce_bytes);
     let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*subkey));
     let nonce = Nonce::<Aes256Gcm>::from(nonce_bytes);
     let aad = docv2_aad(raw_name);
@@ -431,9 +434,10 @@ mod tests {
             CoreError::BadSignature
         );
 
-        // Bit-flip in ciphertext/tag must fail verification.
+        // Bit-flip in interior ciphertext/tag bytes (avoiding trailing '=' padding chars) must fail verification.
         let mut flipped = wire.clone();
-        let idx = flipped.len() - 3;
+        let b64_start = wire_str.rfind(':').unwrap() + 1;
+        let idx = b64_start + 20;
         flipped[idx] = if flipped[idx] == b'A' { b'B' } else { b'A' };
         assert_eq!(
             open_document_authenticated(&key_a, &flipped).unwrap_err(),

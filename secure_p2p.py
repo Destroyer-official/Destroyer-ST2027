@@ -10065,20 +10065,27 @@ class SecureP2PChat:
                 log.error("Invalid key rotation message: missing ratchet_key")
                 return False
 
+            if isinstance(rotation_message, (str, bytes)):
+                rotation_message = json.loads(
+                    rotation_message.decode("utf-8") if isinstance(rotation_message, bytes) else rotation_message
+                )
+
             ratchet_key = base64.b64decode(rotation_message['ratchet_key'])
             verify_key_material(ratchet_key, description="Peer's new ratchet key")
 
-            # Verify signature if present
-            if 'signature' in rotation_message and self.peer_falcon_public_key:
-                try:
-                    signature = base64.b64decode(rotation_message['signature'])
-                    if not self.hybrid_kex.dss.verify(self.peer_falcon_public_key, ratchet_key, signature):
-                        log.error("SECURITY ALERT: Invalid signature on key rotation message")
-                        return False
-                    log.debug("Verified signature on key rotation message")
-                except Exception as e:
-                    log.error(f"Error verifying rotation signature: {e}")
-                    # Continue anyway as signature is optional
+            # Verify signature (mandatory — never accept unsigned/unverified rotation messages)
+            if 'signature' not in rotation_message or not self.peer_falcon_public_key:
+                log.error("SECURITY ALERT: Missing signature or pinned peer public key on key rotation message")
+                return False
+            try:
+                signature = base64.b64decode(rotation_message['signature'])
+                if not self.hybrid_kex.dss.verify(self.peer_falcon_public_key, ratchet_key, signature):
+                    log.error("SECURITY ALERT: Invalid signature on key rotation message")
+                    return False
+                log.debug("Verified signature on key rotation message")
+            except Exception as e:
+                log.error(f"Error verifying rotation signature: {e}")
+                return False
 
             # Update the ratchet with the new key
             if self.ratchet:

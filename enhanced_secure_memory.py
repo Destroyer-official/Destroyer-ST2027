@@ -893,6 +893,10 @@ class EnhancedSecureMemoryManager:
             True if successful
         """
         return self._lifetime_enforcer.delete_key(key_id)
+
+    def wipe_all(self) -> int:
+        """Securely wipe all managed keys in memory."""
+        return self._lifetime_enforcer.wipe_all()
     
     def compare(self, a: bytes, b: bytes) -> bool:
         """
@@ -959,6 +963,16 @@ class EnhancedSecureMemoryManager:
             'lifetime_enforcer': self._lifetime_enforcer.get_statistics()
         }
     
+    def wipe_all(self) -> int:
+        """Securely wipe and deallocate all tracked active keys."""
+        with self._lock:
+            key_ids = list(self._keys.keys())
+        wiped = 0
+        for kid in key_ids:
+            if self.delete_key(kid):
+                wiped += 1
+        return wiped
+
     def shutdown(self) -> None:
         """Shutdown the manager and clean up resources."""
         self._lifetime_enforcer.stop()
@@ -1088,14 +1102,16 @@ def secure_memory_wipe():
     import logging
     logger = logging.getLogger(__name__)
     gc.collect()
-    manager = globals().get("_global_memory_manager")
+    manager = globals().get("_enhanced_memory_manager")
     if manager is None:
-        logger.error(
-            "secure_memory_wipe: _global_memory_manager is not initialized; "
-            "no wipe performed (fail-closed).")
-        return
+        logger.warning(
+            "secure_memory_wipe: _enhanced_memory_manager is not initialized; "
+            "no active keys to wipe.")
+        return 0
     try:
-        manager.wipe_all()
+        wiped = manager.wipe_all()
+        logger.info(f"secure_memory_wipe: wiped {wiped} active key(s)")
+        return wiped
     except Exception as e:
         logger.error(f"secure_memory_wipe failed: {e}")
         raise

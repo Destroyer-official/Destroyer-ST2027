@@ -639,7 +639,20 @@ class AuditLogger:
 
         path = self._anchor_path()
         if not os.path.exists(path):
-            # First run under anchored mode: baseline the current state.
+            if count > 0:
+                try:
+                    from production_gate import is_production
+                    in_prod = is_production()
+                except Exception:
+                    in_prod = False
+                logger.critical(
+                    "Audit head anchor missing for non-empty ledger (%d rows)", count
+                )
+                if in_prod:
+                    raise SecurityError(
+                        f"Audit head anchor missing for non-empty ledger ({count} rows)"
+                    )
+            # First run on empty ledger under anchored mode: baseline the current state.
             self._write_anchor(count, last_hash)
             return
 

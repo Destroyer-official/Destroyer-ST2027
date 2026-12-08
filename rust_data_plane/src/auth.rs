@@ -162,8 +162,6 @@ impl HsmDeviceType {
                         &mut paths,
                         r"OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
                     );
-                    paths.push(PathBuf::from("libykcs11.dll"));
-                    paths.push(PathBuf::from("ykcs11.dll"));
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -172,7 +170,6 @@ impl HsmDeviceType {
                     paths.push(PathBuf::from("/usr/local/lib/libykcs11.so"));
                     paths.push(PathBuf::from("/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so"));
                     paths.push(PathBuf::from("/usr/lib64/pkcs11/opensc-pkcs11.so"));
-                    paths.push(PathBuf::from("libykcs11.so"));
                 }
                 #[cfg(target_os = "macos")]
                 {
@@ -186,7 +183,6 @@ impl HsmDeviceType {
                 {
                     push_under_program_dirs(&mut paths, r"SafeNet\LunaClient\bin\cryptoki.dll");
                     push_under_program_dirs(&mut paths, r"SafeNet\LunaClient\bin64\cryptoki.dll");
-                    paths.push(PathBuf::from("cryptoki.dll"));
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -212,7 +208,6 @@ impl HsmDeviceType {
                         &mut paths,
                         r"OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
                     );
-                    paths.push(PathBuf::from("opensc-pkcs11.dll"));
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -235,32 +230,37 @@ impl HsmDeviceType {
                         &mut paths,
                         r"OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",
                     );
-                    if let Some(lib_env) = std::env::var_os("SOFTHSM2_LIB") {
-                        paths.push(PathBuf::from(lib_env));
+                    if !crate::policy::is_production_env() {
+                        if let Some(lib_env) = std::env::var_os("SOFTHSM2_LIB") {
+                            paths.push(PathBuf::from(lib_env));
+                        }
+                        if let Some(root_env) = std::env::var_os("SOFTHSM2_ROOT") {
+                            paths.push(PathBuf::from(root_env).join("lib").join("softhsm2-x64.dll"));
+                        }
+                        push_under_program_dirs(&mut paths, r"SoftHSM2\lib\softhsm2-x64.dll");
+                        if let Some(sys_drive) = std::env::var_os("SystemDrive") {
+                            paths.push(
+                                PathBuf::from(format!("{}\\", sys_drive.to_string_lossy()))
+                                    .join("SoftHSM2")
+                                    .join("lib")
+                                    .join("softhsm2-x64.dll"),
+                            );
+                        }
                     }
-                    if let Some(root_env) = std::env::var_os("SOFTHSM2_ROOT") {
-                        paths.push(PathBuf::from(root_env).join("lib").join("softhsm2-x64.dll"));
-                    }
-                    push_under_program_dirs(&mut paths, r"SoftHSM2\lib\softhsm2-x64.dll");
-                    if let Some(sys_drive) = std::env::var_os("SystemDrive") {
-                        paths.push(
-                            PathBuf::from(format!("{}\\", sys_drive.to_string_lossy()))
-                                .join("SoftHSM2")
-                                .join("lib")
-                                .join("softhsm2-x64.dll"),
-                        );
-                    }
-                    paths.push(PathBuf::from("opensc-pkcs11.dll"));
                 }
                 #[cfg(target_os = "linux")]
                 {
                     paths.push(PathBuf::from("/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so"));
                     paths.push(PathBuf::from("/usr/lib64/pkcs11/opensc-pkcs11.so"));
-                    paths.push(PathBuf::from("/usr/lib/softhsm/libsofthsm2.so"));
+                    if !crate::policy::is_production_env() {
+                        paths.push(PathBuf::from("/usr/lib/softhsm/libsofthsm2.so"));
+                    }
                 }
                 #[cfg(target_os = "macos")]
                 {
-                    paths.push(PathBuf::from("/usr/local/lib/softhsm/libsofthsm2.so"));
+                    if !crate::policy::is_production_env() {
+                        paths.push(PathBuf::from("/usr/local/lib/softhsm/libsofthsm2.so"));
+                    }
                     paths.push(PathBuf::from("/Library/OpenSC/lib/opensc-pkcs11.so"));
                 }
             }
@@ -340,29 +340,104 @@ impl HsmConfig {
 
     /// Resolve effective driver library path.
     pub fn resolve_module_path(&self) -> Result<PathBuf, HsmError> {
-        if let Some(ref p) = self.module_path {
-            if p.exists() {
-                return Ok(p.clone());
+        let candidate = if let Some(ref p) = self.module_path {
+            if !p.exists() {
+                return Err(HsmError::DeviceNotFound(format!(
+                    "Configured PKCS#11 module not found at: {}",
+                    p.display()
+                )));
             }
-            return Err(HsmError::DeviceNotFound(format!(
-                "Configured PKCS#11 module not found at: {}",
-                p.display()
+            p.clone()
+        } else {
+            let candidates = self.device_type.default_driver_paths();
+            candidates
+                .into_iter()
+                .find(|p| p.exists())
+                .ok_or_else(|| {
+                    HsmError::DeviceNotFound(format!(
+                        "No PKCS#11 driver found for device type {:?}. Set P2P_PKCS11_MODULE.",
+                        self.device_type
+                    ))
+                })?
+        };
+
+        validate_pkcs11_module_path(&candidate)?;
+        Ok(candidate)
+    }
+}
+
+fn validate_pkcs11_module_path(path: &std::path::Path) -> Result<(), HsmError> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| {
+        HsmError::DeviceNotFound(format!("Cannot stat PKCS#11 module {}: {e}", path.display()))
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(HsmError::HardwareRefusal(format!(
+            "Refusing symlink or non-regular PKCS#11 module: {}",
+            path.display()
+        )));
+    }
+    #[cfg(not(unix))]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if (meta.file_attributes() & 0x400) != 0 {
+            return Err(HsmError::HardwareRefusal(format!(
+                "Refusing Windows reparse-point PKCS#11 module: {}",
+                path.display()
             )));
         }
-
-        // Search candidate paths
-        let candidates = self.device_type.default_driver_paths();
-        for p in candidates {
-            if p.exists() {
-                return Ok(p);
+    }
+    if crate::policy::is_production_env() {
+        if !path.is_absolute() {
+            return Err(HsmError::HardwareRefusal(format!(
+                "Production PKCS#11 module path must be absolute: {}",
+                path.display()
+            )));
+        }
+        let lower_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if lower_name.contains("softhsm") {
+            return Err(HsmError::HardwareRefusal(
+                "SoftHSM2 software module refused in P2P_PRODUCTION=1 mode".into(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if (meta.permissions().mode() & 0o022) != 0 {
+                return Err(HsmError::HardwareRefusal(format!(
+                    "PKCS#11 module {} is group/world-writable",
+                    path.display()
+                )));
             }
         }
-
-        Err(HsmError::DeviceNotFound(format!(
-            "No PKCS#11 driver found for device type {:?}. Set P2P_PKCS11_MODULE.",
-            self.device_type
-        )))
     }
+    if let Ok(pin_raw) = std::env::var("P2P_PKCS11_SHA384") {
+        let pin = pin_raw.trim();
+        if pin.len() != 96 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(HsmError::HardwareRefusal(
+                "Invalid P2P_PKCS11_SHA384 digest format (expected 96 hex chars)".into(),
+            ));
+        }
+        let mut expected = [0u8; 48];
+        for (i, dst) in expected.iter_mut().enumerate() {
+            *dst = u8::from_str_radix(&pin[i * 2..i * 2 + 2], 16)
+                .map_err(|_| HsmError::HardwareRefusal("Invalid P2P_PKCS11_SHA384 hex".into()))?;
+        }
+        let bytes = std::fs::read(path).map_err(|e| {
+            HsmError::DeviceNotFound(format!("Cannot read PKCS#11 module {}: {e}", path.display()))
+        })?;
+        use sha2::{Digest, Sha384};
+        let actual = Sha384::digest(&bytes);
+        if !ct_eq(actual.as_slice(), &expected) {
+            return Err(HsmError::HardwareRefusal(format!(
+                "PKCS#11 module {} failed P2P_PKCS11_SHA384 integrity pin",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// An authenticated session bound to a physical hardware security token.
@@ -378,27 +453,6 @@ impl HsmSession {
     /// Initialize PKCS#11 runtime, discover slot, and open authenticated session.
     pub fn open(config: &HsmConfig) -> Result<Self, HsmError> {
         let mod_path = config.resolve_module_path()?;
-        #[cfg(target_os = "windows")]
-        if let Some(parent) = mod_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            // Vendor PKCS#11 drivers such as Yubico libykcs11.dll depend on sibling DLLs
-            // in the same bin directory (e.g., libykpiv.dll) that LoadLibraryExW would
-            // otherwise miss if the vendor bin directory is absent from PATH.
-            let parent_str = parent.to_string_lossy();
-            let cur_path = std::env::var_os("PATH").unwrap_or_default();
-            let already = std::env::split_paths(&cur_path).any(|entry| {
-                entry
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(parent_str.as_ref())
-            });
-            if !already {
-                let paths: Vec<PathBuf> = std::iter::once(parent.to_path_buf())
-                    .chain(std::env::split_paths(&cur_path))
-                    .collect();
-                if let Ok(joined) = std::env::join_paths(&paths) {
-                    std::env::set_var("PATH", joined);
-                }
-            }
-        }
         let pkcs11 = Pkcs11::new(mod_path)?;
         pkcs11.initialize(CInitializeArgs::new(CInitializeFlags::OS_LOCKING_OK))?;
 
@@ -753,19 +807,34 @@ impl AuthSigner {
         let session = HsmSession::open(&cfg)?;
         let priv_handle = session.find_private_key(eff_label.as_deref(), eff_id.as_deref())?;
 
-        // FIPS 140-3 IG enforcement: verify CKA_EXTRACTABLE != true on production tokens
+        // FIPS 140-3 IG enforcement: verify CKA_EXTRACTABLE == false on production tokens (fail closed)
         if crate::policy::is_production_env() {
-            if let Ok(attrs) = session
+            let attrs = session
                 .session()
                 .get_attributes(priv_handle, &[AttributeType::Extractable])
-            {
-                for attr in attrs {
-                    if let Attribute::Extractable(true) = attr {
+                .map_err(|e| {
+                    HsmError::HardwareRefusal(format!(
+                        "Cannot query CKA_EXTRACTABLE attribute in production mode: {e}"
+                    ))
+                })?;
+            let mut non_extractable_confirmed = false;
+            for attr in attrs {
+                match attr {
+                    Attribute::Extractable(true) => {
                         return Err(HsmError::HardwareRefusal(
                             "Token key has CKA_EXTRACTABLE=true; production requires non-extractable silicon custody".into(),
                         ));
                     }
+                    Attribute::Extractable(false) => {
+                        non_extractable_confirmed = true;
+                    }
+                    _ => {}
                 }
+            }
+            if !non_extractable_confirmed {
+                return Err(HsmError::HardwareRefusal(
+                    "Token did not confirm CKA_EXTRACTABLE=false; production refuses unverified key custody".into(),
+                ));
             }
         }
 

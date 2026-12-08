@@ -122,7 +122,11 @@ def run_formal_verification(output_dir: Optional[Path] = None) -> Dict[str, Any]
                 proverif_ok = False
 
         import re
-        result_lines = re.findall(r"^RESULT\s+(.*?)\s+is\s+(true|false)\b", output, re.MULTILINE) if output else []
+        result_lines = (
+            re.findall(r"^RESULT\s+(.*?)\s+is\s+(true|false|cannot be proved)\b", output, re.MULTILINE)
+            if output
+            else []
+        )
         any_failed = False
 
         for prop_id, query_needle, sec_goal in properties:
@@ -164,17 +168,19 @@ def run_formal_verification(output_dir: Optional[Path] = None) -> Dict[str, Any]
     report_path = out_dir / "formal_verification_report.json"
 
     signing_key_file = os.environ.get("ST2027_REPORT_SIGN_SK_FILE", "").strip()
+    sig_path = out_dir / "formal_verification_report.json.mldsa87.sig"
     if signing_key_file and Path(signing_key_file).is_file() and report["overall_status"] == "PASS":
+        report["signature_status"] = f"SIGNED_AUTHORITY_KEY ({sig_path.name})"
+        report_bytes = json.dumps(report, indent=2).encode("utf-8")
         sk_bytes = bytes.fromhex(Path(signing_key_file).read_text(encoding="utf-8").strip())
         mldsa = LibOQS_MLDSA_87()
-        sig = mldsa.sign(sk_bytes, json.dumps(report, indent=2).encode("utf-8"))
-        sig_path = out_dir / "formal_verification_report.json.mldsa87.sig"
+        sig = mldsa.sign(sk_bytes, report_bytes)
         sig_path.write_bytes(sig)
-        report["signature_status"] = f"SIGNED_AUTHORITY_KEY ({sig_path.name})"
     else:
         report["signature_status"] = "UNSIGNED_NO_EPHEMERAL_SELF_SIGNING"
+        report_bytes = json.dumps(report, indent=2).encode("utf-8")
 
-    report_path.write_bytes(json.dumps(report, indent=2).encode("utf-8"))
+    report_path.write_bytes(report_bytes)
 
     print("\n" + "=" * 76)
     print(f"[FORMAL VERIFICATION SUMMARY] Status: {report['overall_status']} | Proven: {report['theorems_proven']}/{report['theorems_total']}")
