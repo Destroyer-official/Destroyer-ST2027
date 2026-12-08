@@ -4650,28 +4650,27 @@ class TLSSecureChannel:
                             # Pure PQ group if supported by OpenSSL/Python
                             "0x0202",  # MLKEM1024 (514)
                             "514",     # MLKEM1024
-                            "P-521",
-                            "P-384",
-                            "x25519"
                         ])
                     except Exception:
-                        # If extending fails, use classical L5 curves
-                        tls_groups = ["P-521", "P-384", "x25519"]
+                        tls_groups = ["SecP384r1MLKEM1024", "X25519MLKEM768", "SecP256r1MLKEM768"]
 
-                    # Try setting the groups
+                    # Try setting the groups (PQ-hybrid only; never fall back to standalone classical curves)
                     try:
                         context.set_groups(tls_groups)
                         log.info(f"Post-quantum groups set for server: {tls_groups}")
                     except Exception as e:
-                        log.warning(f"Failed to set specific groups for server: {e}")
-                        # Try individual group additions
-                        for group in ["P-521", "P-384", "x25519"]:
+                        log.warning(f"Failed to set PQ groups batch: {e}")
+                        set_ok = False
+                        for group in ["SecP384r1MLKEM1024", "X25519MLKEM768", "SecP256r1MLKEM768"]:
                             try:
                                 context.set_groups([group])
-                                log.info(f"Successfully set fallback group: {group}")
+                                log.info(f"Successfully set PQ hybrid group: {group}")
+                                set_ok = True
                                 break
                             except Exception:
                                 import logging; logging.getLogger(__name__).debug("Ignored exception")
+                        if not set_ok and _tls_is_production():
+                            raise SecurityError("Failed to configure any RFC 10024 PQ hybrid group on TLS context")
 
                 # Set custom options to signal PQ support
                 if hasattr(context, 'options'):
@@ -5352,7 +5351,7 @@ def secure_socket(socket_obj: socket.socket, is_server: bool = False,
     context.options |= ssl.OP_SINGLE_ECDH_USE     # Fresh elliptic curve keys
     if hasattr(context, 'set_ciphersuites'):
         try:
-            context.set_ciphersuites("TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256")
+            context.set_ciphersuites("TLS_AES_256_GCM_SHA384")
         except Exception:
             pass
 

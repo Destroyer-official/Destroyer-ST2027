@@ -313,11 +313,12 @@ class HashChainAuditLogger:
     def _anchor_path(self) -> str:
         return str(self.db_path) + ".head.anchor"
 
-    def _anchor_hmac(self, seq: int, head_hash: str) -> Optional[str]:
+    def _anchor_hmac(self, seq: int, head_hash: str, legacy_sha256: bool = False) -> Optional[str]:
         if not self._chain_key:
             return None
         body = f"{seq}|{head_hash}".encode("utf-8")
-        return hmac.new(self._chain_key, body, hashlib.sha256).hexdigest()
+        digest_mod = hashlib.sha256 if legacy_sha256 else hashlib.sha384
+        return hmac.new(self._chain_key, body, digest_mod).hexdigest()
 
     def _write_head_anchor(self) -> None:
         if not self._persisted():
@@ -327,6 +328,7 @@ class HashChainAuditLogger:
         data = {
             "seq": seq,
             "head_hash": head,
+            "alg": "hmac-sha384",
             "mac": self._anchor_hmac(seq, head),
         }
         path = self._anchor_path()
@@ -373,6 +375,7 @@ class HashChainAuditLogger:
             return
         anchored_seq = int(anchor.get("seq", 0))
         anchored_head = anchor.get("head_hash")
+        anchor_alg = str(anchor.get("alg", "hmac-sha256")).lower()
         mac = anchor.get("mac")
         if self._chain_key:
             if not mac:
@@ -380,7 +383,13 @@ class HashChainAuditLogger:
                 if self._production():
                     raise RuntimeError("Audit head anchor MAC missing (possible tampering)")
                 return
-            expected = self._anchor_hmac(anchored_seq, anchored_head or "")
+            if anchor_alg == "hmac-sha256":
+                strict_cnsa = os.environ.get("CNSA_2027_STRICT", "").strip().lower() in ("1", "true", "yes", "on")
+                if self._production() or strict_cnsa:
+                    raise RuntimeError("Legacy SHA-256 audit head anchor refused under CNSA 2.0 / production policy")
+                expected = self._anchor_hmac(anchored_seq, anchored_head or "", legacy_sha256=True)
+            else:
+                expected = self._anchor_hmac(anchored_seq, anchored_head or "", legacy_sha256=False)
             if not hmac.compare_digest(str(mac), str(expected)):
                 logger.critical("Audit head anchor MAC mismatch (anchor tampered)")
                 if self._production():

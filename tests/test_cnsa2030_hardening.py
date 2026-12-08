@@ -158,3 +158,66 @@ def test_production_pqc_algorithms_refuses_falcon_and_sphincs_in_strict(monkeypa
     with pytest.raises(ppa.ProductionPQCError, match="SPHINCS"):
         ppa.ProductionSPHINCS256s()
 
+
+def test_tls_channel_manager_strict_cnsa_ciphersuite_and_no_classical_groups():
+    from pathlib import Path
+    src = Path("tls_channel_manager.py").read_text(encoding="utf-8")
+    assert 'context.set_ciphersuites("TLS_AES_256_GCM_SHA384")' in src
+    assert "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256" not in src
+    assert 'for group in ["P-521", "P-384", "x25519"]' not in src
+
+
+def test_enhanced_audit_logger_uses_hmac_sha384_and_refuses_sha256_in_strict(tmp_path, monkeypatch):
+    from enhanced_audit_logging import HashChainAuditLogger
+
+    monkeypatch.setenv("P2P_AUDIT_CHAIN_KEY", "cnsa-2027-audit-chain-key-32bytes!!")
+    db_file = tmp_path / "audit.db"
+    logger_inst = HashChainAuditLogger(db_path=str(db_file))
+    mac = logger_inst._anchor_hmac(1, "0" * 64)
+    assert isinstance(mac, str) and len(mac) == 96  # SHA-384 hex digest
+
+    anchor_path = tmp_path / "audit.db.head.anchor"
+    anchor_data = json.loads(anchor_path.read_text(encoding="utf-8"))
+    assert anchor_data["alg"] == "hmac-sha384"
+
+    monkeypatch.setenv("CNSA_2027_STRICT", "1")
+    anchor_data["alg"] = "hmac-sha256"
+    anchor_data["mac"] = logger_inst._anchor_hmac(anchor_data["seq"], anchor_data["head_hash"], legacy_sha256=True)
+    anchor_path.write_text(json.dumps(anchor_data), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Legacy SHA-256"):
+        logger_inst._verify_head_anchor()
+
+
+def test_secure_key_manager_cnsa2_algorithm_allowlist_and_pq_keygen(monkeypatch):
+    from secure_key_manager import SecureKeyManager, SecureProcessIsolation, SecurityPolicyViolationError
+
+    mgr = SecureKeyManager(in_memory_only=True)
+    assert mgr.store_key(b"\x11" * 32, "k_mldsa", algorithm="ML-DSA-87") is True
+    assert mgr.store_key(b"\x22" * 32, "k_hkdf", algorithm="HKDF-SHA384") is True
+
+    monkeypatch.setenv("CNSA_2027_STRICT", "1")
+    for non_cnsa in ("ChaCha20-Poly1305", "FALCON-1024"):
+        with pytest.raises(SecurityPolicyViolationError):
+            mgr.store_key(b"\x33" * 32, f"bad_{non_cnsa}", algorithm=non_cnsa)
+
+    iso = SecureProcessIsolation.__new__(SecureProcessIsolation)
+    iso._initialized = True
+    iso.crypto_process = None
+    sk, pk = iso.generate_keypair()  # defaults to ml-kem-1024
+    assert len(pk) == 1568 and len(sk) == 3168
+
+    with pytest.raises(SecurityPolicyViolationError, match="X25519"):
+        iso.generate_keypair("x25519")
+
+
+def test_threshold_share_storage_uses_enc_share_v3_sha384_salt(tmp_path, monkeypatch):
+    from threshold_cryptography import DistributedKeyStorage
+
+    dks = DistributedKeyStorage.__new__(DistributedKeyStorage)
+    dks.storage_locations = [tmp_path]
+    dks._master_kek = b"\x77" * 32
+    blob = dks._encrypt_share_data("thresh-key-1", 2, b"SHARE-PAYLOAD-BYTES")
+    assert blob.startswith(b"ENC_SHARE\x03")
+    assert dks._decrypt_share_data("thresh-key-1", 2, blob) == b"SHARE-PAYLOAD-BYTES"
+
+

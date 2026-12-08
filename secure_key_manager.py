@@ -2629,11 +2629,16 @@ if __name__ == "__main__":
         Raises:
             SecurityPolicyViolationError: If algorithm is not NIST Level 5+ approved
         """
-        # Enforce NIST Level 5+ algorithm approval
-        if algorithm not in ['AES-256-GCM', 'ChaCha20-Poly1305', 'ML-KEM-1024', 'FALCON-1024', 'HKDF-SHA512']:
+        # Enforce CNSA 2.0 / NIST Level 5+ algorithm approval
+        from production_gate import is_production
+        strict_cnsa = os.environ.get("CNSA_2027_STRICT", "").strip().lower() in ("1", "true", "yes", "on")
+        cnsa_approved = ('AES-256-GCM', 'ML-KEM-1024', 'ML-DSA-87', 'HKDF-SHA384', 'HKDF-SHA512', 'SHA-384', 'SHA-512')
+        compat_approved = cnsa_approved + ('ChaCha20-Poly1305', 'FALCON-1024')
+        allowed = cnsa_approved if (is_production() or strict_cnsa) else compat_approved
+        if algorithm not in allowed:
             raise SecurityPolicyViolationError(
-                f"Algorithm '{algorithm}' is not approved for NIST Level 5+ security. "
-                f"Use only approved algorithms: AES-256-GCM, ChaCha20-Poly1305, ML-KEM-1024, FALCON-1024, HKDF-SHA512"
+                f"Algorithm '{algorithm}' is not approved for NIST Level 5+ / CNSA 2.0 security. "
+                f"Approved: {', '.join(allowed)}"
             )
 
         # Initialize key metadata for lifecycle management
@@ -3189,7 +3194,7 @@ if __name__ == "__main__":
             'policy_settings': {
                 'default_key_lifetime': self.default_key_lifetime,
                 'default_usage_limit': self.default_usage_limit,
-                'approved_algorithms': ['AES-256-GCM', 'ChaCha20-Poly1305', 'ML-KEM-1024', 'FALCON-1024', 'HKDF-SHA512']
+                'approved_algorithms': ['AES-256-GCM', 'ML-KEM-1024', 'ML-DSA-87', 'HKDF-SHA384', 'HKDF-SHA512', 'SHA-384', 'SHA-512']
             }
         }
 
@@ -4121,22 +4126,36 @@ class SecureProcessIsolation:
             log.error(f"Key derivation failed: {e}")
             return None
 
-    def generate_keypair(self, key_type="x25519"):
+    def generate_keypair(self, key_type="ml-kem-1024"):
         """
-        Generate a keypair in the isolated secure process.
+        Generate a keypair in the isolated secure process (CNSA 2.0 ML-KEM-1024 / ML-DSA-87).
 
         Args:
-            key_type: Type of key to generate
+            key_type: Type of key to generate ('ml-kem-1024', 'ml-dsa-87'; classical 'x25519' forbidden in prod/strict)
 
         Returns:
-            tuple: (private_key, public_key) as bytes or None if failed
+            tuple: (private_key, public_key) as bytes or (None, None) if failed
         """
         if not self._initialized:
             raise SecurityPolicyViolationError("MILITARY FATAL: Secure process not initialized.")
 
-        # Simplified implementation
+        kt = str(key_type or "").strip().lower()
         try:
-            if key_type == "x25519":
+            if kt in ("ml-kem-1024", "mlkem1024"):
+                from liboqs_wrapper import LibOQS_MLKEM_1024
+                pk, sk = LibOQS_MLKEM_1024().keygen()
+                return (sk, pk)
+            elif kt in ("ml-dsa-87", "mldsa87"):
+                from liboqs_wrapper import LibOQS_MLDSA_87
+                pk, sk = LibOQS_MLDSA_87().keygen()
+                return (sk, pk)
+            elif kt == "x25519":
+                from production_gate import is_production
+                strict_cnsa = os.environ.get("CNSA_2027_STRICT", "").strip().lower() in ("1", "true", "yes", "on")
+                if is_production() or strict_cnsa:
+                    raise SecurityPolicyViolationError(
+                        "Classical X25519 keygen forbidden under production / CNSA 2.0 strict policy; use ml-kem-1024"
+                    )
                 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
                 private_key = X25519PrivateKey.generate()
                 public_key = private_key.public_key()
@@ -4156,6 +4175,8 @@ class SecureProcessIsolation:
             else:
                 log.error(f"Unsupported key type: {key_type}")
                 return None, None
+        except SecurityPolicyViolationError:
+            raise
         except Exception as e:
             log.error(f"Key generation failed: {e}")
             return None, None

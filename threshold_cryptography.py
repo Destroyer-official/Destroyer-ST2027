@@ -937,8 +937,8 @@ class DistributedKeyStorage:
         hkdf = HKDF(
             algorithm=hashes.SHA384(),
             length=32,
-            salt=hashlib.sha256(key_id.encode('utf-8')).digest(),
-            info=f"SecureP2P::ThresholdShareDEK::v2::{share_index}".encode('utf-8'),
+            salt=hashlib.sha384(key_id.encode('utf-8')).digest(),
+            info=f"SecureP2P::ThresholdShareDEK::v3::{share_index}".encode('utf-8'),
             backend=default_backend()
         )
         dek = bytearray(hkdf.derive(kek))
@@ -951,7 +951,7 @@ class DistributedKeyStorage:
             nonce = generate_deterministic_gcm_iv()
             aad = f"threshold_share:{key_id}:{share_index}".encode('utf-8')
             ciphertext = aesgcm.encrypt(nonce, data, aad)
-            return b"ENC_SHARE\x02" + nonce + ciphertext
+            return b"ENC_SHARE\x03" + nonce + ciphertext
         finally:
             for idx in range(len(dek)):
                 dek[idx] = 0
@@ -963,15 +963,18 @@ class DistributedKeyStorage:
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.backends import default_backend
 
-        if data.startswith(b"ENC_SHARE\x02"):
+        if data.startswith(b"ENC_SHARE\x03") or data.startswith(b"ENC_SHARE\x02"):
             if len(data) < 22 + 16:
                 raise ThresholdError(f"Truncated encrypted share envelope for {key_id}:{share_index}")
+            is_v3 = data.startswith(b"ENC_SHARE\x03")
             kek = self._get_master_kek()
+            salt = hashlib.sha384(key_id.encode('utf-8')).digest() if is_v3 else hashlib.sha256(key_id.encode('utf-8')).digest()
+            ver = "v3" if is_v3 else "v2"
             hkdf = HKDF(
                 algorithm=hashes.SHA384(),
                 length=32,
-                salt=hashlib.sha256(key_id.encode('utf-8')).digest(),
-                info=f"SecureP2P::ThresholdShareDEK::v2::{share_index}".encode('utf-8'),
+                salt=salt,
+                info=f"SecureP2P::ThresholdShareDEK::{ver}::{share_index}".encode('utf-8'),
                 backend=default_backend()
             )
             dek = bytearray(hkdf.derive(kek))
