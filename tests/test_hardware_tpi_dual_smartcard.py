@@ -804,4 +804,43 @@ def test_python_fallback_core_nc3_enforces_safety_gate(monkeypatch):
         mod.CoreNc3.check_safety_gate("authorize DEFCON-1 LAUNCH CODE execution")
 
 
+def test_core_graceful_degradation_is_fail_closed():
+    """Verify secure_p2p_core.security.graceful_degradation prohibits classical/ChaCha20 fallbacks."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from secure_p2p_core.security.graceful_degradation import (
+        SecurityDegradationManager,
+        BasicEncryptionHandler,
+    )
+
+    mgr = SecurityDegradationManager()
+    mgr.available_modules["double_ratchet"] = False
+    mgr.available_modules["hybrid_kex"] = False
+    with pytest.raises(RuntimeError, match="forward secrecy"):
+        mgr.get_encryption_fallback()
+    with pytest.raises(RuntimeError, match="post-quantum"):
+        mgr.get_key_exchange_fallback()
+    with pytest.raises(RuntimeError, match="prohibited"):
+        BasicEncryptionHandler()
+
+
+def test_ddil_authority_decay_blocks_simulated_clock_in_production(monkeypatch):
+    """Verify set_simulated_elapsed_offline fails closed under P2P_PRODUCTION=1."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import production_gate
+    from tactical_mesh_ddil import AuthorityDecayEngine
+
+    eng = AuthorityDecayEngine()
+    monkeypatch.setenv("P2P_PRODUCTION", "1")
+    production_gate.reset_for_tests()
+    try:
+        with pytest.raises(RuntimeError, match="FAIL-CLOSED"):
+            eng.set_simulated_elapsed_offline(0.0)
+    finally:
+        monkeypatch.delenv("P2P_PRODUCTION", raising=False)
+        production_gate.reset_for_tests()
+
+
+
 

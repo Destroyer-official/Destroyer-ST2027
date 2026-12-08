@@ -22,6 +22,12 @@ from typing import Optional, Dict, Any
 log = logging.getLogger(__name__)
 
 
+def _is_production() -> bool:
+    """Return the canonical sticky, fail-closed production posture."""
+    from production_gate import is_production
+    return is_production()
+
+
 class SecurityError(Exception):
     """Base exception for security errors"""
     SEVERITY_LOW = "LOW"
@@ -158,15 +164,33 @@ class SecurityHardening:
 
         except ImportError as e:
             self.log.error(f"Security hardening components not available: {e}")
+            if _is_production():
+                raise SecurityError(
+                    f"Security hardening components unavailable in production: {e}",
+                    severity=SecurityError.SEVERITY_CRITICAL,
+                    mitigation_required=True,
+                )
             # Initialize fallback components
             return self._initialize_fallback_security_components()
         except Exception as e:
             self.log.error(f"Security hardening initialization failed: {e}")
+            if _is_production():
+                raise SecurityError(
+                    f"Security hardening initialization failed in production: {e}",
+                    severity=SecurityError.SEVERITY_CRITICAL,
+                    mitigation_required=True,
+                )
             # Initialize fallback components
             return self._initialize_fallback_security_components()
 
     def _initialize_fallback_security_components(self):
         """Initialize fallback security components when enhanced components are not available."""
+        if _is_production():
+            raise SecurityError(
+                "Fallback security components strictly prohibited in production mode",
+                severity=SecurityError.SEVERITY_CRITICAL,
+                mitigation_required=True,
+            )
         try:
             self.log.warning("Initializing fallback security components...")
 

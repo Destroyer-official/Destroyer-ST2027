@@ -1,5 +1,5 @@
 {
-  "timestamp_utc": "2026-12-08T13:49:09.206937+00:00",
+  "timestamp_utc": "2026-12-08T14:18:23.132700+00:00",
   "verification_standard": "Reproducible Build / NIST SP 800-161 / FIPS 140-3 (SLSA L3 CI target per R28)",
   "binaries": {
     "oqs.dll": {
@@ -27,8 +27,8 @@
   },
   "core_modules": {
     "platform_hsm_interface.py": {
-      "size_bytes": 533060,
-      "sha3_512": "d34458b7302cbf4708a39f29c59567d39fd610e44902a170f8d6fca0e64653bedf0f1973a278800488cf5bddc943321ed053f02916ff59549c8e6f62ee7dcdc5"
+      "size_bytes": 533684,
+      "sha3_512": "0a556842431700f0174accbd5e2489833aaf369e0d8caf9004ce2d65ea82035ed677021770ae67c9590640f6393e28bd45a34acfd80925a2e5b6e5c910f17de5"
     },
     "cnsa2_policy_engine.py": {
       "size_bytes": 39427,
@@ -65,8 +65,8 @@
     "trusted_anchor_verified": true
   },
   "overall_status": "PASS",
-  "source_tree_merkle_root": "21c476f2845be4efc3ac30b65d0a1740576c8d51a56d092f4ec7556820d0c9564ffd02c40b16851dcc17bba04a7d1c23fad8c76e4f642f6a5a245c9bbff88293",
-  "full_source_merkle_root": "ebf648a40a0bfdd688b27171f1ccf84d75241b9057cf2f3f3b207036c6b25acf3c3c5a71eaa8c331a1e11262edba279074eb54e3be18bcfda6c2371ce28240ba",
+  "source_tree_merkle_root": "7ebe39dbd1201ddfd3b9b55db51846015050b1019a3960f98fb4b2cb73d80bc16f329a98fd6e5b231104cc34bbec550b0207f1ebea9a35eff26919e57b96a67a",
+  "full_source_merkle_root": "89ad8a37c0271cb1b75fefa8de42947caccac5492ff90d5c69956571ad958a9867082d8516fbdad0534a407c9d98f561b74f60280a79f5203e8e0ca965d482fe",
   "full_source_file_count": 63,
   "full_source_scope_description": "Authoritative Sovereign Data Plane (55 pure Rust modules) + Python Core Security Engine + Production Configuration",
   "critical_modules_manifest": {

@@ -9031,6 +9031,14 @@ def create_tls_context_with_pq_fallback(is_server: bool = False, fail_on_classic
     pq_support = enhanced_tls_pq_support()
     pq_configured = False
 
+    strict_no_classical = (
+        fail_on_classical_fallback
+        or is_env_true("P2P_FAIL_ON_SOFTWARE_FALLBACK")
+        or is_env_true("P2P_ENFORCE_SECURITY", default=True)
+        or is_env_true("P2P_PRODUCTION")
+        or is_env_true("SECURE_P2P_PRODUCTION")
+    )
+
     if pq_support["pq_supported"] and pq_support["set_groups_available"]:
         try:
             # Prioritize highest security level groups
@@ -9044,16 +9052,22 @@ def create_tls_context_with_pq_fallback(is_server: bool = False, fail_on_classic
             # Add groups in order of security level
             prioritized_groups = level5_groups + level3_groups + level1_groups
 
-            # Add classical groups as fallback
-            classical_groups = ["x25519", "p256", "p384", "p521"]
+            if strict_no_classical and not prioritized_groups:
+                raise SecurityPolicyViolationError(
+                    "TLS context could not select any post-quantum key exchange groups under strict PQ policy."
+                )
 
-            # Set both PQ and classical groups
-            all_groups = prioritized_groups + classical_groups
+            # Never append classical-only groups when classical downgrade is prohibited.
+            all_groups = prioritized_groups if strict_no_classical else (
+                prioritized_groups + ["x25519", "p256", "p384", "p521"]
+            )
             context.set_groups(all_groups)
 
             logger.info(
                 f"TLS context configured with post-quantum key exchange groups: {', '.join(prioritized_groups)}")
             pq_configured = True
+        except SecurityPolicyViolationError:
+            raise
         except Exception as e:
             logger.warning(f"Failed to set post-quantum groups: {e}")
     elif pq_support["pq_supported"]:

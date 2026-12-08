@@ -1,11 +1,10 @@
 """
 Graceful Degradation Module
 
-This module provides graceful degradation support when security modules are unavailable:
-- Detects missing security modules
-- Falls back to basic encryption when modules unavailable
-- Logs warnings for degraded security
-- Maintains system functionality with reduced security
+Under military fail-closed policy:
+- Detection of missing or degraded security modules is strictly fail-closed.
+- Fallback to basic encryption or classical-only key exchange is prohibited.
+- Plain un-Merkle-chained logging fallback is prohibited in production mode.
 
 Requirements: 7.3
 """
@@ -13,9 +12,15 @@ Requirements: 7.3
 import logging
 import os
 from typing import Optional, Dict, Any, Tuple
-from datetime import datetime
+from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
+
+
+def _is_production() -> bool:
+    """Return the canonical sticky, fail-closed production posture."""
+    from production_gate import is_production
+    return is_production()
 
 
 class SecurityDegradationManager:
@@ -138,67 +143,38 @@ class SecurityDegradationManager:
     
     def get_encryption_fallback(self) -> Tuple[Optional[Any], str]:
         """
-        Get fallback encryption implementation when DoubleRatchet is unavailable.
-        
-        Returns:
-            Tuple of (encryption_module, description)
-            
+        Fail-closed enforcement when DoubleRatchet is unavailable.
+
         Requirements: 7.3
         """
-        if self.is_module_available('double_ratchet'):
-            return None, "DoubleRatchet (no fallback needed)"
-        
-        # Log degradation warning
-        self.log_degradation_warning(
-            "DoubleRatchet",
-            "Basic ChaCha20-Poly1305 AEAD encryption (no forward secrecy)"
-        )
-        
-        # Try to use basic ChaCha20-Poly1305
-        try:
-            from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
-            return ChaCha20Poly1305, "ChaCha20-Poly1305 AEAD"
-        except ImportError:
-            logger.error("[FAIL] No encryption modules available - cannot continue")
-            return None, "No encryption available"
+        if not self.is_module_available('double_ratchet'):
+            logger.critical("FATAL: DoubleRatchet unavailable. Military fail-closed policy strictly prohibits degraded non-forward-secret fallback.")
+            raise RuntimeError("DoubleRatchet is strictly required for military forward secrecy. Fallbacks prohibited.")
+        return None, "DoubleRatchet (no fallback needed)"
     
     def get_key_exchange_fallback(self) -> Tuple[Optional[Any], str]:
         """
-        Get fallback key exchange implementation when HybridKeyExchange is unavailable.
-        
-        Returns:
-            Tuple of (key_exchange_module, description)
-            
+        Fail-closed enforcement when HybridKeyExchange is unavailable.
+
         Requirements: 7.3
         """
-        if self.is_module_available('hybrid_kex'):
-            return None, "HybridKeyExchange (no fallback needed)"
-        
-        # Log degradation warning
-        self.log_degradation_warning(
-            "HybridKeyExchange",
-            "X25519 key exchange only (no post-quantum protection)"
-        )
-        
-        # Try to use basic X25519
-        try:
-            from cryptography.hazmat.primitives.asymmetric import x25519
-            return x25519, "X25519 ECDH"
-        except ImportError:
-            logger.error("[FAIL] No key exchange modules available - cannot continue")
-            return None, "No key exchange available"
+        if not self.is_module_available('hybrid_kex'):
+            logger.critical("FATAL: HybridKeyExchange unavailable. Military fail-closed policy strictly prohibits classical-only fallback.")
+            raise RuntimeError("HybridKeyExchange is strictly required for post-quantum defense. Classical-only fallbacks prohibited.")
+        return None, "HybridKeyExchange (no fallback needed)"
     
     def get_audit_logging_fallback(self) -> Tuple[Optional[Any], str]:
         """
-        Get fallback audit logging implementation when AuditLogger is unavailable.
-        
-        Returns:
-            Tuple of (logging_module, description)
-            
+        Get fallback audit logging implementation when AuditLogger is unavailable (prohibited in production).
+
         Requirements: 7.3
         """
         if self.is_module_available('audit_logging'):
             return None, "AuditLogger (no fallback needed)"
+        
+        if _is_production():
+            logger.critical("FATAL: AuditLogger unavailable in production mode. Tamper-evident Merkle-chained logging is strictly mandatory.")
+            raise RuntimeError("AuditLogger is strictly required in production mode. Fallback to standard logging is prohibited.")
         
         # Log degradation warning
         self.log_degradation_warning(
@@ -220,8 +196,8 @@ class SecurityDegradationManager:
             'security_level': self.security_level,
             'fallback_mode': self.fallback_mode,
             'available_modules': self.available_modules.copy(),
-            'degradation_warnings': len(self.degradation_warnings_logged),
-            'timestamp': datetime.now().isoformat()
+            'degraded_features': list(self.degradation_warnings_logged),
+            'timestamp': datetime.now(timezone.utc).isoformat()
         }
     
     def display_security_status(self) -> None:
@@ -255,121 +231,41 @@ class SecurityDegradationManager:
     
     def can_establish_secure_connection(self) -> Tuple[bool, str]:
         """
-        Determine if system can establish a secure connection.
-        
-        Returns:
-            Tuple of (can_connect, reason)
+        Determine if system can establish a secure connection under military policy.
         """
-        # Minimum requirement: some form of encryption
-        encryption_module, encryption_desc = self.get_encryption_fallback()
-        key_exchange_module, key_exchange_desc = self.get_key_exchange_fallback()
-        
-        if encryption_module is None:
-            return False, "No encryption module available"
-        
-        if key_exchange_module is None:
-            return False, "No key exchange module available"
-        
         if self.security_level == "BASIC":
-            return True, "Basic security available (degraded mode)"
-        
+            return False, "Refusing connection: BASIC security level violates military fail-closed policy (no degradation permitted)."
+        if not self.is_module_available('double_ratchet'):
+            return False, "DoubleRatchet forward secrecy unavailable"
+        if not self.is_module_available('hybrid_kex'):
+            return False, "HybridKeyExchange post-quantum protection unavailable"
         return True, f"Security level: {self.security_level}"
     
     def get_fallback_encryption_handler(self):
         """
-        Get a fallback encryption handler when DoubleRatchet is unavailable.
-        
-        Returns:
-            BasicEncryptionHandler instance or None
-            
-        Requirements: 7.3
+        Refuse fallback encryption handler when DoubleRatchet is unavailable.
         """
-        encryption_module, description = self.get_encryption_fallback()
-        
-        if encryption_module is None:
-            return None
-        
-        # Return a basic encryption handler
-        return BasicEncryptionHandler(encryption_module)
+        logger.critical("Security violation: attempt to use BasicEncryptionHandler without forward secrecy.")
+        raise RuntimeError("Fallback to basic encryption without forward secrecy is strictly prohibited under military fail-closed policy.")
 
 
 class BasicEncryptionHandler:
     """
-    Basic encryption handler for fallback when DoubleRatchet is unavailable.
-    
-    This provides basic ChaCha20-Poly1305 AEAD encryption without forward secrecy.
-    
-    Requirements: 7.3
+    Disabled fallback handler: basic non-forward-secret encryption is forbidden under military policy.
     """
     
-    def __init__(self, cipher_class):
-        """
-        Initialize basic encryption handler.
-        
-        Args:
-            cipher_class: Cipher class to use (e.g., ChaCha20Poly1305)
-        """
-        self.cipher_class = cipher_class
-        self.cipher = None
-        logger.warning("[WARNING]  Using BasicEncryptionHandler - no forward secrecy")
+    def __init__(self, cipher_class=None):
+        logger.critical("CRITICAL: BasicEncryptionHandler without forward secrecy is forbidden in production.")
+        raise RuntimeError("BasicEncryptionHandler is strictly prohibited under military fail-closed policy.")
     
     def initialize(self, key: bytes) -> None:
-        """
-        Initialize cipher with key.
-        
-        Args:
-            key: 32-byte encryption key
-        """
-        if len(key) != 32:
-            raise ValueError("Key must be 32 bytes")
-        
-        self.cipher = self.cipher_class(key)
-        logger.info("Basic encryption initialized")
+        raise RuntimeError("BasicEncryptionHandler is strictly prohibited under military fail-closed policy.")
     
     def encrypt(self, plaintext: bytes) -> bytes:
-        """
-        Encrypt plaintext.
-        
-        Args:
-            plaintext: Data to encrypt
-            
-        Returns:
-            Encrypted data with nonce prepended
-        """
-        if self.cipher is None:
-            raise RuntimeError("Cipher not initialized")
-        
-        # Generate random nonce
-        import secrets
-        nonce = secrets.token_bytes(12)  # 96-bit nonce for ChaCha20-Poly1305
-        
-        # Encrypt
-        ciphertext = self.cipher.encrypt(nonce, plaintext, None)
-        
-        # Return nonce + ciphertext
-        return nonce + ciphertext
+        raise RuntimeError("BasicEncryptionHandler is strictly prohibited under military fail-closed policy.")
     
     def decrypt(self, encrypted_data: bytes) -> bytes:
-        """
-        Decrypt encrypted data.
-        
-        Args:
-            encrypted_data: Encrypted data with nonce prepended
-            
-        Returns:
-            Decrypted plaintext
-        """
-        if self.cipher is None:
-            raise RuntimeError("Cipher not initialized")
-        
-        # Extract nonce and ciphertext
-        nonce = encrypted_data[:12]
-        ciphertext = encrypted_data[12:]
-        
-        # Decrypt
-        plaintext = self.cipher.decrypt(nonce, ciphertext, None)
-        
-        return plaintext
+        raise RuntimeError("BasicEncryptionHandler is strictly prohibited under military fail-closed policy.")
 
 
 # Global security degradation manager instance

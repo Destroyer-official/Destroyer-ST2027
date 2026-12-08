@@ -347,7 +347,12 @@ class AuthorityDecayEngine:
             self.last_attested_time = time.time()
 
     def set_simulated_elapsed_offline(self, seconds: float) -> None:
-        """Simulation helper to test decay levels."""
+        """Simulation helper to test decay levels (prohibited in production mode)."""
+        from production_gate import is_production
+        if is_production():
+            raise RuntimeError(
+                "FAIL-CLOSED: set_simulated_elapsed_offline is prohibited under P2P_PRODUCTION=1"
+            )
         with self.lock:
             self.last_attested_time = time.time() - seconds
 
