@@ -51,7 +51,7 @@ SUBMITTAL_ARTIFACT_DEFS: List[Dict[str, Any]] = [
     },
     {
         "id": "cmvp-manifest",
-        "relative_path": "compliance_reports/cmvp_fips140_3_submittal.json",
+        "relative_path": "compliance_reports/draft_cmvp_fips140_3_prep.json",
         "category": "CMVP Module Questionnaire & Submittal Manifest",
         "standard": "ISO/IEC 19790:2012 / NIST FIPS 140-3 Management Manual",
         "description": "Machine-readable module profile, roles/services matrix, security levels by section, and CSTL engagement instructions.",

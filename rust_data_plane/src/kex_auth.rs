@@ -35,8 +35,10 @@
 //! PSK-only authentication (`AuthMaterial::Psk`) is rejected fail-closed with
 //! `CoreError::AuthRequired`.
 //!
-//! Furthermore, following 2026/2027 post-quantum protocol standards (RFC 10024; FIPS 203;
-//! FIPS 204; Fiedler/Guenther PKC 2025; Bhargavan USENIX 2024; Giacon-Heuer-Poettering PKC 2018):
+//! Furthermore, following CNSA 2.0 component algorithms (FIPS 203; FIPS 204) and PQ
+//! authenticated-KEX research (Fiedler/Guenther PKC 2025; Bhargavan USENIX 2024;
+//! Giacon-Heuer-Poettering PKC 2018; noting that IETF RFC 10024 applies strictly to
+//! TLS 1.3 `tls_pq_policy.py` rather than this custom UDP/stream protocol):
 //! 1. **Verify-Before-Derive:** Mutual ML-DSA-87 signatures MUST verify against pinned
 //!    peer identity keys BEFORE any key material or decapsulation secret is derived.
 //! 2. **KDF Transcript Signature Binding:** The verified signatures are explicitly bound

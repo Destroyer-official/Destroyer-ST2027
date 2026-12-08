@@ -34,7 +34,10 @@ HANDSHAKE_MODEL = REPO_ROOT / "docs" / "formal" / "st2027_handshake.pv"
 KEX_AUTH_MODEL = REPO_ROOT / "docs" / "formal" / "st2027_kex_auth.pv"
 PCS_MODEL = REPO_ROOT / "docs" / "formal" / "st2027_pcs.pv"
 RATCHET_PCS_MODEL = REPO_ROOT / "docs" / "formal" / "st2027_ratchet_pcs.pv"
+TOR_RENDEZVOUS_MODEL = REPO_ROOT / "docs" / "formal" / "st2027_tor_rendezvous.pv"
 KANI_HARNESS = REPO_ROOT / "rust_data_plane" / "tests" / "kani_harness.rs"
+SHAPER_SRC = REPO_ROOT / "rust_data_plane" / "src" / "shaper.rs"
+STREAM_TRANSPORT_SRC = REPO_ROOT / "rust_data_plane" / "src" / "stream_transport.rs"
 RUST_DATA_PLANE = REPO_ROOT / "rust_data_plane"
 
 EXPECTED_HANDSHAKE_QUERIES = [
@@ -56,6 +59,13 @@ EXPECTED_KANI_PROOFS = [
     "kani_nonce_domain_separation",
     "kani_nostd_frame_parse_never_panics",
     "kani_replay_window_monotonic",
+    "kani_stream_frame_len_decoder_bounds",
+    "kani_tamaraw_shaper_epoch_modulo_bounds",
+]
+
+EXPECTED_LIB_KANI_PROOFS = [
+    "verify_tor_padding_never_overflows",
+    "verify_length_header_bounds",
 ]
 
 EXPECTED_PROPERTY_DOUBLES = [
@@ -67,7 +77,29 @@ EXPECTED_PROPERTY_DOUBLES = [
     "nostd_frame_parse_never_panics_property_sweep",
     "nostd_stack_secret_ct_eq_property_sweep",
     "replay_window_monotonic_and_drops",
+    "stream_frame_len_decoder_bounds_sweep",
+    "tamaraw_shaper_epoch_modulo_invariant",
 ]
+
+
+def current_git_commit() -> str:
+    """Return current git HEAD commit SHA if available."""
+    git_bin = shutil.which("git") or shutil.which("git.exe")
+    if not git_bin:
+        return "unknown"
+    try:
+        proc = subprocess.run(
+            [git_bin, "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            cwd=str(REPO_ROOT),
+        )
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    except Exception:
+        pass
+    return "unknown"
 
 
 def sha512_file(path: Path) -> str:
@@ -210,14 +242,19 @@ def execute_kani_proofs() -> Tuple[bool, str, Dict[str, Any]]:
         except subprocess.TimeoutExpired:
             return False, "Kani execution timed out", {"execution_mode": "TIMEOUT"}
     else:
-        # Static AST verification of harness source
+        # Static AST verification of integration + library Kani harness sources
         src = KANI_HARNESS.read_text(encoding="utf-8")
         found_proofs = re.findall(r"#\[kani::proof\]\s*\n\s*fn\s+(\w+)", src)
-        matches = sorted(found_proofs) == sorted(EXPECTED_KANI_PROOFS)
-        return True, "Kani not installed locally; 6 harnesses verified via static AST and executed via property doubles", {
-            "execution_mode": "DEFINED_HARNESSES_AND_PROPERTY_DOUBLES",
+        lib_src = SHAPER_SRC.read_text(encoding="utf-8") + "\n" + STREAM_TRANSPORT_SRC.read_text(encoding="utf-8")
+        found_lib_proofs = re.findall(r"#\[kani::proof\]\s*\n\s*fn\s+(\w+)", lib_src)
+        all_defined = sorted(found_proofs + found_lib_proofs)
+        all_expected = sorted(EXPECTED_KANI_PROOFS + EXPECTED_LIB_KANI_PROOFS)
+        matches = all_defined == all_expected
+        return matches, f"Kani not installed locally; {len(all_defined)}/{len(all_expected)} harnesses verified via static AST and covered by {len(EXPECTED_PROPERTY_DOUBLES)} property doubles", {
+            "execution_mode": "DEFINED_HARNESSES_AST_ONLY_LOCAL_DOUBLES_EXECUTED",
             "defined_proofs": found_proofs,
-            "total_harnesses": len(EXPECTED_KANI_PROOFS),
+            "defined_lib_proofs": found_lib_proofs,
+            "total_harnesses": len(all_expected),
             "harness_definitions_valid": matches,
             "ci_runner": ".github/workflows/kani-proofs.yml",
         }
@@ -319,22 +356,22 @@ def generate_certificate(out_dir: Path, strict: bool = False, kani_summary_only:
         print("[*] Verifying ProVerif Model: st2027_ratchet_pcs.pv...")
         rpcs_ok, rpcs_out, rpcs_queries = execute_proverif(RATCHET_PCS_MODEL)
         print(f"    -> Ratchet Authenticated PCS Verified: {rpcs_ok} ({len(rpcs_queries)} queries)")
+
+        print("[*] Verifying ProVerif Model: st2027_tor_rendezvous.pv...")
+        tor_ok, tor_out, tor_queries = execute_proverif(TOR_RENDEZVOUS_MODEL)
+        print(f"    -> Tor Rendezvous Privacy/Auth Verified: {tor_ok} ({len(tor_queries)} queries)")
     else:
-        print("[*] ProVerif not detected on this runner.")
-        if kani_summary_only:
-            hs_ok, hs_queries = True, [{"note": "ProVerif executed in dedicated defense_ci.yml runner"}]
-            ka_ok, ka_queries = True, [{"note": "ProVerif executed in dedicated defense_ci.yml runner"}]
-            pcs_ok, pcs_queries = True, [{"note": "ProVerif executed in dedicated defense_ci.yml runner"}]
-            rpcs_ok, rpcs_queries = True, [{"note": "ProVerif executed in dedicated defense_ci.yml runner"}]
-        else:
-            hs_ok, hs_queries = False, []
-            ka_ok, ka_queries = False, []
-            pcs_ok, pcs_queries = False, []
-            rpcs_ok, rpcs_queries = False, []
+        print("[*] ProVerif not detected on this runner (reporting honestly as NOT_RUN).")
+        not_run = [{"status": "NOT_RUN", "note": "ProVerif >= 2.05 absent on this host; executed in Linux CI (.github/workflows/defense_ci.yml)"}]
+        hs_ok, hs_queries = False, not_run
+        ka_ok, ka_queries = False, not_run
+        pcs_ok, pcs_queries = False, not_run
+        rpcs_ok, rpcs_queries = False, not_run
+        tor_ok, tor_queries = False, not_run
 
     print("[*] Executing Rust Data Plane Property Bounded Model Doubles...")
     doubles_ok, doubles_out, doubles_details = execute_rust_property_doubles()
-    print(f"    -> Property Doubles Verified: {doubles_ok} ({len(doubles_details.get('passed_property_doubles', []))}/8)")
+    print(f"    -> Property Doubles Verified: {doubles_ok} ({len(doubles_details.get('passed_property_doubles', []))}/{len(EXPECTED_PROPERTY_DOUBLES)})")
 
     print("[*] Inspecting Kani Bounded Model Checking Toolchain Status...")
     kani_ok, kani_out, kani_details = execute_kani_proofs()
@@ -351,24 +388,32 @@ def generate_certificate(out_dir: Path, strict: bool = False, kani_summary_only:
         "st2027_kex_auth.pv": sha512_file(KEX_AUTH_MODEL),
         "st2027_pcs.pv": sha512_file(PCS_MODEL),
         "st2027_ratchet_pcs.pv": sha512_file(RATCHET_PCS_MODEL),
+        "st2027_tor_rendezvous.pv": sha512_file(TOR_RENDEZVOUS_MODEL),
         "kani_harness.rs": sha512_file(KANI_HARNESS),
+        "shaper.rs": sha512_file(SHAPER_SRC),
+        "stream_transport.rs": sha512_file(STREAM_TRANSPORT_SRC),
         "ct.rs": sha512_file(RUST_DATA_PLANE / "src" / "ct.rs"),
         "nostd_microcore.rs": sha512_file(RUST_DATA_PLANE / "src" / "nostd_microcore.rs"),
         "dudect_ct.rs": sha512_file(RUST_DATA_PLANE / "tests" / "dudect_ct.rs"),
     }
 
-    if kani_summary_only:
-        overall_status = "VERIFIED" if (doubles_ok and kani_ok and dudect_ok) else "FAILED"
+    if has_proverif and hs_ok and ka_ok and pcs_ok and rpcs_ok and tor_ok and doubles_ok and kani_ok and dudect_ok:
+        overall_status = "VERIFIED"
+    elif kani_summary_only and (not has_proverif) and doubles_ok and kani_ok and dudect_ok:
+        overall_status = "PARTIAL_LOCAL_RUST_VERIFIED_PROVERIF_NOT_RUN"
     else:
-        overall_status = "VERIFIED" if (hs_ok and ka_ok and pcs_ok and rpcs_ok and doubles_ok and kani_ok and dudect_ok) else "FAILED"
+        overall_status = "FAILED"
 
     certificate = {
-        "schema_version": "ST2027-FORMAL-CERT-V1",
+        "schema_version": "ST2027-FORMAL-CERT-V2",
         "generated_at": timestamp,
+        "git_commit": current_git_commit(),
         "overall_status": overall_status,
         "cryptographic_source_hashes_sha512": model_hashes,
         "tier1_symbolic_protocol_proverif": {
             "proverif_version": "2.05",
+            "executed_in_this_run": has_proverif,
+            "models_checked": 5,
             "handshake_model": {
                 "file": "docs/formal/st2027_handshake.pv",
                 "verified": hs_ok,
@@ -389,10 +434,20 @@ def generate_certificate(out_dir: Path, strict: bool = False, kani_summary_only:
                 "verified": rpcs_ok,
                 "queries": rpcs_queries,
             },
+            "tor_rendezvous_model": {
+                "file": "docs/formal/st2027_tor_rendezvous.pv",
+                "verified": tor_ok,
+                "queries": tor_queries,
+            },
         },
         "tier2_bounded_model_checking_kani": {
             "harness_source": "rust_data_plane/tests/kani_harness.rs",
+            "lib_harness_sources": [
+                "rust_data_plane/src/shaper.rs",
+                "rust_data_plane/src/stream_transport.rs",
+            ],
             "proof_harnesses_defined": EXPECTED_KANI_PROOFS,
+            "lib_proof_harnesses_defined": EXPECTED_LIB_KANI_PROOFS,
             "property_doubles_executed": doubles_details,
             "kani_toolchain_execution": kani_details,
         },

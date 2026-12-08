@@ -1,17 +1,25 @@
 {
-  "schema_version": "ST2027-FORMAL-CERT-V1",
-  "generated_at": "2026-11-06T06:00:02.633048+00:00",
+  "schema_version": "ST2027-FORMAL-CERT-V2",
+  "generated_at": "2026-12-07T17:57:14.957115+00:00",
+  "git_commit": "44559e719732a16860c7ffe5709bdb610cbee7a9",
   "overall_status": "VERIFIED",
   "cryptographic_source_hashes_sha512": {
     "st2027_handshake.pv": "c4a242b7383fd2b214c904d915ae4378293ed08d4f57438b39ac3d1dbf3209e0e16ceb930c456096b21cf2cbc82ce318f712d13d401afa01680aca0562f59292",
+    "st2027_kex_auth.pv": "f2ca573e2649f65325fa061168f64a1f9a689abf3e60f53afbb0c7a1cee37915dcca7b227a0a8405f31619beb0bdcd23db73fe5a0bdb47cbe18e29bd07ece1e5",
     "st2027_pcs.pv": "7ddb17f85648ab98053c0dbd61f8544f280ab235113ee57a701fde46aa76a8f9897fb8d3a3cd54a0b746a2d204f549b79e1cce92b622fc640a88827165ed5946",
-    "kani_harness.rs": "fa0ef40fbaa47cbcb5de08068772193aacd475aa8f419f59a833624aa2a02024619ec799619a0fc09958d8d31fdb9ce31610a6a8590e9c6e6cdd42c726046db5",
-    "ct.rs": "ceaeba052b86b3e110a4ac2971b7658a5e51beed6124dc10e444f688c5a42e6ddbcfbac3f3df7ce4f1e52767d6bf5dfc8bcf8d70521f39926068c3318c29537d",
-    "nostd_microcore.rs": "43cb73c65208037f0f416065cec0ce9e3839659990abe5f2eaa7600610c9dafef72adfb47d76c73de527e861da25f18d8249e6331d4ad278e36e529f9cd85c2e",
-    "dudect_ct.rs": "4f4f3581efda8da88aacd3e46a2747bc8d450d9a680c535cbfe3589021c0587e423b225cbd57bd4abf67ca39653917f1db37df163114c54c72a1443ec6816e4f"
+    "st2027_ratchet_pcs.pv": "b1d9f69b9078c6109d10cf7f75b0d23899666f4697e94cba2918a5ab323d45446ddebad16cc63189aaff6393d4b1b5f7209efc837e2028e3f1a33bb6f0214d28",
+    "st2027_tor_rendezvous.pv": "bcda7b9051532cc6d7c7b84112d545314b48dd1f709c254996f5dc0d6a9e172b68431298ab3438400695f98e95fe8ae7d3fb072bfabef9bcb91e8ff6bdb64bb9",
+    "kani_harness.rs": "99cef7f63f239fa55396402ef1654351545bec6f9b52f3c30b7bbac9d43bd9319e7ac6e242c226596fb1a6c855e5468430d0d48e418c22710d04cf966ab2a448",
+    "shaper.rs": "04e219e32285be27858f1105aeff464d7a0d643ce3e19616760d5420a2905f461c0d4d18dc406fade0f0a22b32422a544a1ecaf24a718385a23720a31d8b255d",
+    "stream_transport.rs": "5de579973a3017ba436151f503fd66e5e8ac23847de0df6728b9bad021c98836d3164f270b9e0051ac5871431abf2e9215e21649e50f14540864a625392ed8ee",
+    "ct.rs": "91c67b1e01d5dfd1b43112eedac63e4f21d46623466506d44f8cb45845d9ddc546014a7be71f9cea196774d984abb30171593ae8435414f439ee4dd94e377b76",
+    "nostd_microcore.rs": "e04deec6d91b44588862c197d086e6ec139b92fe8015a7693f24e3bfb587775757c137ea8fe39b50af553628351ab1a959e639fdb9787730eaf4b86f9a550de9",
+    "dudect_ct.rs": "6f7184bda973d0b78f34a224e2876632cf2653b9021c7801e2aefd4829e95ea0662a60665d107af813c7d4e298c9d0275814fcc1d22e77ac69ac3ce03655f26c"
   },
   "tier1_symbolic_protocol_proverif": {
     "proverif_version": "2.05",
+    "executed_in_this_run": true,
+    "models_checked": 5,
     "handshake_model": {
       "file": "docs/formal/st2027_handshake.pv",
       "verified": true,
@@ -43,6 +51,32 @@
         }
       ]
     },
+    "kex_auth_model": {
+      "file": "docs/formal/st2027_kex_auth.pv",
+      "verified": true,
+      "queries": [
+        {
+          "query": "not attacker_p1(secret_payload[])",
+          "result": "true",
+          "verified": true
+        },
+        {
+          "query": "inj-event(R_Accepts(fk_2,ab_2,pk(sksI[]))) ==> inj-event(I_Accepts(fk_2,ab_2,pk(sksR[])))",
+          "result": "true",
+          "verified": true
+        },
+        {
+          "query": "inj-event(I_Accepts(fk_2,ab_2,pk(sksR[]))) ==> inj-event(R_Derived(fk_2,ab_2,pk(sksI[])))",
+          "result": "true",
+          "verified": true
+        },
+        {
+          "query": "inj-event(R_RecvsRecord(fk_2,s,m,pk(sksI[]))) ==> inj-event(I_SendsRecord(fk_2,s,m))",
+          "result": "true",
+          "verified": true
+        }
+      ]
+    },
     "pcs_model": {
       "file": "docs/formal/st2027_pcs.pv",
       "verified": true,
@@ -53,17 +87,59 @@
           "verified": true
         }
       ]
+    },
+    "ratchet_pcs_model": {
+      "file": "docs/formal/st2027_ratchet_pcs.pv",
+      "verified": true,
+      "queries": [
+        {
+          "query": "not attacker(secret_payload1[])",
+          "result": "true",
+          "verified": true
+        }
+      ]
+    },
+    "tor_rendezvous_model": {
+      "file": "docs/formal/st2027_tor_rendezvous.pv",
+      "verified": true,
+      "queries": [
+        {
+          "query": "not attacker_p1(secret_payload[])",
+          "result": "true",
+          "verified": true
+        },
+        {
+          "query": "inj-event(S_Accepts(k_2,tr_2,pk(sksC[]))) ==> inj-event(C_Accepts(k_2,tr_2))",
+          "result": "true",
+          "verified": true
+        },
+        {
+          "query": "not attacker_p1(pk(sksC2[]))",
+          "result": "true",
+          "verified": true
+        }
+      ]
     }
   },
   "tier2_bounded_model_checking_kani": {
     "harness_source": "rust_data_plane/tests/kani_harness.rs",
+    "lib_harness_sources": [
+      "rust_data_plane/src/shaper.rs",
+      "rust_data_plane/src/stream_transport.rs"
+    ],
     "proof_harnesses_defined": [
       "kani_cookie_gate_stateless_verification",
       "kani_frame_split_reassemble_roundtrip",
       "kani_max_stream_bytes_cap",
       "kani_nonce_domain_separation",
       "kani_nostd_frame_parse_never_panics",
-      "kani_replay_window_monotonic"
+      "kani_replay_window_monotonic",
+      "kani_stream_frame_len_decoder_bounds",
+      "kani_tamaraw_shaper_epoch_modulo_bounds"
+    ],
+    "lib_proof_harnesses_defined": [
+      "verify_tor_padding_never_overflows",
+      "verify_length_header_bounds"
     ],
     "property_doubles_executed": {
       "passed_property_doubles": [
@@ -74,23 +150,31 @@
         "nonce_domain_separation",
         "nostd_frame_parse_never_panics_property_sweep",
         "nostd_stack_secret_ct_eq_property_sweep",
-        "replay_window_monotonic_and_drops"
+        "replay_window_monotonic_and_drops",
+        "stream_frame_len_decoder_bounds_sweep",
+        "tamaraw_shaper_epoch_modulo_invariant"
       ],
-      "total_expected_doubles": 8,
+      "total_expected_doubles": 10,
       "exit_code": 0,
       "all_doubles_verified": true
     },
     "kani_toolchain_execution": {
-      "execution_mode": "DEFINED_HARNESSES_AND_PROPERTY_DOUBLES",
+      "execution_mode": "DEFINED_HARNESSES_AST_ONLY_LOCAL_DOUBLES_EXECUTED",
       "defined_proofs": [
         "kani_frame_split_reassemble_roundtrip",
         "kani_nonce_domain_separation",
         "kani_replay_window_monotonic",
         "kani_max_stream_bytes_cap",
         "kani_nostd_frame_parse_never_panics",
-        "kani_cookie_gate_stateless_verification"
+        "kani_cookie_gate_stateless_verification",
+        "kani_tamaraw_shaper_epoch_modulo_bounds",
+        "kani_stream_frame_len_decoder_bounds"
       ],
-      "total_harnesses": 6,
+      "defined_lib_proofs": [
+        "verify_tor_padding_never_overflows",
+        "verify_length_header_bounds"
+      ],
+      "total_harnesses": 10,
       "harness_definitions_valid": true,
       "ci_runner": ".github/workflows/kani-proofs.yml"
     }
@@ -99,14 +183,14 @@
     "standard": "Reparaz et al. DudeCT (Welch's two-sample t-test |t| < 4.5)",
     "decision_threshold": 4.5,
     "rust_dataplane_results": {
-      "ct_eq_t_statistic": 0.2715,
-      "stack_secret_ct_eq_t_statistic": 1.3671,
-      "positive_control_leaky_comparator_t_statistic": 75.247,
+      "ct_eq_t_statistic": 0.1946,
+      "stack_secret_ct_eq_t_statistic": 1.6834,
+      "positive_control_leaky_comparator_t_statistic": 13275.5724,
       "all_tests_passed": true
     },
     "python_runtime_results": {
-      "hmac_compare_digest_t_statistic": 0.1347,
-      "positive_control_leaky_comparator_t_statistic": 16.0661,
+      "hmac_compare_digest_t_statistic": 3.2255,
+      "positive_control_leaky_comparator_t_statistic": 6957.0742,
       "all_tests_passed": true
     },
     "verified_constant_time": true

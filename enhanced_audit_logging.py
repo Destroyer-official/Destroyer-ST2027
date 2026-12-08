@@ -394,9 +394,9 @@ class HashChainAuditLogger:
         """Initialize ML-DSA-87 signature system for log export."""
         try:
             from liboqs_wrapper import HybridSignature
-            self._signature_impl = HybridSignature(mode='fast')  # ML-DSA-87
+            self._signature_impl = HybridSignature(mode='dual')  # ML-DSA-87 + SLH-DSA-256f
             self._signing_keys = self._signature_impl.keygen()
-            logger.info("ML-DSA-87 signature system initialized for audit log signing")
+            logger.info("Dual PQC signature system (ML-DSA-87 + SLH-DSA-256f) initialized for audit log signing")
         except ImportError as e:
             logger.warning(f"ML-DSA-87 not available, using fallback: {e}")
             self._signature_impl = None
@@ -410,7 +410,7 @@ class HashChainAuditLogger:
             
             # Enforce Write-Ahead Logging (WAL) and synchronous commit for crash-resilience and tamper-resistance
             cursor.execute('PRAGMA journal_mode=WAL;')
-            cursor.execute('PRAGMA synchronous=NORMAL;')
+            cursor.execute('PRAGMA synchronous=FULL;')
             
             # Create hash chain entries table with all required fields per Requirements 9.1
             cursor.execute('''

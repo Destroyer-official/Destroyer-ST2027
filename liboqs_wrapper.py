@@ -1161,12 +1161,13 @@ class HybridSignature:
     - 'dual': Use both signatures (for maximum assurance in critical scenarios)
     """
     
-    def __init__(self, mode: str = 'fast'):
+    def __init__(self, mode: str = 'dual'):
         """
         Initialize hybrid signature system.
         
         Args:
-            mode: Signature mode - 'fast', 'secure', or 'dual'
+            mode: Signature mode - 'dual' (default: ML-DSA-87 + SLH-DSA-256f),
+                  'secure' (SLH-DSA-256f), or 'fast' (ML-DSA-87)
         """
         if mode not in ['fast', 'secure', 'dual']:
             raise ValueError("Mode must be 'fast', 'secure', or 'dual'")

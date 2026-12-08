@@ -9,8 +9,10 @@
 //! Research grounding:
 //! - CNSA 2.0: ML-KEM-1024 (FIPS 203), ML-DSA-87 (FIPS 204),
 //!   AES-256-GCM, SHA-384 (SHA-512 allowed for HKDF internals).
-//! - RFC 10024 hybrids: session safe while AT LEAST ONE KEM half holds;
-//!   classical-only refused (`ClassicalOnlyRefused`).
+//! - Hybrid KEM pairing (`SecP384r1` + `ML-KEM-1024`, inspired by RFC 10024 TLS 1.3
+//!   hybrid principles; note RFC 10024 itself governs TLS 1.3 only, whereas our custom
+//!   UDP/stream `kex_auth` protocol binds its own transcript + HKDF-SHA384 schedule):
+//!   session safe while AT LEAST ONE KEM half holds; classical-only refused (`ClassicalOnlyRefused`).
 //! - Signal PQXDH analyses (Fiedler/Guenther PKC 2025; Bhargavan USENIX
 //!   2024): KEM ciphertext must bind the encapsulation key; transcript
 //!   hashes must cover every transmitted bundle.

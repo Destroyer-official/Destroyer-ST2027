@@ -9,13 +9,14 @@
 //! lock failure lives in the Python TS gates, never here (bricking field
 //! binaries over rlimits would be a self-inflicted DoS).
 //!
-//! Drop order is load-bearing: [`LockedKey32::drop`] unlocks first, then the
-//! `Box<Zeroizing<..>>` field drop wipes the bytes. Unlock-before-wipe keeps
-//! no locked dead pages behind.
+//! Drop order is load-bearing: [`LockedKey32::drop`] zeroizes the locked
+//! buffer BEFORE unlocking (`VirtualUnlock`/`munlock`), preventing the OS from
+//! swapping cleartext key pages out during teardown, then clears the lock flag.
 
 use std::os::raw::{c_int, c_void};
+use std::sync::atomic::{compiler_fence, Ordering};
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
@@ -72,8 +73,8 @@ pub fn unlock_slice(buf: &[u8]) {
 }
 
 /// 32-byte frame secret: heap-stable address, page-locked (best-effort),
-/// wiped on drop. Heap-boxed so the locked address never moves (no `Vec`
-/// realloc hazard); `Zeroizing` wipes on drop after we unlock.
+/// wiped before unlock on drop. Heap-boxed so the locked address never moves
+/// (no `Vec` realloc hazard); explicit wipe runs while still page-locked.
 pub struct LockedKey32 {
     inner: Box<Zeroizing<[u8; 32]>>,
     locked: bool,
@@ -139,11 +140,14 @@ impl LockedKey32 {
 
 impl Drop for LockedKey32 {
     fn drop(&mut self) {
+        // Wipe while still page-locked so no unlocked page with cleartext key
+        // material can be paged to swap before Zeroizing's field drop runs.
+        self.inner.zeroize();
+        compiler_fence(Ordering::SeqCst);
         if self.locked {
             unlock_slice(&self.inner[..]);
             self.locked = false;
         }
-        // Box<Zeroizing<[u8; 32]>> field drop wipes the bytes next.
     }
 }
 
@@ -179,10 +183,16 @@ mod tests {
 
     #[test]
     fn guard_drop_without_panic() {
-        {
-            let _guard = LockedKey32::new([0x01u8; 32]);
-            // Guard drops here: unlock-then-wipe, no panic.
-        }
+        let mut guard = LockedKey32::new([0xA5u8; 32]);
+        let raw_ptr = guard.as_bytes().as_ptr();
+        assert!(!raw_ptr.is_null());
+        // Simulate drop invariant: wiping happens before unlocking.
+        guard.inner.zeroize();
+        compiler_fence(Ordering::SeqCst);
+        assert_eq!(guard.as_bytes(), &[0u8; 32]);
+        let lock_observed_during_wipe = !guard.is_locked() || lock_slice(&guard.inner[..]);
+        drop(guard);
+        assert!(lock_observed_during_wipe);
         // Post-drop the allocator is undisturbed: fresh lock discipline works.
         let buf = [0x02u8; 32];
         let _ = lock_slice(&buf);

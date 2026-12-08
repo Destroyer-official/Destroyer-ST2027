@@ -147,8 +147,8 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          recv-file --key-file PATH|--key-stdin --state PATH --bind ADDR --out PATH --count K [--timeout-ms MS]\n\
          diode-send --key-file PATH|--key-stdin --state PATH --to ADDR --file PATH [--parity-ratio FLOAT]\n\
          diode-recv --key-file PATH|--key-stdin --state PATH --bind ADDR --out PATH [--timeout-ms MS]\n\
-         doc-seal   --in PATH [--out PATH]                              package document with SHA-384 integrity envelope\n\
-         doc-open   --in PATH [--out PATH]                              verify SHA-384 envelope & unpack document\n\
+         doc-seal   --key-file PATH|--key-stdin --in PATH [--out PATH]      seal + encrypt document (DOCV2 AES-256-GCM authenticated AEAD)\n\
+         doc-open   --key-file PATH|--key-stdin --in PATH [--out PATH]      authenticate + decrypt DOCV2 document\n\
          stream-chaff --key-file PATH|--key-stdin --state PATH --to ADDR [--interval-ms MS] [--count N] [--quantum 256|512|1232] [--tactical-profile high-throughput|satellite|covert] [--poisson]\n\
          channel --key-file PATH|--key-stdin --state PATH --bind ADDR --to ADDR [--role initiator|responder] [--interval-ms MS] [--quantum 256|512|1232] [--tactical-profile high-throughput|satellite|covert] [--poisson] [--msg TEXT] [--count N] [--recv-count N] [--timeout-ms MS]\n\
          terminal --key-file PATH|--key-stdin --state PATH --bind ADDR --to ADDR [--role initiator|responder] [--interval-ms MS] [--quantum 256|512|1232] [--tactical-profile high-throughput|satellite|covert] [--poisson] [--sas TEXT] [--callsign TEXT] [--count N] [--recv-count N] [--timeout-ms MS]\n\
@@ -490,6 +490,15 @@ fn auth_binding_pki(
 /// The guard page-locks (best-effort) a heap-stable copy, wipes + unlocks
 /// on drop; callers copy out once via as_bytes() then drop at the same
 /// points where the raw array was previously zeroized (identical lifetime).
+fn enforce_strict_memlock_if_required(out: &LockedKey32) {
+    let explicit_lab_unlock = std::env::var("P2P_ALLOW_UNLOCKED_MEM").as_deref() == Ok("1")
+        && !policy::is_production_env()
+        && std::env::var("P2P_STRICT_MEMLOCK").as_deref() != Ok("1");
+    if !explicit_lab_unlock {
+        out.require_locked().unwrap_or_else(|e| fail(e));
+    }
+}
+
 fn load_key_material(args: &[String]) -> (LockedKey32, [u8; 16]) {
     reject_forbidden_cli(args);
     let from_file = get_flag(args, "--key-file");
@@ -508,9 +517,7 @@ fn load_key_material(args: &[String]) -> (LockedKey32, [u8; 16]) {
             }
             _ => fail("key file unreadable"),
         });
-        if std::env::var("P2P_STRICT_MEMLOCK").as_deref() == Ok("1") {
-            out.require_locked().unwrap_or_else(|e| fail(e));
-        }
+        enforce_strict_memlock_if_required(&out);
         let digest = Sha384::digest(out.as_bytes());
         let mut key_id = [0u8; 16];
         key_id.copy_from_slice(&digest[..16]);
@@ -524,9 +531,7 @@ fn load_key_material(args: &[String]) -> (LockedKey32, [u8; 16]) {
     };
     // Direct in-place parse into page-locked buffer: zero stack copies of raw secret
     let out = LockedKey32::from_hex(&hex_z).unwrap_or_else(|e| fail(e));
-    if std::env::var("P2P_STRICT_MEMLOCK").as_deref() == Ok("1") {
-        out.require_locked().unwrap_or_else(|e| fail(e));
-    }
+    enforce_strict_memlock_if_required(&out);
     hex_z.zeroize();
     let digest = Sha384::digest(out.as_bytes());
     let mut key_id = [0u8; 16];
@@ -2775,7 +2780,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         .unwrap_or(3);
     let rekey_interval: u64 = get_flag(args, "--rekey-interval")
         .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
+        .unwrap_or(128);
     let use_stdin = has_flag(args, "--stdin");
     let use_poisson = has_flag(args, "--poisson")
         || profile.map(|p| p.default_poisson()).unwrap_or(false)
@@ -3492,7 +3497,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         .unwrap_or(3);
     let rekey_interval: u64 = get_flag(args, "--rekey-interval")
         .and_then(|s| s.parse().ok())
-        .unwrap_or(200);
+        .unwrap_or(128);
     let use_poisson = has_flag(args, "--poisson")
         || profile.map(|p| p.default_poisson()).unwrap_or(false)
         || std::env::var("P2P_POISSON_CHAFF")
@@ -5661,6 +5666,7 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
         None
     } else {
         let locked = LockedKey32::new(raw_key);
+        enforce_strict_memlock_if_required(&locked);
         let digest = Sha384::digest(raw_key);
         let mut key_id = [0u8; 16];
         key_id.copy_from_slice(&digest[..16]);
@@ -5972,6 +5978,7 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
         None
     } else {
         let locked = LockedKey32::new(raw_key);
+        enforce_strict_memlock_if_required(&locked);
         let digest = Sha384::digest(raw_key);
         let mut key_id = [0u8; 16];
         key_id.copy_from_slice(&digest[..16]);
@@ -6411,17 +6418,32 @@ fn cmd_nc3_safety_gate(args: &[String]) {
 
 fn cmd_doc_seal(args: &[String]) {
     reject_forbidden_cli(args);
+    if has_flag(args, "--unkeyed-digest-only") {
+        fail("SECURITY VIOLATION: unkeyed DOC: mode removed; doc-seal requires --key-file PATH or --key-stdin for DOCV2 AES-256-GCM authenticated sealing");
+    }
     let path = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
+    ensure_non_symlink_regular_input(&path, "--in");
     let bytes = std::fs::read(&path).unwrap_or_else(|_| fail("cannot read file"));
     let filename = std::path::Path::new(&path)
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("file.dat");
-    let (meta, wire) = destroyer_core::doc_transfer::package_document(filename, &bytes);
+
+    if get_flag(args, "--key-file").is_none() && !has_flag(args, "--key-stdin") {
+        fail("doc-seal requires --key-file PATH or --key-stdin for DOCV2 AES-256-GCM authenticated sealing");
+    }
+    let (kb, _key_id) = load_key_material(args);
+    let (meta, wire) = destroyer_core::doc_transfer::seal_document_authenticated(
+        kb.as_bytes(),
+        filename,
+        &bytes,
+    )
+    .unwrap_or_else(|e| fail(&format!("authenticated doc-seal failed: {e}")));
+
     if let Some(out) = get_flag(args, "--out") {
-        std::fs::write(&out, &wire).unwrap_or_else(|_| fail("cannot write output"));
+        write_exclusive_regular_file(&out, &wire, "--out");
         println!(
-            "doc-seal: SUCCESS file={} size={} sha384={}",
+            "doc-seal: SUCCESS format=DOCV2 file={} size={} sha384={}",
             meta.filename, meta.size_bytes, meta.sha384_hex
         );
     } else {
@@ -6432,11 +6454,22 @@ fn cmd_doc_seal(args: &[String]) {
 fn cmd_doc_open(args: &[String]) {
     reject_forbidden_cli(args);
     let path = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
+    ensure_non_symlink_regular_input(&path, "--in");
     let wire = std::fs::read(&path).unwrap_or_else(|_| fail("cannot read file"));
-    let (meta, content) = destroyer_core::doc_transfer::unpack_and_verify_document(&wire)
-        .unwrap_or_else(|e| fail(&format!("unpack and verify failed: {e}")));
+
+    if !wire.starts_with(b"DOCV2:") {
+        fail("SECURITY REFUSAL: doc-open requires DOCV2 AES-256-GCM authenticated envelope (unkeyed DOC: envelopes refused)");
+    }
+    if get_flag(args, "--key-file").is_none() && !has_flag(args, "--key-stdin") {
+        fail("doc-open on DOCV2 envelope requires --key-file PATH or --key-stdin");
+    }
+    let (kb, _key_id) = load_key_material(args);
+    let (meta, content) =
+        destroyer_core::doc_transfer::open_document_authenticated(kb.as_bytes(), &wire)
+            .unwrap_or_else(|e| fail(&format!("authenticated doc-open failed: {e}")));
+
     if let Some(out) = get_flag(args, "--out") {
-        std::fs::write(&out, &content).unwrap_or_else(|_| fail("cannot write output"));
+        write_exclusive_regular_file(&out, &content, "--out");
         println!(
             "doc-open: SUCCESS verified={} size={}",
             meta.filename, meta.size_bytes
@@ -8253,6 +8286,9 @@ fn cmd_production_check(args: &[String]) {
 
     cmd_selftest();
     let harden = destroyer_core::os_hardening::harden_process(true);
+    let memlock_probe = LockedKey32::new([0xA5u8; 32]);
+    let memlock_supported = memlock_probe.is_locked();
+    drop(memlock_probe);
     let prod_env = policy::is_production_env();
     let tpm2_present = probe_tpm2_present();
 
@@ -8276,6 +8312,7 @@ fn cmd_production_check(args: &[String]) {
         "os_hardening_dumps_suppressed": harden.dumps_suppressed,
         "os_hardening_dynamic_code_prohibited": harden.dynamic_code_prohibited,
         "os_hardening_extension_points_disabled": harden.extension_points_disabled,
+        "memlock_supported": memlock_supported,
         "production_env": prod_env,
         "tpm2_present": tpm2_present,
         "pkcs11_token_present": pkcs11_token_present,
@@ -8287,9 +8324,9 @@ fn cmd_production_check(args: &[String]) {
     });
     println!("{summary}");
 
-    if strict_hw && (!prod_env || !tpm2_present || !pkcs11_token_present || !tor_bridge_present) {
+    if strict_hw && (!prod_env || !memlock_supported || !tpm2_present || !pkcs11_token_present || !tor_bridge_present) {
         fail(&format!(
-            "STRICT HARDWARE REFUSAL: prod_env={prod_env} tpm2_present={tpm2_present} pkcs11_token_present={pkcs11_token_present} tor_bridge_present={tor_bridge_present}"
+            "STRICT HARDWARE REFUSAL: prod_env={prod_env} memlock_supported={memlock_supported} tpm2_present={tpm2_present} pkcs11_token_present={pkcs11_token_present} tor_bridge_present={tor_bridge_present}"
         ));
     }
 }

@@ -40,7 +40,7 @@ The Target of Evaluation (TOE) is being prepared toward the following augmented 
    - Automated vulnerability monitoring and regression test suites.
    - 63 historical security findings remediated in-repo with gate suites (`test_remediated_63_findings.py`).
 2. **`AVA_VAN.5` (Advanced Vulnerability Analysis)**:
-   - NOT ASSESSED. Requires accredited-lab penetration testing. In-repo adversarial drill outcomes live in `compliance_reports/independent_redteam_assessment.json` (self-conducted).
+   - NOT ASSESSED. Requires accredited-lab penetration testing. In-repo adversarial drill outcomes live in `compliance_reports/self_redteam_drill_report.json` (self-conducted).
 3. **`ADV_FSP.4` (Complete Functional Specification)**:
    - Draft functional specification of security functions, interfaces, and state transitions within the cryptographic boundary.
 4. **`ATE_FUN.1` (Functional Testing)**:

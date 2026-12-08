@@ -511,8 +511,8 @@ class Test2027DefenseHardening(unittest.TestCase):
         no fake evaluators, no authorization verdicts -- while keeping the
         technical drill substance (vectors, dual-custody posture).
         """
-        redteam_file = PROJECT_ROOT / "compliance_reports" / "independent_redteam_assessment.json"
-        self.assertTrue(redteam_file.exists(), "independent_redteam_assessment.json must exist")
+        redteam_file = PROJECT_ROOT / "compliance_reports" / "self_redteam_drill_report.json"
+        self.assertTrue(redteam_file.exists(), "self_redteam_drill_report.json must exist")
 
         with open(redteam_file, "r", encoding="utf-8") as f:
             doc = json.load(f)
@@ -534,11 +534,11 @@ class Test2027DefenseHardening(unittest.TestCase):
     def test_niap_common_criteria_and_cmvp_submittal_coverage(self):
         """Verify NIAP Common Criteria matrix and CMVP submittal specifications exist."""
         niap_file = PROJECT_ROOT / "compliance_reports" / "niap_common_criteria_matrix.json"
-        cmvp_file = PROJECT_ROOT / "compliance_reports" / "cmvp_fips140_3_submittal.json"
+        cmvp_file = PROJECT_ROOT / "compliance_reports" / "draft_cmvp_fips140_3_prep.json"
         affidavit_file = PROJECT_ROOT / "certs" / "key_ceremony_affidavit.json"
 
         self.assertTrue(niap_file.exists(), "niap_common_criteria_matrix.json must exist")
-        self.assertTrue(cmvp_file.exists(), "cmvp_fips140_3_submittal.json must exist")
+        self.assertTrue(cmvp_file.exists(), "draft_cmvp_fips140_3_prep.json must exist")
         self.assertTrue(affidavit_file.exists(), "key_ceremony_affidavit.json must exist")
 
         with open(niap_file, "r", encoding="utf-8") as f:

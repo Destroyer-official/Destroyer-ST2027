@@ -1,8 +1,8 @@
 {
   "cmt_laboratory_submittal_manifest": {
-    "manifest_id": "CMT-SUBMITTAL-768b4417-36eb-4817-ad5f-e55f17fe299c",
+    "manifest_id": "CMT-SUBMITTAL-ce91d118-5ddb-4895-9fd4-3ffb3ebb3fba",
     "schema_version": "2027.1.0-CNSA2-MIL",
-    "published_utc": "2026-12-06T12:13:37.967572+00:00",
+    "published_utc": "2026-12-07T17:56:29.590488+00:00",
     "submittal_type": "Cryptographic Module Testing (CMT) Laboratory Evaluation Dossier & Authorizing Official (AO) Authorization Package",
     "module_identification": {
       "module_name": "Secure P2P Sovereign Cryptographic Module",
@@ -52,9 +52,9 @@
         "category": "FIPS 140-3 Cryptographic Module Security Policy (CMSP)",
         "standard": "ISO/IEC 19790:2012 \u00a77.2 / NIST SP 800-140B",
         "description": "Non-proprietary cryptographic module security policy detailing physical/logical boundaries, roles, services, CSP lifecycle, self-tests, and zeroization.",
-        "file_size_bytes": 21019,
-        "sha384": "f84d1c40646277d4c3b4f9cec315eb1f17b01ae78f8209d45fc64ff1cef52306598ad05f08db8fb2e31e4c0d512975c0",
-        "sha512": "99ff90e82baab1d641a791390ca2bb33b3f506e24e88325846174c0d7c0b9142b31b4ff0ced91c71ed072a124197f31e2d1070e71a7b76ce38458b85f3a81f5c",
+        "file_size_bytes": 21049,
+        "sha384": "21e236eb8ad437199b36a79b69bf783d1e249e66b9c03498ee3842398e0b935ede5afc327634a4886211abce87a8c5b3",
+        "sha512": "79de1b8a377e116078f313e3583f9020b7f0a8aedcab165d23dba69352d098047762f5114998b19fb97bb5599dffd909ae001d8edb16d3610cd9fe9c1fc9b48d",
         "cryptographic_signature": {
           "algorithm": "N/A",
           "status": "N/A",
@@ -64,7 +64,7 @@
       },
       {
         "artifact_id": "cmvp-manifest",
-        "relative_path": "compliance_reports/cmvp_fips140_3_submittal.json",
+        "relative_path": "compliance_reports/draft_cmvp_fips140_3_prep.json",
         "category": "CMVP Module Questionnaire & Submittal Manifest",
         "standard": "ISO/IEC 19790:2012 / NIST FIPS 140-3 Management Manual",
         "description": "Machine-readable module profile, roles/services matrix, security levels by section, and CSTL engagement instructions.",
@@ -74,8 +74,8 @@
         "cryptographic_signature": {
           "algorithm": "ML-DSA-87 (FIPS 204)",
           "status": "PASS",
-          "signature_file": "compliance_reports/cmvp_fips140_3_submittal.json.mldsa87.sig",
-          "public_key_file": "compliance_reports/cmvp_fips140_3_submittal.json.mldsa87.pub"
+          "signature_file": "compliance_reports/draft_cmvp_fips140_3_prep.json.mldsa87.sig",
+          "public_key_file": "compliance_reports/draft_cmvp_fips140_3_prep.json.mldsa87.pub"
         }
       },
       {
@@ -195,7 +195,7 @@
         "relative_path": "compliance_reports/dod_zero_trust_assessment.json",
         "category": "DoD Zero Trust Architecture Strategy 2027 Assessment",
         "standard": "DoD Zero Trust Reference Architecture v2.0 (7 Pillars)",
-        "description": "Rigorous automated assessment report verifying 100% satisfaction across User, Device, Network, Environment, Workload, Data, and Visibility pillars.",
+        "description": "Internal self-assessment report checking User, Device, Network, Environment, Workload, Data, and Visibility controls (not external ATO).",
         "file_size_bytes": 12722,
         "sha384": "f642e8056c33f862b5df8ac16f0ffa971addbe5771a985a8dde066bbd3f9f034768eb382f6a8cc57307961625088518c",
         "sha512": "716054d1b866b0179b6d5d4b39391703be57e2f8ea22147f15f72da0b7d147a898ba7356dc5b0e851343908e84a13c7bf6934fca1d45d428e444655ab46bb35d",

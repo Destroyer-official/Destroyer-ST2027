@@ -6,7 +6,7 @@ authorization package. It is NOT an Authorizing Official and grants NOTHING:
 ATO/cATO decisions require a delegated AO reviewing a Security Authorization
 Package in eMASS (plus NIAP/CMVP/CSfC steps for NSS). This script checks the
 10 in-repo evidence gates and writes a machine-readable SELF-ASSESSMENT
-record: compliance_reports/ato_authorization_decision.json.
+record: compliance_reports/self_assessed_ato_readiness_pack.json.
 
 Evaluates the complete Phase 1-4 compliance dossier:
 - Gate 1: NIST OSCAL v1.1.0 System Security Plan (SSP) & ML-DSA-87 Digital Signature
@@ -415,7 +415,7 @@ class AODecisionEngine:
         """Evaluate all gates and write a SELF-ASSESSMENT evidence pack.
 
         Returns the decision dict and writes
-        compliance_reports/ato_authorization_decision.json. The
+        compliance_reports/self_assessed_ato_readiness_pack.json. The
         "authorization_decision" section is a SELF-ASSESSMENT RECORD for AO
         package assembly -- status is SELF-ASSESS-PASS/FAIL, never GRANTED.
         Only a delegated Authorizing Official can grant/deny authorization.
@@ -483,7 +483,7 @@ class AODecisionEngine:
 
         out_dir = Path(output_dir) if output_dir is not None else REPORTS_DIR
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = out_dir / "ato_authorization_decision.json"
+        out_path = out_dir / "self_assessed_ato_readiness_pack.json"
         out_path.write_text(json.dumps(decision, indent=2), encoding="utf-8")
 
         print("-" * 80)

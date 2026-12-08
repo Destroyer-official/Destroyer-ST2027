@@ -4316,12 +4316,12 @@ class QuantumResistanceFutureProfing:
                 elif self._sphincs_impl == "production_ml_dsa":
                     # Use ML-DSA-87 as quantum-resistant alternative
                     from pqc_algorithms import HybridSignature
-                    self._algorithm_instances["SPHINCS+"] = HybridSignature(mode='fast')
-                    self.logger.info("Initialized ML-DSA-87 as quantum-resistant signature alternative")
+                    self._algorithm_instances["SPHINCS+"] = HybridSignature(mode='dual')
+                    self.logger.info("Initialized dual ML-DSA-87 + SLH-DSA-256f as quantum-resistant signature instance")
                 else:
-                    self.logger.info("SPHINCS+ implementation type not recognized, using ML-DSA-87")
+                    self.logger.info("SPHINCS+ implementation type not recognized, using dual ML-DSA-87 + SLH-DSA-256f")
                     from pqc_algorithms import HybridSignature
-                    self._algorithm_instances["SPHINCS+"] = HybridSignature(mode='fast')
+                    self._algorithm_instances["SPHINCS+"] = HybridSignature(mode='dual')
 
 
         algo_names = ", ".join(self._algorithm_instances.keys())

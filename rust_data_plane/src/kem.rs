@@ -1,8 +1,15 @@
-//! Hybrid key exchange: SecP384r1 + ML-KEM-1024 (RFC 10024 / CNSA 2.0 L5).
+//! Hybrid key exchange: SecP384r1 + ML-KEM-1024 (CNSA 2.0 L5 parameter pairing).
 //!
-//! Construction follows RFC 10024 (PQ/T hybrids for TLS 1.3):
-//! both algorithms run, outputs are concatenated — the session is safe while
-//! AT LEAST ONE component holds. Shared secret = `ml_ss(32) || p384_ss(48)`.
+//! Pairs ECDH P-384 with ML-KEM-1024 so both algorithms run and their shared
+//! secrets are combined into `ml_ss(32) || p384_ss(48)` (derived further in
+//! `kex_auth.rs` via HKDF-SHA384 over the protocol transcript).
+//!
+//! Note on standards scope: RFC 10024 specifies the `SecP384r1MLKEM1024` hybrid
+//! key exchange specifically for **TLS 1.3** (`tls_pq_policy.py` /
+//! `tls_channel_manager.py`). This custom UDP/stream protocol in `kex_auth.rs`
+//! reuses the same CNSA 2.0 component algorithms (`SecP384r1` + `ML-KEM-1024`)
+//! and combiner principle (session secure while at least one KEM half holds),
+//! but defines its own handshake transcript and HKDF schedule rather than TLS 1.3.
 //!
 //! Group: `SecP384r1MLKEM1024`. This is the NSA CNSA 2.0 Level-5 hybrid
 //! pairing (ML-KEM-1024, FIPS 203, Cat-5 + P-384 ECDH). There is no

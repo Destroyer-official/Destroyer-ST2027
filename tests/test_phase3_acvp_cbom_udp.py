@@ -288,9 +288,9 @@ class TestFips140_3AndNiapCommonCriteria:
         """Verify FIPS 140-3 CMSP documentation and signed NVLAP/CMVP submittal package."""
         from liboqs_wrapper import LibOQS_MLDSA_87
         doc_path = Path("docs/FIPS_140_3_SECURITY_POLICY.md")
-        submittal_path = Path("compliance_reports/cmvp_fips140_3_submittal.json")
-        sig_path = Path("compliance_reports/cmvp_fips140_3_submittal.json.mldsa87.sig")
-        pub_path = Path("compliance_reports/cmvp_fips140_3_submittal.json.mldsa87.pub")
+        submittal_path = Path("compliance_reports/draft_cmvp_fips140_3_prep.json")
+        sig_path = Path("compliance_reports/draft_cmvp_fips140_3_prep.json.mldsa87.sig")
+        pub_path = Path("compliance_reports/draft_cmvp_fips140_3_prep.json.mldsa87.pub")
 
         assert doc_path.exists()  # nosec: B101
         assert submittal_path.exists() and sig_path.exists() and pub_path.exists()  # nosec: B101

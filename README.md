@@ -55,7 +55,7 @@ Evaluation Status     : CONTROLLED PRE-EVALUATION ENGINEERING BASELINE (Software
 
 ## Abstract
 
-This technical manual presents the architectural baseline, protocol specifications, symbolic verification models, and operational runbooks for **Secure Transmit 2027 (ST2027)**. Engineered for high-assurance National Security Systems (NSS), ST2027 replaces legacy non-hybridized classical schemes (RSA, standalone non-hybrid ECDH, ECDSA) with **NSA CNSA Suite 2.0** algorithms on its authoritative production path: **NIST FIPS 203 ML-KEM-1024**, **NIST FIPS 204 ML-DSA-87**, **AES-256-GCM**, and **SHA-384**. During the sovereign transition window, a classical leg is retained strictly inside standards-track hybrid key exchanges: the authoritative standalone native Rust data plane (`secure-transmit`) and `HybridKeyExchange2027` enforce `SecP384r1MLKEM1024` (NIST P-384 combined with ML-KEM-1024, Category 5 path per RFC 10024 and OpenSSL 3.5), rendering classical-only operation structurally unrepresentable in production builds (`--no-default-features`). By contrast, the quarantined Python `--lab` `SecureP2PChat` / `hybrid_kex_legacy` path retains legacy X25519 + ML-KEM-1024 compatibility bindings for isolated non-production evaluation and is strictly prohibited when `P2P_PRODUCTION=1`.
+This technical manual presents the architectural baseline, protocol specifications, symbolic verification models, and operational runbooks for **Secure Transmit 2027 (ST2027)**. Engineered for high-assurance National Security Systems (NSS), ST2027 replaces legacy non-hybridized classical schemes (RSA, standalone non-hybrid ECDH, ECDSA) with **NSA CNSA Suite 2.0** algorithms on its authoritative production path: **NIST FIPS 203 ML-KEM-1024**, **NIST FIPS 204 ML-DSA-87**, **AES-256-GCM**, and **SHA-384**. During the sovereign transition window, a classical leg is retained strictly inside standards-track hybrid key exchanges: the authoritative standalone native Rust data plane (`secure-transmit`) and `HybridKeyExchange2027` pair P-384 ECDH with ML-KEM-1024 (`SecP384r1MLKEM1024`, CNSA 2.0 Category 5). For TLS 1.3 links (`tls_pq_policy.py` / `tls_channel_manager.py`), this follows IETF RFC 10024 and OpenSSL 3.5; the custom UDP/stream protocol in `kex_auth.rs` reuses those same hybrid components with its own mutually authenticated transcript and HKDF-SHA384 schedule, rendering classical-only operation structurally unrepresentable in production builds (`--no-default-features`). By contrast, the quarantined Python `--lab` `SecureP2PChat` / `hybrid_kex_legacy` path retains legacy X25519 + ML-KEM-1024 compatibility bindings for isolated non-production evaluation and is strictly prohibited when `P2P_PRODUCTION=1`.
 
 The platform implements post-quantum cryptographic algorithms targeting NSA CNSA Suite 2.0 Category 5 strength against Cryptanalytically Relevant Quantum Computers (CRQCs) executing Shor's or Grover's algorithms, mitigates localized packet-size and keystroke timing correlation via constant-rate 50ms cell pacing and Poisson cover cells (subject to the Anonymity Trilemma boundary in Section 0), provides simplex optical data diode framing with Cauchy-Reed-Solomon erasure coding ($K=8, M=4$) when deployed over single-strand fiber hardware, and mandates dual-smartcard split knowledge for Nuclear Command and Control (NC3) directives when physical CCID hardware is attached.
 
@@ -209,7 +209,7 @@ The ST2027 cryptographic architecture adheres strictly to the **NSA Commercial N
 +---------------------------------------------------------------------------------------------------------+
 |  Primary PQC KEM       : NIST FIPS 203 ML-KEM-1024 (Module-LWE over R_q, Category 5)                   |
 |  Classical Hedge KEM   : NIST FIPS 186-5 SecP384r1 (NIST P-384 ECDH, 192-bit classical security)        |
-|  Hybrid Combiner       : IETF RFC 10024 / draft-ietf-tls-hybrid-design (Dual-PRF HKDF-SHA384)           |
+|  Hybrid Combiner       : SecP384r1 + ML-KEM-1024 (TLS 1.3 via RFC 10024; UDP/stream custom HKDF-SHA384)   |
 |  Primary Digital Sig   : NIST FIPS 204 ML-DSA-87 (Module-SIS / Module-LWE, Category 5)                  |
 |  State-Resistant Sig   : NIST FIPS 205 SLH-DSA-256f (Stateless Hash-Based, SHAKE-256 Fast)              |
 |  Record Layer AEAD     : NIST SP 800-38D AES-256-GCM (Deterministic Composite 96-bit Nonces)           |
@@ -282,9 +282,9 @@ $$
 
 ---
 
-### 3.3 Standards-Track Hybrid Key Exchange Combiner (`SecP384r1MLKEM1024`)
+### 3.3 Hybrid Key Exchange Combiner (`SecP384r1MLKEM1024`)
 
-Aligned with **IETF RFC 10024** and OpenSSL 3.5 (IANA NamedGroup `0x11ED`):
+Component pairing aligned with **CNSA 2.0 Level-5** (`SecP384r1MLKEM1024`; **IETF RFC 10024** applies to TLS 1.3 NamedGroup `0x11ED` via `tls_pq_policy.py`, whereas the custom UDP/stream handshake below reuses the component secrets with its own transcript binding):
 
 ```text
        Initiator (Alice)                                    Responder (Bob)
@@ -708,7 +708,7 @@ Production operation (`P2P_PRODUCTION=1`, sticky at import) strictly enforces fa
 +---------------------------------------------------------------------------------------------------------+
 |                                  ST2027 FORMAL ALGORITHMIC SPECIFICATIONS                               |
 +---------------------------------------------------------------------------------------------------------+
-|  Algorithm 1: Standards-Track Hybrid Key Exchange (SecP384r1MLKEM1024 per RFC 10024)                    |
+|  Algorithm 1: Custom Hybrid Authenticated Key Exchange (SecP384r1 + ML-KEM-1024 + ML-DSA-87)           |
 |  Algorithm 2: Continuous Epoch Ratchet (CER / SPQR-Style Post-Compromise Security)                     |
 |  Algorithm 3: NIST SP 800-38D AEAD Record Layer with Tag-Derived Whitening                              |
 |  Algorithm 4: Decoupled Sliding-Window Anti-Replay Bitmask State Machine (RFC 6479)                    |
@@ -1076,7 +1076,7 @@ The following matrix defines the combined security posture achieved by pairing S
 
 | Threat Vector / Adversary Capability | Software Security Control | Hardware Security Control | Combined Defense Level & Assurance Guarantee | Failure Behavior & Residual Risk |
 | --- | --- | --- | --- | --- |
-| **Quantum Cryptanalysis**<br>(Shor's algorithm on DH/RSA, Harvest-Now-Decrypt-Later) | NIST FIPS 203 ML-KEM-1024 + RFC 10024 `SecP384r1MLKEM1024` hybrid KEX; FIPS 204 ML-DSA-87 signatures. | CPU AVX2/AVX-512 SIMD vector acceleration for high-rate NTT polynomial operations. | **NIST Security Category 5**: 128-bit quantum security against CRQC; retrospective decryption rendered computationally infeasible. | Handshake aborts with `SecurityError` if classical-only downgrade is attempted. |
+| **Quantum Cryptanalysis**<br>(Shor's algorithm on DH/RSA, Harvest-Now-Decrypt-Later) | NIST FIPS 203 ML-KEM-1024 + `SecP384r1MLKEM1024` hybrid KEX (RFC 10024 on TLS 1.3; custom transcript-bound combiner on UDP/stream); FIPS 204 ML-DSA-87 signatures. | CPU AVX2/AVX-512 SIMD vector acceleration for high-rate NTT polynomial operations. | **NIST Security Category 5**: 128-bit quantum security against CRQC; retrospective decryption rendered computationally infeasible. | Handshake aborts with `SecurityError` if classical-only downgrade is attempted. |
 | **Active Network Adversary**<br>(Dolev-Yao: MitM, packet injection, bit manipulation) | NIST SP 800-38D AES-256-GCM AEAD on every cell; 16-byte GHASH tag authenticating unmasked AAD. | CPU AES-NI constant-time round instructions; zero S-box cache variation. | **Cryptographic Integrity & Authentication**: Any packet modification or injection detected; invalid GHASH tags dropped. | Corrupt packet dropped silently; receiver logs anomaly; zero plaintext released. |
 | **Replay & Out-of-Order Injection**<br>(Network packet capture and delayed re-injection) | Strictly monotonic 64-bit sequence counters; RFC 6479 decoupled 1024-packet sliding window bitmap ring (32 x u64). | CPU 64-bit branchless bitwise operations ([`rust_data_plane/src/replay.rs`](rust_data_plane/src/replay.rs)). | **Anti-Replay Protection**: Duplicate packets rejected instantly; out-of-order packets accepted only within active window. | Duplicate sequence numbers dropped immediately prior to decryption; window state intact. |
 | **Cold Reboot & State Rollback**<br>(Reverting disk images to replay stale sessions or revoked keys) | State sequence tracking and ephemeral session expiration timers. | **TPM 2.0 NVRAM Monotonic Counter** (Index `0x01800001`) advanced on state transitions. | **Hardware Anti-Rollback**: State progression anchored to physical silicon; restoring old disk images detected and rejected. | System detects counter discrepancy on startup; halts with `SecurityError`; requires re-enrollment. |
@@ -1307,7 +1307,7 @@ For full architectural traceability across all tracked crates, Python subsystems
 - **`config/` & `deploy/`:** `config/production.toml`, `config/tempest_accredited_registry.json`, `config/data_diode_certified_registry.json`, and `deploy/openssl_cnsa.cnf` (OpenSSL 3.x FIPS/CNSA policy profile).
 - **`certs/`:** Site/lab trust anchors & fixtures (`audit_signer.mldsa87.pub`, `config_signer.pub`, `sbom_mldsa87_signer.pub`, `pki_manifest.json`, `sovereign_root_ca.json`, `sovereign_sub_ca.json`, `crl.json`, `node_alpha.json`, `node_bravo.json`, `key_ceremony_affidavit.json`, `ek_roots/`).
 - **`scripts/` (48 automation & audit tools) & `tools/`:** Host hardening (`apply_host_hardening_linux.sh`, `apply_host_hardening_windows.ps1`, `verify_host_hardening.py`), reproducible build & SBOM/CBOM (`verify_reproducible_build.py`, `generate_production_cbom.py`, `generate_production_sbom.py`, `audit_pins.py`, `cve_scan.py`, `sign_dependencies.py`, `sign_boot_config.py`, `sign_waiver.py`), TPM/PKI/ceremony setup (`provision_tpm2_nv_counter.py`, `generate_pqc_pki.py`, `witnessed_key_ceremony.py`, `verify_hardware_security.py`, `verify_hardware_tokens.py`), OSCAL/CMT submittal (`generate_oscal_ssp.py`, `generate_oscal_sar.py`, `package_cmt_laboratory_submittal.py`, `acvp_pqc_validator.py`, `cavp_algorithm_validator.py`), formal & audit drivers (`run_defense_audit.py`, `run_formal_verification.py`, `verify_mathematical_contracts.py`, `tools/formal_verification_orchestrator.py`), and Tor/WireGuard templates (`scripts/tor/`, `scripts/wireguard/`).
-- **`compliance_reports/`:** Generated SBOMs, CBOM, OSCAL SSP/SAR, signed audit receipts, CMT submittal dossier (`cmt_laboratory_submission_manifest.json`, `cmt_lab_submission_packet.tar.gz`), and `bandit_low_triage.md`.
+- **`compliance_reports/`:** Generated SBOMs, CBOM, OSCAL SSP/SAR, signed audit receipts, draft/self-assessment prep artifacts (`self_redteam_drill_report.json`, `self_assessed_ato_readiness_pack.json`, `draft_cmvp_fips140_3_prep.json`), CMT submittal dossier (`cmt_laboratory_submission_manifest.json`, `cmt_lab_submission_packet.tar.gz`), and `bandit_low_triage.md`.
 - **`archive/` & `secure_p2p_core/`:** Historical prototypes, archived implementation specs, and superseded Python prototype modules excluded from production `pytest` runs (`ARCHIVE_NOTICE.md`).
 
 ---
@@ -1360,8 +1360,8 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | `recv-file` | Bulk Data | Reassembles file from consecutive sequence cells; verifies SHA-384 digest. |
 | `diode-send` | Cross-Domain | Simplex optical diode transfer with systematic Cauchy-RS FEC over `GF(2^8)`. |
 | `diode-recv` | Cross-Domain | Reconstructs diode stream from any $K$ received packets without return ACKs. |
-| `doc-seal` | Document Envelope | Packages file metadata + SHA-384 integrity envelope (`--in PATH [--out PATH]`). |
-| `doc-open` | Document Envelope | Verifies SHA-384 integrity envelope and unpacks payload (`--in PATH [--out PATH]`). |
+| `doc-seal` | Document Envelope | Seals + encrypts file (`DOCV2:` AES-256-GCM authenticated AEAD; `--key-file PATH|--key-stdin --in PATH [--out PATH]`). |
+| `doc-open` | Document Envelope | Authenticates + decrypts `DOCV2:` document (`--key-file PATH|--key-stdin --in PATH [--out PATH]`). |
 | `dtn-keygen` | DTN Dead-Drop | Generates 0-RTT ML-KEM-1024 recipient identity keypair (`0600` seed DK + EK). |
 | `dtn-seal` | DTN Dead-Drop | Seals RFC 9171 0-RTT bundle (`ML-KEM-1024` + pinned `ML-DSA-87`); `--anonymous` emits `BP7AN1` Key-Private sealed-sender buckets (`>= 16 KiB`). |
 | `dtn-open` | DTN Dead-Drop | Verifies pinned sender `ML-DSA-87` and lifetime, then opens `BP7AN1`/`BP7PQC` (`--anonymous` rejects unsealed `BP7PQC` downgrades). |
@@ -1542,7 +1542,7 @@ High-assurance tactical deployments operate exclusively via native Rust binaries
 
 To eliminate the CPython runtime memory boundary (immutable `bytes` retention in `obmalloc` arenas), operational node loops run entirely in compiled native Rust:
 
-- Page-locked memory via `LockedKey32` (`VirtualLock` on Windows / `mlock` on POSIX), OS crash-dump suppression (`SetErrorMode` + `WerSetFlags` / `PR_SET_DUMPABLE=0`), and strict ACG/extension-point hardening (`os_hardening.rs`)
+- Page-locked memory via `LockedKey32` (`VirtualLock` on Windows / `mlock` on POSIX), which zeros locked key material with `compiler_fence(Ordering::SeqCst)` **before** unlocking on drop; page locking is **enforced fail-closed by default** across all builds (refusing unlocked fallback unless `P2P_ALLOW_UNLOCKED_MEM=1` in non-production), alongside OS crash-dump suppression (`SetErrorMode` + `WerSetFlags` / `PR_SET_DUMPABLE=0`) and ACG/extension-point hardening (`os_hardening.rs`)
 - Automated deterministic zeroization on drop (`ZeroizeOnDrop`), including interactive `/rekey` and `/doc <path>` SHA-384 transfers (`FTYPE_DOC = 0x08`, saved only when `--recv-dir <dir>` is supplied)
 - Sequential consistency compiler memory barriers (`compiler_fence(Ordering::SeqCst)`)
 - Continuous constant-rate pacing (`--quantum 1232` UDP or `--tor --quantum 496` Tamaraw fixed Tor relay cells, configurable cadence) with cancel-safe `tokio::io::split` stream frame reading
@@ -1790,9 +1790,9 @@ Negotiates a shared `32B` session key via `SecP384r1MLKEM1024` + mandatory `--ps
 .\rust_data_plane\target\release\secure-transmit.exe recv-file --key-file keys\session.key --state keys\rf.state --bind 127.0.0.1:9003 --out received.bin --count 10 --timeout-ms 15000
 .\rust_data_plane\target\release\secure-transmit.exe send-file --key-file keys\session.key --state keys\sf.state --to 127.0.0.1:9003 --file input.bin
 
-# doc-seal / doc-open: Wrap file with SHA-384 integrity envelope & unpack/verify fail-closed
-.\rust_data_plane\target\release\secure-transmit.exe doc-seal --in brief.txt --out brief.doc
-.\rust_data_plane\target\release\secure-transmit.exe doc-open --in brief.doc --out brief_verified.txt
+# doc-seal / doc-open: Authenticated AES-256-GCM sealing (DOCV2) & fail-closed open/verify
+.\rust_data_plane\target\release\secure-transmit.exe doc-seal --key-file keys\session.key --in brief.txt --out brief.doc
+.\rust_data_plane\target\release\secure-transmit.exe doc-open --key-file keys\session.key --in brief.doc --out brief_verified.txt
 ```
 
 ##### 4. Chaff, Paced Channel, Tactical Terminal & Operational Node (`stream-chaff`, `channel`, `terminal`, `node`)
@@ -1936,7 +1936,7 @@ python tactical_operator_console.py --drill                       # Automated no
 | **NIST FIPS 205** | Stateless Hash-Based Digital Signatures (SLH-DSA-256f) | [`pqc_algorithms.py`](pqc_algorithms.py) | [`compliance_reports/cbom.json`](compliance_reports/cbom.json) |
 | **NIST FIPS 186-5** | Classical Elliptic Curve Cryptography (P-384 / secp384r1) | [`cnsa_purity.py`](cnsa_purity.py), [`rust_data_plane/src/kem.rs`](rust_data_plane/src/kem.rs) | [`compliance_reports/cbom.json`](compliance_reports/cbom.json) |
 | **NSA CNSA Suite 2.0** | National Security Systems (NSS) 2027 Posture | [`cnsa_purity.py`](cnsa_purity.py) | [`compliance_reports/oscal_ssp_cnsa2.json`](compliance_reports/oscal_ssp_cnsa2.json) |
-| **RFC 10024** | Hybrid Post-Quantum Key Exchange (`SecP384r1MLKEM1024`) | [`secure_transmit_2027.py`](secure_transmit_2027.py) | [`compliance_reports/cbom.json`](compliance_reports/cbom.json) |
+| **RFC 10024** | Hybrid Post-Quantum Key Exchange in TLS 1.3 (`SecP384r1MLKEM1024`; custom transcript KEX in `kex_auth.rs`) | [`tls_pq_policy.py`](tls_pq_policy.py), [`secure_transmit_2027.py`](secure_transmit_2027.py) | [`compliance_reports/cbom.json`](compliance_reports/cbom.json) |
 | **RFC 9881** | Post-Quantum Signatures in Internet X.509 PKI | [`ca_services.py`](ca_services.py), [`rust_data_plane/src/x509.rs`](rust_data_plane/src/x509.rs) | [`compliance_reports/cbom.json`](compliance_reports/cbom.json) |
 | **ISO/IEC 11889:2015** | TPM 2.0 Hardware Root of Trust & PCR Measurement | [`platform_hsm_interface.py`](platform_hsm_interface.py), [`tpm_quote.py`](tpm_quote.py) | [`docs/hw_tpm_hsm_setup.md`](docs/hw_tpm_hsm_setup.md) |
 | **DoD 5220.22-M** | Multi-Pass Volatile Memory Sanitization Pattern | [`enhanced_secure_memory.py`](enhanced_secure_memory.py), [`ts_rt/src/lib.rs`](ts_rt/src/lib.rs) | [`docs/modules/memory_hsm.md`](docs/modules/memory_hsm.md) |

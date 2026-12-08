@@ -26,6 +26,8 @@ use std::fs::OpenOptions;
 use std::io::{Read, Write};
 #[cfg(not(unix))]
 use std::os::windows::fs::OpenOptionsExt;
+#[cfg(not(unix))]
+use std::os::windows::io::AsRawHandle;
 
 use crate::memlock::LockedKey32;
 use crate::policy::CoreError;
@@ -74,37 +76,117 @@ pub fn read_key_file(path: &str) -> Result<LockedKey32, CoreError> {
     Ok(locked)
 }
 
+#[cfg(not(unix))]
+#[repr(C)]
+#[allow(non_snake_case)]
+struct WinByHandleFileInfo {
+    dwFileAttributes: u32,
+    ftCreationTime: [u32; 2],
+    ftLastAccessTime: [u32; 2],
+    ftLastWriteTime: [u32; 2],
+    dwVolumeSerialNumber: u32,
+    nFileSizeHigh: u32,
+    nFileSizeLow: u32,
+    nNumberOfLinks: u32,
+    nFileIndexHigh: u32,
+    nFileIndexLow: u32,
+}
+
+#[cfg(not(unix))]
+fn query_windows_handle_identity(f: &std::fs::File) -> Result<(u32, u32, u32), CoreError> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(
+            hFile: *mut std::ffi::c_void,
+            lpFileInformation: *mut WinByHandleFileInfo,
+        ) -> i32;
+    }
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let mut info: WinByHandleFileInfo = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetFileInformationByHandle(f.as_raw_handle() as *mut std::ffi::c_void, &mut info)
+    };
+    if ok == 0 {
+        return Err(CoreError::FilePermissions);
+    }
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(CoreError::FilePermissions);
+    }
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
+/// Open a secret file without symlink/reparse TOCTOU and verify handle identity
+/// + OS file permissions before any content bytes are read.
+fn open_verified_secret_file(path: &str, max_bytes: u64) -> Result<(std::fs::File, u64), CoreError> {
+    reject_symlink_or_reparse(path)?;
+    let pre_meta = std::fs::symlink_metadata(path).map_err(|_| CoreError::Malformed)?;
+    if pre_meta.file_type().is_symlink() || !pre_meta.is_file() {
+        return Err(CoreError::FilePermissions);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let f = OpenOptions::new()
+            .read(true)
+            .open(path)
+            .map_err(|_| CoreError::Malformed)?;
+        let fd_meta = f.metadata().map_err(|_| CoreError::Malformed)?;
+        if fd_meta.dev() != pre_meta.dev() || fd_meta.ino() != pre_meta.ino() {
+            return Err(CoreError::FilePermissions);
+        }
+        if !fd_meta.is_file() || fd_meta.len() > max_bytes {
+            return Err(CoreError::Malformed);
+        }
+        let mode = fd_meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(CoreError::FilePermissions);
+        }
+        Ok((f, fd_meta.len()))
+    }
+
+    #[cfg(not(unix))]
+    {
+        // Hold FILE_SHARE_READ while verifying DACL + handle identity to block concurrent writes/deletes.
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        let f = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .map_err(|_| CoreError::Malformed)?;
+        let handle_id = query_windows_handle_identity(&f)?;
+        let fd_meta = f.metadata().map_err(|_| CoreError::Malformed)?;
+        if !fd_meta.is_file() || fd_meta.len() > max_bytes {
+            return Err(CoreError::Malformed);
+        }
+        verify_windows_file_dacl(path)?;
+        // Confirm path still resolves to the exact same opened file handle identity (closed TOCTOU window).
+        reject_symlink_or_reparse(path)?;
+        let check_f = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+            .map_err(|_| CoreError::FilePermissions)?;
+        if query_windows_handle_identity(&check_f)? != handle_id {
+            return Err(CoreError::FilePermissions);
+        }
+        Ok((f, fd_meta.len()))
+    }
+}
+
 /// Read an arbitrary fixed-length hex secret file under strict custody enforcement
-/// (non-symlink/non-reparse, Unix 0600, Windows owner-only DACL).
+/// (non-symlink/non-reparse, handle-pinned TOCTOU guard, Unix 0600, Windows owner-only DACL).
 pub fn read_secret_hex_file(
     path: &str,
     expected_byte_len: usize,
 ) -> Result<zeroize::Zeroizing<Vec<u8>>, CoreError> {
-    reject_symlink_or_reparse(path)?;
-    let meta = std::fs::metadata(path).map_err(|_| CoreError::Malformed)?;
-    if !meta.is_file() {
-        return Err(CoreError::Malformed);
-    }
     let max_len = (expected_byte_len as u64).saturating_mul(2).saturating_add(64).max(MAX_KEY_FILE_LEN);
-    if meta.len() > max_len {
-        return Err(CoreError::Malformed);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = meta.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            return Err(CoreError::FilePermissions);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        verify_windows_file_dacl(path)?;
-    }
-    let mut f = OpenOptions::new()
-        .read(true)
-        .open(path)
-        .map_err(|_| CoreError::Malformed)?;
+    let (mut f, _len) = open_verified_secret_file(path, max_len)?;
     let mut buf = zeroize::Zeroizing::new(Vec::new());
     f.read_to_end(&mut buf).map_err(|_| CoreError::Malformed)?;
     let clean = std::str::from_utf8(&buf)
@@ -438,32 +520,15 @@ pub fn write_key_file_truncate(path: &str, hex: &str) -> Result<(), CoreError> {
 }
 
 /// Read a bounded UTF-8 secret file (e.g., smartcard PIN) with symlink/reparse
-/// refusal and Unix 0600 / Windows owner-only DACL enforcement.
+/// refusal, handle-pinned TOCTOU check, and Unix 0600 / Windows owner-only DACL enforcement.
 pub fn read_secret_text_file(
     path: &str,
     max_bytes: u64,
 ) -> Result<zeroize::Zeroizing<String>, CoreError> {
-    reject_symlink_or_reparse(path)?;
-    let meta = std::fs::metadata(path).map_err(|_| CoreError::Malformed)?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > max_bytes {
+    let (mut f, file_len) = open_verified_secret_file(path, max_bytes)?;
+    if file_len == 0 {
         return Err(CoreError::Malformed);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = meta.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            return Err(CoreError::FilePermissions);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        verify_windows_file_dacl(path)?;
-    }
-    let mut f = OpenOptions::new()
-        .read(true)
-        .open(path)
-        .map_err(|_| CoreError::Malformed)?;
     let mut raw = zeroize::Zeroizing::new(Vec::new());
     f.read_to_end(&mut raw).map_err(|_| CoreError::Malformed)?;
     let text = std::str::from_utf8(&raw)

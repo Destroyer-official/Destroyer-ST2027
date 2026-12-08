@@ -4807,15 +4807,13 @@ class EnhancedHybridSignature:
     - NIST Level 5: ≈ AES-256-classical-equivalent security (NIST Level 5 metric; not "256 post-quantum bits")
     """
 
-    def __init__(self, mode='fast'):
+    def __init__(self, mode='dual'):
         """
         Initialize Hybrid Signature system.
         
         Args:
-            mode: Signature mode - 'fast', 'secure', or 'dual'
-                 - 'fast': Use ML-DSA-87 for performance (default)
-                 - 'secure': Use SLH-DSA-256f for conservative security
-                 - 'dual': Use both for maximum assurance
+            mode: Signature mode - 'dual' (default: both for maximum assurance),
+                  'secure' (SLH-DSA-256f), or 'fast' (ML-DSA-87)
         """
         try:
             # MILITARY SECURITY ENFORCEMENT
@@ -4902,7 +4900,7 @@ class EnhancedFALCON_1024:
     hybrid signature dictionaries for backward compatibility.
     """
 
-    def __init__(self, mode='fast'):
+    def __init__(self, mode='dual'):
         """Initialize using native LibOQS Falcon-1024."""
         if MILITARY_ENFORCEMENT_ACTIVE:
             validate_military_algorithm("FALCON-1024", "SIGNATURE")

@@ -235,7 +235,7 @@ compliance_reports/
 ├── cmt_laboratory_submission_manifest.json.mldsa87.pub # Signer public verification key
 ├── oscal_ssp_cnsa2.json                      # NIST OSCAL v1.1.0 System Security Plan (SSP)
 ├── oscal_sar_cato.json                       # NIST OSCAL v1.1.0 Security Assessment Report (SAR)
-├── cmvp_fips140_3_submittal.json             # FIPS 140-3 CMVP submittal data questionnaire
+├── draft_cmvp_fips140_3_prep.json             # Draft FIPS 140-3 CMVP submittal preparation questionnaire (not submitted)
 ├── acvp_cavp_validation_report.json          # NIST ACVP / CAVP automated test vector report
 ├── cyclonedx_cbom.json                       # CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)
 ├── cyclonedx_sbom.json                       # CycloneDX 1.6 Software Bill of Materials (SBOM)

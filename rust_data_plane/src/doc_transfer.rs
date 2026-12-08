@@ -1,10 +1,25 @@
-//! Sensitive Military Document Transfer with Post-Quantum SHA-384 Integrity.
+//! Sensitive Document Framing & Authenticated Document Sealing.
 //!
-//! Encapsulates files into in-band authenticated document streams across
-//! the multi-layer pipeline and paced cells, verified via SHA-384 against tampering.
+//! Provides two distinct layers:
+//! 1. Keyed Authenticated Sealing (`DOCV2:` via [`seal_document_authenticated`] and
+//!    [`open_document_authenticated`]): uses AES-256-GCM with an HKDF-SHA384
+//!    domain-separated subkey (`ST2027-DOCV2-AEAD-KEY`), random 96-bit nonce, and
+//!    filename/version AAD binding for standalone at-rest or untrusted-transit
+//!    confidentiality + cryptographic integrity.
+//! 2. Unkeyed Transport Checksum Framing (`DOC:` via [`package_document`] and
+//!    [`unpack_and_verify_document`]): SHA-384 accidental-corruption framing
+//!    ONLY for use inside an already AES-256-GCM encrypted P2P session stream
+//!    (`FTYPE_DOC`). Unkeyed digests do NOT provide confidentiality or defense
+//!    against an active attacker.
 
 use crate::policy::CoreError;
+use aes_gcm::{
+    aead::{Aead, Key, KeyInit, Nonce, Payload},
+    Aes256Gcm,
+};
+use hkdf::Hkdf;
 use sha2::{Digest, Sha384};
+use zeroize::Zeroizing;
 
 /// Document transfer metadata envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,9 +146,7 @@ pub fn compute_sha384_hex(content: &[u8]) -> String {
     hex_encode(&digest)
 }
 
-/// Package a file into a wire document transfer payload:
-/// `DOC:<filename>:<sha384_hex>:<base64_content>`
-pub fn package_document(filename: &str, content: &[u8]) -> (DocTransferMeta, Vec<u8>) {
+fn sanitize_doc_filename(filename: &str) -> String {
     let sanitized: String = filename
         .bytes()
         .take(128)
@@ -145,11 +158,145 @@ pub fn package_document(filename: &str, content: &[u8]) -> (DocTransferMeta, Vec
             }
         })
         .collect();
-    let safe_filename = if is_safe_doc_filename(&sanitized) {
+    if is_safe_doc_filename(&sanitized) {
         sanitized
     } else {
         "document.bin".to_string()
-    };
+    }
+}
+
+fn hex_decode_fixed(hex: &str, out: &mut [u8]) -> Result<(), CoreError> {
+    let s = hex.trim();
+    if s.len() != out.len() * 2 {
+        return Err(CoreError::Malformed);
+    }
+    for (i, chunk) in s.as_bytes().chunks_exact(2).enumerate() {
+        let pair = core::str::from_utf8(chunk).map_err(|_| CoreError::Malformed)?;
+        out[i] = u8::from_str_radix(pair, 16).map_err(|_| CoreError::Malformed)?;
+    }
+    Ok(())
+}
+
+fn derive_docv2_aead_key(key: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    let hk = Hkdf::<Sha384>::new(Some(b"ST2027-DOCV2-SALT"), key);
+    let mut subkey = Zeroizing::new([0u8; 32]);
+    hk.expand(b"ST2027-DOCV2-AEAD-KEY", subkey.as_mut())
+        .expect("HKDF-SHA384 expand with 32-byte output cannot fail");
+    subkey
+}
+
+fn docv2_aad(filename: &str) -> Vec<u8> {
+    format!("ST2027-DOCV2:{}:{}", filename.len(), filename).into_bytes()
+}
+
+/// Cryptographically seal (AES-256-GCM encrypt + authenticate) a document under a
+/// 32-byte secret key into a standalone authenticated envelope:
+/// `DOCV2:<safe_filename>:<nonce_hex>:<base64_ciphertext_and_tag>`
+///
+/// The filename and format version are authenticated via AAD; plaintext SHA-384
+/// is NOT exposed unencrypted on the wire to avoid content confirmation leaks.
+pub fn seal_document_authenticated(
+    key: &[u8; 32],
+    filename: &str,
+    content: &[u8],
+) -> Result<(DocTransferMeta, Vec<u8>), CoreError> {
+    let safe_filename = sanitize_doc_filename(filename);
+    let subkey = derive_docv2_aead_key(key);
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*subkey));
+
+    let mut nonce_bytes = [0u8; 12];
+    getrandom::fill(&mut nonce_bytes).map_err(|_| CoreError::OsRandom)?;
+    let nonce = Nonce::<Aes256Gcm>::from(nonce_bytes);
+    let aad = docv2_aad(&safe_filename);
+
+    let ct = cipher
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: content,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| CoreError::Malformed)?;
+
+    let sha384_hex = compute_sha384_hex(content);
+    let wire = format!(
+        "DOCV2:{}:{}:{}",
+        safe_filename,
+        hex_encode(&nonce_bytes),
+        base64_encode(&ct)
+    )
+    .into_bytes();
+
+    Ok((
+        DocTransferMeta {
+            filename: safe_filename,
+            size_bytes: content.len(),
+            sha384_hex,
+        },
+        wire,
+    ))
+}
+
+/// Open and authenticate a `DOCV2:` AES-256-GCM sealed document envelope fail-closed.
+/// Rejects wrong key, ciphertext/tag tampering, or modified filename metadata.
+pub fn open_document_authenticated(
+    key: &[u8; 32],
+    payload: &[u8],
+) -> Result<(DocTransferMeta, Vec<u8>), CoreError> {
+    let s = core::str::from_utf8(payload).map_err(|_| CoreError::Malformed)?;
+    let s = s.trim();
+    if !s.starts_with("DOCV2:") {
+        return Err(CoreError::Malformed);
+    }
+    let parts: Vec<&str> = s.splitn(4, ':').collect();
+    if parts.len() != 4 || parts[0] != "DOCV2" {
+        return Err(CoreError::Malformed);
+    }
+    let raw_name = parts[1].trim();
+    if !is_safe_doc_filename(raw_name) {
+        return Err(CoreError::Malformed);
+    }
+    let mut nonce_bytes = [0u8; 12];
+    hex_decode_fixed(parts[2], &mut nonce_bytes)?;
+    let ct = base64_decode(parts[3]).map_err(|_| CoreError::Malformed)?;
+    if ct.len() < 16 {
+        return Err(CoreError::Malformed);
+    }
+
+    let subkey = derive_docv2_aead_key(key);
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*subkey));
+    let nonce = Nonce::<Aes256Gcm>::from(nonce_bytes);
+    let aad = docv2_aad(raw_name);
+
+    let pt = cipher
+        .decrypt(
+            &nonce,
+            Payload {
+                msg: ct.as_slice(),
+                aad: &aad,
+            },
+        )
+        .map_err(|_| CoreError::BadSignature)?;
+
+    let sha384_hex = compute_sha384_hex(&pt);
+    Ok((
+        DocTransferMeta {
+            filename: raw_name.to_string(),
+            size_bytes: pt.len(),
+            sha384_hex,
+        },
+        pt,
+    ))
+}
+
+/// Package a file into an unkeyed wire document transfer checksum envelope:
+/// `DOC:<filename>:<sha384_hex>:<base64_content>`
+///
+/// Transport framing for inside an already-AEAD-encrypted `FTYPE_DOC` session
+/// ONLY. Does NOT authenticate or encrypt against active attackers standalone.
+pub fn package_document(filename: &str, content: &[u8]) -> (DocTransferMeta, Vec<u8>) {
+    let safe_filename = sanitize_doc_filename(filename);
     let sha384_hex = compute_sha384_hex(content);
     let b64_content = base64_encode(content);
     let payload = format!("DOC:{}:{}:{}", safe_filename, sha384_hex, b64_content).into_bytes();
@@ -249,5 +396,48 @@ mod tests {
                 bad_name
             );
         }
+    }
+
+    #[test]
+    fn docv2_authenticated_seal_open_roundtrip_and_tamper_refused() {
+        let key_a = [0x42u8; 32];
+        let key_b = [0x99u8; 32];
+        let pt = b"AUTHENTICATED PAYLOAD UNDER AES-256-GCM";
+
+        let (meta, wire) = seal_document_authenticated(&key_a, "orders.txt", pt).expect("seal");
+        assert!(wire.starts_with(b"DOCV2:orders.txt:"));
+        assert_eq!(meta.filename, "orders.txt");
+        assert_eq!(meta.size_bytes, pt.len());
+
+        // Plaintext bytes and SHA-384 digest must not appear cleartext in wire envelope.
+        let wire_str = core::str::from_utf8(&wire).unwrap();
+        assert!(!wire_str.contains(&meta.sha384_hex));
+        assert!(!wire_str.contains("AUTHENTICATED PAYLOAD"));
+
+        let (meta2, opened) = open_document_authenticated(&key_a, &wire).expect("open");
+        assert_eq!(meta2, meta);
+        assert_eq!(opened, pt);
+
+        // Wrong key must fail closed with BadSignature.
+        assert_eq!(
+            open_document_authenticated(&key_b, &wire).unwrap_err(),
+            CoreError::BadSignature
+        );
+
+        // Filename substitution must fail AAD verification with BadSignature.
+        let renamed = wire_str.replacen("DOCV2:orders.txt:", "DOCV2:fake.txt:", 1);
+        assert_eq!(
+            open_document_authenticated(&key_a, renamed.as_bytes()).unwrap_err(),
+            CoreError::BadSignature
+        );
+
+        // Bit-flip in ciphertext/tag must fail verification.
+        let mut flipped = wire.clone();
+        let idx = flipped.len() - 3;
+        flipped[idx] = if flipped[idx] == b'A' { b'B' } else { b'A' };
+        assert_eq!(
+            open_document_authenticated(&key_a, &flipped).unwrap_err(),
+            CoreError::BadSignature
+        );
     }
 }
