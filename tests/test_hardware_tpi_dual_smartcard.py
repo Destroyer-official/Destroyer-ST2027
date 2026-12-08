@@ -347,9 +347,34 @@ def test_production_split_knowledge_doctrine_rejection():
             os.environ.pop("P2P_LAB_MODE", None)
 
 
-def test_cli_production_rejects_mock_smartcards():
-    """Standalone Rust data plane refuses --mock-dual-smartcard when --production or P2P_PRODUCTION=1 is set."""
+def test_cli_production_rejects_mock_smartcards(tmp_path):
+    """Standalone Rust data plane refuses --mock-dual-smartcard and CLI PIN argv when --production or P2P_PRODUCTION=1 is set."""
+    p1 = tmp_path / "p1.pin"
+    p2 = tmp_path / "p2.pin"
+    p1.write_text("123456\n", encoding="utf-8")
+    p2.write_text("654321\n", encoding="utf-8")
+    if os.name == "nt":
+        user = os.environ.get("USERNAME", "")
+        if user:
+            for p in (p1, p2):
+                subprocess.run(["icacls", str(p), "/inheritance:r", "/grant:r", f"{user}:F"], check=True, stdout=subprocess.DEVNULL)
+    else:
+        os.chmod(p1, 0o600)
+        os.chmod(p2, 0o600)
+
     res = subprocess.run([
+        str(BIN), "eam-auth-hw",
+        "--production",
+        "--mock-dual-smartcard",
+        "--pin1-file", str(p1),
+        "--pin2-file", str(p2),
+        "--target", "NORAD_BUNKER",
+        "--directive", "TEST MOCK IN PROD",
+    ], capture_output=True, text=True)
+    assert res.returncode != 0
+    assert "Mock dual smartcards prohibited in production" in res.stderr
+
+    argv_pin = subprocess.run([
         str(BIN), "eam-auth-hw",
         "--production",
         "--mock-dual-smartcard",
@@ -358,8 +383,8 @@ def test_cli_production_rejects_mock_smartcards():
         "--target", "NORAD_BUNKER",
         "--directive", "TEST MOCK IN PROD",
     ], capture_output=True, text=True)
-    assert res.returncode != 0
-    assert "Mock dual smartcards prohibited in production" in res.stderr
+    assert argv_pin.returncode != 0
+    assert "refusing smartcard PIN flags" in argv_pin.stderr
 
 
 
@@ -604,5 +629,114 @@ def test_nc3_cli_single_officer_msg_gate_blocks_send_and_node(tmp_path):
     )
     assert send_res.returncode != 0
     assert "NC3 SAFETY GATE VIOLATION" in send_res.stderr
+
+
+def test_production_cli_flag_enforces_refusals_across_commands(tmp_path):
+    """Passing --production promotes P2P_PRODUCTION=1 universally at CLI dispatch."""
+    BIN = ROOT / "rust_data_plane" / "target" / "debug" / ("secure-transmit.exe" if os.name == "nt" else "secure-transmit")
+    clean_env = os.environ.copy()
+    clean_env.pop("P2P_PRODUCTION", None)
+    clean_env.pop("SECURE_P2P_PRODUCTION", None)
+
+    threat_res = subprocess.run(
+        [str(BIN), "threat-eval", "--production"],
+        env=clean_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert threat_res.returncode != 0
+    assert "P2P_PRODUCTION=1" in threat_res.stderr
+
+    dk_file = tmp_path / "dtn.dk"
+    ek_file = tmp_path / "dtn.ek"
+    pk_file = tmp_path / "sender.pk"
+    bundle_file = tmp_path / "bundle.bin"
+    dk_file.write_text("00" * 64 + "\n", encoding="utf-8")
+    ek_file.write_text("00" * 32 + "\n", encoding="utf-8")
+    pk_file.write_text("00" * 32 + "\n", encoding="utf-8")
+    bundle_file.write_bytes(b"dummy")
+
+    dtn_res = subprocess.run(
+        [
+            str(BIN),
+            "dtn-open",
+            "--production",
+            "--dk-file", str(dk_file),
+            "--sender-auth-pk-file", str(pk_file),
+            "--in", str(bundle_file),
+        ],
+        env=clean_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert dtn_res.returncode != 0
+    assert "--replay-db" in dtn_res.stderr
+
+    seed_res = subprocess.run(
+        [str(BIN), "keygen", "--production", "--seed-hex", "00" * 32],
+        env=clean_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert seed_res.returncode != 0
+    assert "--seed-hex" in seed_res.stderr
+
+
+def test_file_transfer_and_doc_seal_refuse_directory_and_roundtrip_regular(tmp_path):
+    """send-file, diode-send, and doc-seal refuse non-regular inputs before reading; doc-seal/open roundtrip."""
+    BIN = ROOT / "rust_data_plane" / "target" / "debug" / ("secure-transmit.exe" if os.name == "nt" else "secure-transmit")
+    key_file = tmp_path / "sym.key"
+    gen = subprocess.run(
+        [str(BIN), "keygen", "--out", str(key_file)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert gen.returncode == 0, gen.stderr
+
+    bad_dir = tmp_path / "not_a_file"
+    bad_dir.mkdir()
+    state_file = tmp_path / "tx.state"
+
+    for subcmd, extra in [
+        ("send-file", ["--state", str(state_file), "--to", "127.0.0.1:9999", "--file", str(bad_dir)]),
+        ("diode-send", ["--state", str(state_file), "--to", "127.0.0.1:9999", "--file", str(bad_dir)]),
+        ("doc-seal", ["--in", str(bad_dir)]),
+        ("doc-open", ["--in", str(bad_dir)]),
+    ]:
+        res = subprocess.run(
+            [str(BIN), subcmd, "--key-file", str(key_file), *extra],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        assert res.returncode != 0
+        assert "regular non-symlink file" in res.stderr
+
+    plain = tmp_path / "brief.txt"
+    plain.write_bytes(b"CLASSIFIED-TEST-VECTOR-2027")
+    sealed = tmp_path / "brief.docv2"
+    opened = tmp_path / "brief.out.txt"
+
+    s_res = subprocess.run(
+        [str(BIN), "doc-seal", "--key-file", str(key_file), "--in", str(plain), "--out", str(sealed)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert s_res.returncode == 0, s_res.stderr
+    assert "format=DOCV2" in s_res.stdout
+
+    o_res = subprocess.run(
+        [str(BIN), "doc-open", "--key-file", str(key_file), "--in", str(sealed), "--out", str(opened)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert o_res.returncode == 0, o_res.stderr
+    assert opened.read_bytes() == b"CLASSIFIED-TEST-VECTOR-2027"
 
 

@@ -230,6 +230,15 @@ fn has_flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 
+fn harden_process_checked(args: &[String]) -> os_hardening::OsHardeningReport {
+    let report =
+        os_hardening::harden_process(policy::is_production_env() || has_flag(args, "--zero-footprint"));
+    if policy::is_production_env() && !report.dumps_suppressed {
+        fail("OS crash-dump suppression failed under production posture");
+    }
+    report
+}
+
 fn reject_forbidden_cli(args: &[String]) {
     if get_flag(args, "--key").is_some() {
         fail("refusing --key on command line (secret in ps argv); use --key-file or --key-stdin");
@@ -980,19 +989,20 @@ fn persist_recv_mark_brief(
 }
 
 fn cmd_keygen(args: &[String]) {
+    let _ = harden_process_checked(args);
     if get_flag(args, "--key").is_some() || get_flag(args, "--seq").is_some() {
         fail("keygen takes no --key/--seq");
     }
-    let mut k = [0u8; 32];
-    if getrandom::fill(&mut k).is_err() {
+    let mut k = Zeroizing::new([0u8; 32]);
+    if getrandom::fill(&mut *k).is_err() {
         fail("OS RNG unavailable");
     }
-    let hex = hex_of(&k);
-    k.zeroize();
+    let hex = Zeroizing::new(hex_of(&*k));
+    drop(k);
     if let Some(out) = get_flag(args, "--out") {
         write_key_file(&out, &hex);
     } else {
-        print!("{hex}");
+        print!("{}", &*hex);
     }
 }
 
@@ -1133,6 +1143,7 @@ fn get_role_dirs(args: &[String], is_sender: bool) -> (u8, u8) {
 }
 
 fn cmd_send(args: &[String]) {
+    let _ = harden_process_checked(args);
     let (tx_dir, _) = get_role_dirs(args, true);
     let (kb, key_id) = load_key_material(args);
     let state = state_path(args);
@@ -1202,6 +1213,7 @@ fn cmd_send(args: &[String]) {
 }
 
 fn cmd_recv(args: &[String]) {
+    let _ = harden_process_checked(args);
     let (_, rx_dir) = get_role_dirs(args, false);
     let (kb, key_id) = load_key_material(args);
     let key_bytes: [u8; 32] = *kb.as_bytes();
@@ -1636,6 +1648,7 @@ fn cmd_selftest() {
 }
 
 fn cmd_send_file(args: &[String]) {
+    let _ = harden_process_checked(args);
     let (tx_dir, _) = get_role_dirs(args, true);
     let (kb, key_id) = load_key_material(args);
     let state = state_path(args);
@@ -1644,11 +1657,13 @@ fn cmd_send_file(args: &[String]) {
         .parse()
         .unwrap_or_else(|_| fail("bad --to ADDR (host:port)"));
     let path = get_flag(args, "--file").unwrap_or_else(|| usage());
-    let bytes = std::fs::read(&path).unwrap_or_else(|_| fail("file unreadable"));
-    if bytes.len() > MAX_STREAM_BYTES {
-        drop(kb);
-        fail("file exceeds 16 MiB stream cap");
-    }
+    let bytes = match read_bounded_regular_input(&path, "--file", MAX_STREAM_BYTES) {
+        Ok(b) => b,
+        Err(e) => {
+            drop(kb);
+            fail(&e);
+        }
+    };
     let chunks = frame::split_payload(&bytes);
     let digest = hex_of(&Sha384::digest(&bytes));
     let n = chunks.len() as u64;
@@ -1717,6 +1732,7 @@ fn cmd_send_file(args: &[String]) {
 }
 
 fn cmd_recv_file(args: &[String]) {
+    let _ = harden_process_checked(args);
     let (_, rx_dir) = get_role_dirs(args, false);
     let (kb, key_id) = load_key_material(args);
     let key_bytes: [u8; 32] = *kb.as_bytes();
@@ -1836,8 +1852,9 @@ fn cmd_recv_file(args: &[String]) {
         );
         std::process::exit(4);
     };
+    let data = Zeroizing::new(data);
     let digest = hex_of(&Sha384::digest(&data));
-    std::fs::write(&out, &data).unwrap_or_else(|_| fail("output unwritable"));
+    write_non_symlink_output(&out, &data, "--out");
     println!(
         "received chunks={want} bytes={} digest={digest}",
         data.len()
@@ -1900,9 +1917,7 @@ impl DiodeHeader {
 }
 
 fn cmd_diode_send(args: &[String]) {
-    let _ = os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let (tx_dir, _) = get_role_dirs(args, true);
     let (kb, key_id) = load_key_material(args);
     let state = state_path(args);
@@ -1911,14 +1926,16 @@ fn cmd_diode_send(args: &[String]) {
         .parse()
         .unwrap_or_else(|_| fail("bad --to ADDR (host:port)"));
     let path = get_flag(args, "--file").unwrap_or_else(|| usage());
-    let bytes = std::fs::read(&path).unwrap_or_else(|_| fail("file unreadable"));
+    let bytes = match read_bounded_regular_input(&path, "--file", MAX_STREAM_BYTES) {
+        Ok(b) => b,
+        Err(e) => {
+            drop(kb);
+            fail(&e);
+        }
+    };
     if bytes.is_empty() {
         drop(kb);
         fail("empty file refused");
-    }
-    if bytes.len() > MAX_STREAM_BYTES {
-        drop(kb);
-        fail("file exceeds 16 MiB stream cap");
     }
 
     // SHA-384 root hash
@@ -2038,9 +2055,7 @@ fn cmd_diode_send(args: &[String]) {
 }
 
 fn cmd_diode_recv(args: &[String]) {
-    let _ = os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let (_, rx_dir) = get_role_dirs(args, false);
     let (kb, key_id) = load_key_material(args);
     let key_bytes: [u8; 32] = *kb.as_bytes();
@@ -2223,7 +2238,7 @@ fn cmd_diode_recv(args: &[String]) {
                         hasher.update(&full_file);
                         let computed_digest: [u8; 48] = hasher.finalize().into();
 
-                        if computed_digest != expected_sha384 {
+                        if !destroyer_core::ct::ct_eq(&computed_digest, &expected_sha384) {
                             eprintln!("diode-recv hash verification failed!");
                             transfers.remove(&transfer_id);
                             continue;
@@ -2251,8 +2266,8 @@ fn cmd_diode_recv(args: &[String]) {
     let Some((transfer_id, data, digest, chunks_got, total_chunks)) = result else {
         fail("diode-recv timed out: insufficient chunks received or hash mismatch");
     };
-
-    std::fs::write(&out, &data).unwrap_or_else(|_| fail("output unwritable"));
+    let data = Zeroizing::new(data);
+    write_non_symlink_output(&out, &data, "--out");
     println!(
         "diode-recv SUCCESS transfer_id={} out={} bytes={} received_chunks={}/{} sha384={}",
         hex_of(&transfer_id),
@@ -5541,9 +5556,7 @@ fn cmd_kex_listen(args: &[String]) {
 
 fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(LockedKey32, [u8; 16])> {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let bind: SocketAddr = get_flag(args, "--bind")
         .unwrap_or_else(|| usage())
         .parse()
@@ -5635,12 +5648,9 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
             eph_pub.copy_from_slice(&init_bundle[..P384_PK]);
             let ml_ct = &init_bundle[P384_PK..];
 
-            // 4. Decapsulate hybrid shared secret
-            let hybrid_ss = resp_keys
-                .decapsulate(&eph_pub, ml_ct)
-                .map_err(|_| "decapsulate failed")?;
-
-            // 5. Compute transcript hash over both bundles: SHA-384(resp_bundle || init_bundle)
+            // 4. Compute transcript hash over both bundles BEFORE decapsulating:
+            // SHA-384(resp_bundle || init_bundle). Peer authentication must succeed
+            // before invoking decapsulate on untrusted ciphertext/ECDH keys.
             let mut transcript_hasher = Sha384::new();
             transcript_hasher.update(&bundle);
             transcript_hasher.update(&init_bundle);
@@ -5763,7 +5773,13 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
                 transcript_hash
             };
 
-            // 6. Derive symmetric frame key bound to transcript, signatures,
+            // 6. Verify-Before-Decapsulate: only decapsulate initiator P-384 + ML-KEM-1024
+            // bundle after peer ML-DSA-87 / PKI / CRL authentication has succeeded.
+            let hybrid_ss = resp_keys
+                .decapsulate(&eph_pub, ml_ct)
+                .map_err(|_| "decapsulate failed")?;
+
+            // 7. Derive symmetric frame key bound to transcript, signatures,
             // and PSK (all three contribute).
             let frame_key = kem::derive_session_key_transcript(
                 &hybrid_ss,
@@ -5850,9 +5866,7 @@ fn cmd_kex_connect(args: &[String]) {
 
 fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(LockedKey32, [u8; 16])> {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let to: SocketAddr = get_flag(args, "--to")
         .unwrap_or_else(|| usage())
         .parse()
@@ -6610,12 +6624,13 @@ fn cmd_nc3_safety_gate(args: &[String]) {
 
 fn cmd_doc_seal(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = harden_process_checked(args);
     if has_flag(args, "--unkeyed-digest-only") {
         fail("SECURITY VIOLATION: unkeyed DOC: mode removed; doc-seal requires --key-file PATH or --key-stdin for DOCV2 AES-256-GCM authenticated sealing");
     }
     let path = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
-    ensure_non_symlink_regular_input(&path, "--in");
-    let bytes = std::fs::read(&path).unwrap_or_else(|_| fail("cannot read file"));
+    let bytes = read_bounded_regular_input(&path, "--in", 64 * 1024 * 1024)
+        .unwrap_or_else(|e| fail(&e));
     let filename = std::path::Path::new(&path)
         .file_name()
         .and_then(|n| n.to_str())
@@ -6645,9 +6660,10 @@ fn cmd_doc_seal(args: &[String]) {
 
 fn cmd_doc_open(args: &[String]) {
     reject_forbidden_cli(args);
+    let _ = harden_process_checked(args);
     let path = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
-    ensure_non_symlink_regular_input(&path, "--in");
-    let wire = std::fs::read(&path).unwrap_or_else(|_| fail("cannot read file"));
+    let wire = read_bounded_regular_input(&path, "--in", 96 * 1024 * 1024)
+        .unwrap_or_else(|e| fail(&e));
 
     if !wire.starts_with(b"DOCV2:") {
         fail("SECURITY REFUSAL: doc-open requires DOCV2 AES-256-GCM authenticated envelope (unkeyed DOC: envelopes refused)");
@@ -6659,6 +6675,7 @@ fn cmd_doc_open(args: &[String]) {
     let (meta, content) =
         destroyer_core::doc_transfer::open_document_authenticated(kb.as_bytes(), &wire)
             .unwrap_or_else(|e| fail(&format!("authenticated doc-open failed: {e}")));
+    let content = Zeroizing::new(content);
 
     if let Some(out) = get_flag(args, "--out") {
         write_exclusive_regular_file(&out, &content, "--out");
@@ -6679,6 +6696,57 @@ fn ensure_non_symlink_regular_input(path: &str, label: &str) {
             "{label} '{path}' must be a regular non-symlink file"
         ));
     }
+}
+
+fn read_bounded_regular_input(
+    path: &str,
+    label: &str,
+    max_bytes: usize,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("{label} '{path}' inaccessible: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!("{label} '{path}' must be a regular non-symlink file"));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(format!("{label} '{path}' exceeds {max_bytes} byte cap"));
+    }
+    let file =
+        std::fs::File::open(path).map_err(|e| format!("{label} '{path}' unreadable: {e}"))?;
+    use std::io::Read;
+    let mut buf = Zeroizing::new(Vec::with_capacity(
+        (meta.len() as usize).min(max_bytes).min(1024 * 1024),
+    ));
+    let limit = (max_bytes as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("{label} '{path}' read failed: {e}"))?;
+    if buf.len() > max_bytes {
+        return Err(format!("{label} '{path}' exceeds {max_bytes} byte cap"));
+    }
+    Ok(buf)
+}
+
+fn write_non_symlink_output(path: &str, data: &[u8], label: &str) {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            fail(&format!(
+                "{label} '{path}' must not be a symlink or special file"
+            ));
+        }
+    }
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path).unwrap_or_else(|_| fail("output unwritable"));
+    f.write_all(data)
+        .unwrap_or_else(|_| fail("output unwritable"));
+    let _ = f.sync_all();
 }
 
 fn write_exclusive_regular_file(path: &str, data: &[u8], label: &str) {
@@ -6709,9 +6777,7 @@ const MIX_REPLAY_CACHE_CAP: usize = 1_048_576;
 
 fn cmd_dtn_keygen(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let out_dk = get_flag(args, "--out-dk").unwrap_or_else(|| fail("missing --out-dk PATH"));
     let out_ek = get_flag(args, "--out-ek").unwrap_or_else(|| fail("missing --out-ek PATH"));
     let kp = destroyer_core::dtn_bundle::DtnMlKemKeypair::generate()
@@ -6997,9 +7063,7 @@ fn cmd_dtn_seal(args: &[String]) {
 
 fn cmd_dtn_open(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let dk_path = get_flag(args, "--dk-file").unwrap_or_else(|| fail("missing --dk-file PATH"));
     let sender_pk_path = get_flag(args, "--sender-auth-pk-file")
         .unwrap_or_else(|| fail("missing --sender-auth-pk-file PATH (pinning mandatory)"));
@@ -7277,9 +7341,7 @@ fn append_mix_replay_digest(replay_db_opt: Option<&str>, wire: &[u8]) -> Result<
 
 fn cmd_mix_peel(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let dk_path = get_flag(args, "--dk-file").unwrap_or_else(|| fail("missing --dk-file PATH"));
     let in_path = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
@@ -7494,9 +7556,7 @@ fn validate_endpoint_socket_addr(
 
 fn cmd_mix_relay(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let dk_path = get_flag(args, "--dk-file").unwrap_or_else(|| fail("missing --dk-file PATH"));
     let bind_addr = get_flag(args, "--bind").unwrap_or_else(|| fail("missing --bind ADDR"));
     let replay_db_opt = get_flag(args, "--replay-db");
@@ -8125,9 +8185,7 @@ async fn read_encrypted_pir_blob<R: tokio::io::AsyncRead + Unpin>(
 
 fn cmd_pir_server(args: &[String]) {
     reject_forbidden_cli(args);
-    let _ = destroyer_core::os_hardening::harden_process(
-        policy::is_production_env() || has_flag(args, "--zero-footprint"),
-    );
+    let _ = harden_process_checked(args);
     let store_path = get_flag(args, "--store").unwrap_or_else(|| fail("missing --store PATH"));
     let record_bytes: usize = get_flag(args, "--record-bytes")
         .and_then(|s| s.parse().ok())
@@ -9257,6 +9315,12 @@ fn main() {
             explorer_interactive_launcher();
         }
         usage_with_pause(false);
+    }
+    if !matches!(args[1].as_str(), "-h" | "--help" | "help") {
+        if has_flag(&args[2..], "--production") {
+            std::env::set_var("P2P_PRODUCTION", "1");
+        }
+        reject_forbidden_cli(&args[2..]);
     }
     match args[1].as_str() {
         "keygen" => cmd_keygen(&args[2..]),
