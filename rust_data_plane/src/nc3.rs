@@ -10,6 +10,7 @@ use crate::ct::ct_eq;
 use crate::policy::{CoreError, MLDSA87_PK, MLDSA87_SIG};
 use cryptoki::object::ObjectHandle;
 use cryptoki::session::Session;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Magic header for hardware dual-smartcard Emergency Action Message wire packages.
 pub const HW_EAM_MAGIC: &[u8; 10] = b"ST-EAM-HW2";
@@ -26,7 +27,7 @@ pub const EAM_FRESHNESS_WINDOW_SECS: u64 = 120;
 /// NC3 Safety Gate classified & nuclear directive trigger keywords.
 /// Routine chat messages containing any of these keywords are blocked fail-closed
 /// unless routed through the authenticated dual-custody NC3 pipeline.
-pub const NC3_KEYWORDS: [&[u8]; 15] = [
+pub const NC3_KEYWORDS: [&[u8]; 24] = [
     b"launch code",
     b"nuclear strike",
     b"defcon 1",
@@ -42,6 +43,15 @@ pub const NC3_KEYWORDS: [&[u8]; 15] = [
     b"looking glass",
     b"nightwatch",
     b"tacamo",
+    b"nuclear code",
+    b"nuclear order",
+    b"launch authorization",
+    b"eam directive",
+    b"siop",
+    b"si op ia",
+    b"warhead arm",
+    b"arming code",
+    b"emergency war order",
 ];
 
 /// Scan a message for unauthorized NC3 nuclear directive keywords in routine traffic.
@@ -51,7 +61,7 @@ pub const NC3_KEYWORDS: [&[u8]; 15] = [
 pub fn check_nc3_safety_gate(message: &[u8]) -> Result<(), &'static str> {
     // Normalize ASCII case and collapse delimiter/whitespace runs into a single
     // space so obfuscated tokens like "launch-code" or "launch  code" cannot evade detection.
-    let mut normalized = Vec::with_capacity(message.len());
+    let mut normalized = Zeroizing::new(Vec::with_capacity(message.len()));
     let mut prev_space = true;
     for &b in message {
         if b.is_ascii_whitespace() || matches!(b, b'-' | b'_' | b'/' | b'.' | b':') {
@@ -81,7 +91,16 @@ pub fn check_nc3_safety_gate(message: &[u8]) -> Result<(), &'static str> {
                 b"pal code" => "pal code",
                 b"looking glass" => "looking glass",
                 b"nightwatch" => "nightwatch",
-                _ => "tacamo",
+                b"tacamo" => "tacamo",
+                b"nuclear code" => "nuclear code",
+                b"nuclear order" => "nuclear order",
+                b"launch authorization" => "launch authorization",
+                b"eam directive" => "eam directive",
+                b"siop" => "siop",
+                b"si op ia" => "si op ia",
+                b"warhead arm" => "warhead arm",
+                b"arming code" => "arming code",
+                _ => "emergency war order",
             };
             return Err(s);
         }
@@ -102,8 +121,8 @@ pub fn verify_two_person_rule(vk1_bytes: &[u8], vk2_bytes: &[u8]) -> Result<(), 
     Ok(())
 }
 
-/// Two-Person Authenticated Emergency Action Message Directive.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Two-Person Authenticated Emergency Action Message Directive (zeroizes sensitive directive on drop).
+#[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct EamDirective {
     pub directive_text: Vec<u8>,
     pub officer1_sig: Vec<u8>,
@@ -180,7 +199,7 @@ pub fn create_eam(
         .map_err(|_| CoreError::OsRandom)?
         .as_secs();
 
-    let tbs = compute_eam_tbs(directive, now_secs);
+    let tbs = Zeroizing::new(compute_eam_tbs(directive, now_secs));
     let sig1 = sk1.sign(NC3_EAM_DOMAIN, &tbs);
     let sig2 = sk2.sign(NC3_EAM_DOMAIN, &tbs);
 
@@ -219,7 +238,7 @@ pub fn verify_eam(
         }
     }
 
-    let tbs = compute_eam_tbs(&directive.directive_text, directive.timestamp_secs);
+    let tbs = Zeroizing::new(compute_eam_tbs(&directive.directive_text, directive.timestamp_secs));
     vk1.verify(NC3_EAM_DOMAIN, &tbs, &directive.officer1_sig)?;
     vk2.verify(NC3_EAM_DOMAIN, &tbs, &directive.officer2_sig)?;
 
@@ -247,8 +266,8 @@ pub fn create_eam_with_hw_tokens(
         .map_err(|_| CoreError::OsRandom)?
         .as_secs();
 
-    let tbs = compute_eam_tbs(directive, now_secs);
-    let mut domain_tbs = Vec::with_capacity(NC3_EAM_DOMAIN.len() + tbs.len());
+    let tbs = Zeroizing::new(compute_eam_tbs(directive, now_secs));
+    let mut domain_tbs = Zeroizing::new(Vec::with_capacity(NC3_EAM_DOMAIN.len() + tbs.len()));
     domain_tbs.extend_from_slice(NC3_EAM_DOMAIN);
     domain_tbs.extend_from_slice(&tbs);
 
@@ -401,7 +420,7 @@ pub fn validate_smartcard_separation(
 /// Contains dual ML-DSA-87 signatures from distinct CCID smartcards,
 /// hardware millisecond timestamps, canonical SHA3-512 directive hash,
 /// and target/action payloads.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct HardwareEamPackage {
     pub timestamp_secs: u64,
     pub t1_millis: u64,
@@ -583,14 +602,14 @@ impl HardwareEamPackage {
         }
 
         // 4. Verify Officer 1 ML-DSA-87 signature over DirectiveHash || t1_millis
-        let msg1 = compute_officer_signed_digest(&self.directive_hash, self.t1_millis);
+        let msg1 = Zeroizing::new(compute_officer_signed_digest(&self.directive_hash, self.t1_millis));
         let vk1 = Mldsa87VerifyingKey::from_bytes(&self.officer1_vk)?;
-        vk1.verify(NC3_EAM_DOMAIN, &msg1, &self.officer1_sig)?;
+        vk1.verify(NC3_EAM_DOMAIN, &msg1[..], &self.officer1_sig)?;
 
         // 5. Verify Officer 2 ML-DSA-87 signature over DirectiveHash || t2_millis
-        let msg2 = compute_officer_signed_digest(&self.directive_hash, self.t2_millis);
+        let msg2 = Zeroizing::new(compute_officer_signed_digest(&self.directive_hash, self.t2_millis));
         let vk2 = Mldsa87VerifyingKey::from_bytes(&self.officer2_vk)?;
-        vk2.verify(NC3_EAM_DOMAIN, &msg2, &self.officer2_sig)?;
+        vk2.verify(NC3_EAM_DOMAIN, &msg2[..], &self.officer2_sig)?;
 
         Ok(())
     }
@@ -1282,5 +1301,30 @@ mod tests {
             pkg.verify_with_roster(&revoked_roster, now_millis, 2000, 120),
             Err(CoreError::AuthRequired)
         );
+    }
+
+    #[test]
+    fn nc3_safety_gate_blocks_extended_nuclear_keywords_and_zeroizes() {
+        assert_eq!(
+            check_nc3_safety_gate(b"Transmit NUCLEAR-CODE alpha"),
+            Err("nuclear code")
+        );
+        assert_eq!(
+            check_nc3_safety_gate(b"Execute SI-OP-IA order"),
+            Err("si op ia")
+        );
+        assert_eq!(
+            check_nc3_safety_gate(b"Routine logistics weather report"),
+            Ok(())
+        );
+        let mut eam = EamDirective {
+            directive_text: b"SECRET_PAL_CODE_999".to_vec(),
+            officer1_sig: vec![1u8; MLDSA87_SIG],
+            officer2_sig: vec![2u8; MLDSA87_SIG],
+            timestamp_secs: 100,
+        };
+        eam.zeroize();
+        assert!(eam.directive_text.is_empty());
+        assert_eq!(eam.timestamp_secs, 0);
     }
 }

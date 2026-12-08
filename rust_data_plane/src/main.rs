@@ -158,7 +158,7 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          cookie-verify --solution HEX [--ip IP] [--port PORT] [--payload TEXT]        verify solved PoW cookie challenge\n\
          {lab_lines}\
          eam-auth-hw --directive TEXT --target TEXT (--slot1 N --pin1-file P --slot2 N --pin2-file P | --mock-dual-smartcard)  dual-smartcard NC3 EAM co-signing\n\
-         eam-verify-hw --wire-hex HEX [--officer-roster PATH] [--max-skew-ms MS]     verify ST-EAM-HW2 hardware package\n\
+         eam-verify-hw --wire-hex HEX [--officer-roster PATH] [--replay-db PATH] [--max-skew-ms MS]  verify ST-EAM-HW2 hardware package\n\
          nc3-safety-gate --msg TEXT                                      check outbound NC3 single-officer safety gate\n\
          dtn-keygen --out-dk PATH --out-ek PATH                                         generate 0-RTT DTN ML-KEM-1024 identity keypair (0600 DK custody)\n\
          dtn-seal   --src-eid EID --dst-eid EID --recipient-ek-file PATH --out PATH (--msg TEXT | --in PATH) [--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL] [--lifetime-ms MS] [--hop-limit N] [--anonymous [--bucket-bytes BYTES|mix]]\n\
@@ -1141,6 +1141,12 @@ fn cmd_send(args: &[String]) {
         .parse()
         .unwrap_or_else(|_| fail("bad --to ADDR (host:port)"));
     let msg = get_flag(args, "--msg").unwrap_or_else(|| usage());
+    if let Err(indicator) = destroyer_core::nc3::check_nc3_safety_gate(msg.as_bytes()) {
+        drop(kb);
+        fail(&format!(
+            "NC3 SAFETY GATE VIOLATION: single-officer directive blocked ('{indicator}'); use eam-auth-hw with dual smartcards"
+        ));
+    }
     if msg.len() > MAX_PAYLOAD {
         drop(kb);
         fail("payload exceeds largest quantum (1205B)");
@@ -2836,8 +2842,11 @@ fn handle_inbound_pki_frame(
 #[allow(unused_variables, unused_mut)]
 fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let zero_footprint = has_flag(args, "--zero-footprint");
-    let _ =
+    let report =
         destroyer_core::os_hardening::harden_process(policy::is_production_env() || zero_footprint);
+    if policy::is_production_env() && !report.dumps_suppressed {
+        fail("OS crash-dump suppression failed under production posture");
+    }
     if zero_footprint && get_flag(args, "--state").is_some() {
         drop(kb);
         fail("--zero-footprint refuses --state PATH (RAM-only state cannot touch disk)");
@@ -2906,7 +2915,14 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--msg" && i + 1 < args.len() {
-            msgs.push(args[i + 1].clone());
+            let m = &args[i + 1];
+            if let Err(indicator) = destroyer_core::nc3::check_nc3_safety_gate(m.as_bytes()) {
+                drop(kb);
+                fail(&format!(
+                    "NC3 SAFETY GATE VIOLATION: single-officer directive blocked ('{indicator}'); use eam-auth-hw with dual smartcards"
+                ));
+            }
+            msgs.push(m.clone());
             i += 2;
         } else {
             i += 1;
@@ -3543,8 +3559,11 @@ fn cmd_terminal(args: &[String]) {
 
 fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let zero_footprint = has_flag(args, "--zero-footprint");
-    let _ =
+    let report =
         destroyer_core::os_hardening::harden_process(policy::is_production_env() || zero_footprint);
+    if policy::is_production_env() && !report.dumps_suppressed {
+        fail("OS crash-dump suppression failed under production posture");
+    }
     if zero_footprint && get_flag(args, "--state").is_some() {
         drop(kb);
         fail("--zero-footprint refuses --state PATH (RAM-only state cannot touch disk)");
@@ -4690,6 +4709,13 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
     let mut idx = 0;
     while idx < args.len() {
         if args[idx] == "--msg" && idx + 1 < args.len() {
+            if let Err(indicator) =
+                destroyer_core::nc3::check_nc3_safety_gate(args[idx + 1].as_bytes())
+            {
+                fail(&format!(
+                    "NC3 SAFETY GATE VIOLATION: single-officer directive blocked ('{indicator}'); use eam-auth-hw with dual smartcards"
+                ));
+            }
             for piece in args[idx + 1].as_bytes().chunks(max_chunk) {
                 outbound_msgs.push_back(piece.to_vec());
             }
@@ -6707,6 +6733,107 @@ fn parse_dtn_bucket_bytes(raw: &str) -> usize {
         .unwrap_or_else(|_| fail("--bucket-bytes must be a positive integer or 'mix'"))
 }
 
+fn check_and_record_replay_digest(
+    replay_db: &str,
+    label: &str,
+    digest_hex: &str,
+    exp_ms: u64,
+    now_ms: u64,
+    replay_msg: &str,
+) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(replay_db) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(format!("{label} --replay-db must be a regular non-symlink file"));
+        }
+    }
+
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
+        .open(replay_db)
+        .map_err(|e| format!("open {label} --replay-db: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = f.metadata() {
+            let mode = meta.permissions().mode();
+            if mode & 0o077 != 0 {
+                let _ = f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
+            }
+        }
+    }
+    f.lock_exclusive()
+        .map_err(|e| format!("lock {label} --replay-db: {e}"))?;
+
+    let mut contents = String::new();
+    f.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("seek {label} --replay-db: {e}"))?;
+    f.read_to_string(&mut contents)
+        .map_err(|e| format!("read {label} --replay-db: {e}"))?;
+
+    let mut live_entries: Vec<(String, u64)> = Vec::new();
+    let mut had_expired = false;
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((h, ts_s)) = trimmed.split_once(':') else {
+            return Err(format!("corrupt entry in {label} --replay-db"));
+        };
+        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("corrupt digest in {label} --replay-db"));
+        }
+        let entry_exp: u64 = ts_s
+            .parse()
+            .map_err(|_| format!("corrupt timestamp in {label} --replay-db"))?;
+        if entry_exp < now_ms {
+            had_expired = true;
+            continue;
+        }
+        if h.eq_ignore_ascii_case(digest_hex) {
+            return Err(replay_msg.to_string());
+        }
+        live_entries.push((h.to_ascii_lowercase(), entry_exp));
+    }
+
+    if live_entries.len() >= 131_072 {
+        return Err(format!("{label} --replay-db capacity limit reached (rotate replay archive)"));
+    }
+
+    if had_expired {
+        use std::fmt::Write as _;
+        let mut compacted = String::with_capacity((live_entries.len() + 1) * 86);
+        for (h, ts) in &live_entries {
+            let _ = writeln!(compacted, "{h}:{ts}");
+        }
+        let _ = writeln!(compacted, "{digest_hex}:{exp_ms}");
+        f.seek(SeekFrom::Start(0))
+            .map_err(|e| format!("seek {label} --replay-db: {e}"))?;
+        f.write_all(compacted.as_bytes())
+            .map_err(|e| format!("rewrite {label} --replay-db: {e}"))?;
+        f.flush()
+            .map_err(|e| format!("flush {label} --replay-db: {e}"))?;
+        f.set_len(compacted.len() as u64)
+            .map_err(|e| format!("truncate {label} --replay-db: {e}"))?;
+    } else {
+        f.seek(SeekFrom::End(0))
+            .map_err(|e| format!("seek end {label} --replay-db: {e}"))?;
+        writeln!(f, "{digest_hex}:{exp_ms}")
+            .map_err(|e| format!("write {label} --replay-db: {e}"))?;
+        f.flush()
+            .map_err(|e| format!("flush {label} --replay-db: {e}"))?;
+    }
+    f.sync_all()
+        .map_err(|e| format!("sync {label} --replay-db: {e}"))?;
+    Ok(())
+}
+
 fn check_and_record_dtn_replay(
     replay_db: &str,
     bundle: &destroyer_core::dtn_bundle::DtnBundle,
@@ -6715,12 +6842,6 @@ fn check_and_record_dtn_replay(
     now_ms: u64,
 ) -> Result<(), String> {
     use sha3::{Digest, Sha3_256};
-
-    if let Ok(meta) = std::fs::symlink_metadata(replay_db) {
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err("--replay-db must be a regular non-symlink file".to_string());
-        }
-    }
 
     let bundle_id = bundle.bundle_id();
     let primary_hash = bundle.primary.transcript_hash();
@@ -6747,90 +6868,14 @@ fn check_and_record_dtn_replay(
     let digest: [u8; 32] = hasher.finalize().into();
     let digest_hex = hex_of(&digest).trim().to_string();
 
-    let mut opts = OpenOptions::new();
-    opts.read(true).write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts
-        .open(replay_db)
-        .map_err(|e| format!("open DTN --replay-db: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = f.metadata() {
-            let mode = meta.permissions().mode();
-            if mode & 0o077 != 0 {
-                let _ = f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
-            }
-        }
-    }
-    f.lock_exclusive()
-        .map_err(|e| format!("lock DTN --replay-db: {e}"))?;
-
-    let mut contents = String::new();
-    f.seek(SeekFrom::Start(0))
-        .map_err(|e| format!("seek DTN --replay-db: {e}"))?;
-    f.read_to_string(&mut contents)
-        .map_err(|e| format!("read DTN --replay-db: {e}"))?;
-
-    let mut live_entries: Vec<(String, u64)> = Vec::new();
-    let mut had_expired = false;
-    for line in contents.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Some((h, ts_s)) = trimmed.split_once(':') else {
-            return Err("corrupt entry in DTN --replay-db".to_string());
-        };
-        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("corrupt digest in DTN --replay-db".to_string());
-        }
-        let entry_exp: u64 = ts_s
-            .parse()
-            .map_err(|_| "corrupt timestamp in DTN --replay-db".to_string())?;
-        if entry_exp < now_ms {
-            had_expired = true;
-            continue;
-        }
-        if h.eq_ignore_ascii_case(&digest_hex) {
-            return Err("dtn-open REFUSED: replay detected (bundle already opened)".to_string());
-        }
-        live_entries.push((h.to_ascii_lowercase(), entry_exp));
-    }
-
-    if live_entries.len() >= 131_072 {
-        return Err("DTN --replay-db capacity limit reached (rotate replay archive)".to_string());
-    }
-
-    if had_expired {
-        use std::fmt::Write as _;
-        let mut compacted = String::with_capacity((live_entries.len() + 1) * 86);
-        for (h, ts) in &live_entries {
-            let _ = writeln!(compacted, "{h}:{ts}");
-        }
-        let _ = writeln!(compacted, "{digest_hex}:{exp_ms}");
-        f.seek(SeekFrom::Start(0))
-            .map_err(|e| format!("seek DTN --replay-db: {e}"))?;
-        f.write_all(compacted.as_bytes())
-            .map_err(|e| format!("rewrite DTN --replay-db: {e}"))?;
-        f.flush()
-            .map_err(|e| format!("flush DTN --replay-db: {e}"))?;
-        f.set_len(compacted.len() as u64)
-            .map_err(|e| format!("truncate DTN --replay-db: {e}"))?;
-    } else {
-        f.seek(SeekFrom::End(0))
-            .map_err(|e| format!("seek end DTN --replay-db: {e}"))?;
-        writeln!(f, "{digest_hex}:{exp_ms}").map_err(|e| format!("write DTN --replay-db: {e}"))?;
-        f.flush()
-            .map_err(|e| format!("flush DTN --replay-db: {e}"))?;
-    }
-    f.sync_all()
-        .map_err(|e| format!("sync DTN --replay-db: {e}"))?;
-    Ok(())
+    check_and_record_replay_digest(
+        replay_db,
+        "DTN",
+        &digest_hex,
+        exp_ms,
+        now_ms,
+        "dtn-open REFUSED: replay detected (bundle already opened)",
+    )
 }
 
 fn validate_dtn_open_timing(
@@ -8670,11 +8715,18 @@ fn cmd_hsm_probe(args: &[String]) {
 
 fn cmd_eam_auth_hw(args: &[String]) {
     reject_forbidden_cli(args);
+    let report = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
+    if policy::is_production_env() && !report.dumps_suppressed {
+        fail("OS crash-dump suppression failed under production posture");
+    }
     eprintln!(
         "DoD S-5210.41M HARDWARE ENFORCEMENT: Authenticating Two-Person Integrity via physical tokens"
     );
-    let directive =
-        get_flag(args, "--directive").unwrap_or_else(|| fail("missing --directive TEXT"));
+    let directive = Zeroizing::new(
+        get_flag(args, "--directive").unwrap_or_else(|| fail("missing --directive TEXT")),
+    );
     if directive.trim().is_empty() {
         fail("directive cannot be empty");
     }
@@ -8783,10 +8835,10 @@ fn cmd_eam_auth_hw(args: &[String]) {
             let pkg = sim
                 .sign_eam(&target, directive.as_bytes(), p1, p2, max_skew_ms)
                 .unwrap_or_else(|e| fail(&format!("{e:?}")));
-            let wire = pkg.to_bytes();
+            let wire = Zeroizing::new(pkg.to_bytes());
             let hash = hex_of(&pkg.directive_hash);
             let skew = pkg.t1_millis.abs_diff(pkg.t2_millis);
-            (hex_of(&wire), hash, skew)
+            (Zeroizing::new(hex_of(&wire)), hash, skew)
         }
         #[cfg(not(feature = "lab-surfaces"))]
         {
@@ -8865,12 +8917,15 @@ fn cmd_eam_auth_hw(args: &[String]) {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let msg1 = destroyer_core::nc3::compute_officer_signed_digest(&directive_hash, t1_millis);
-        let mut domain_hash1 = Vec::with_capacity(
+        let msg1 = Zeroizing::new(destroyer_core::nc3::compute_officer_signed_digest(
+            &directive_hash,
+            t1_millis,
+        ));
+        let mut domain_hash1 = Zeroizing::new(Vec::with_capacity(
             destroyer_core::nc3::NC3_EAM_DOMAIN.len() + msg1.len(),
-        );
+        ));
         domain_hash1.extend_from_slice(destroyer_core::nc3::NC3_EAM_DOMAIN);
-        domain_hash1.extend_from_slice(&msg1);
+        domain_hash1.extend_from_slice(&*msg1);
 
         let sig1 = hsm1
             .sign(k1, &domain_hash1)
@@ -8880,12 +8935,15 @@ fn cmd_eam_auth_hw(args: &[String]) {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let msg2 = destroyer_core::nc3::compute_officer_signed_digest(&directive_hash, t2_millis);
-        let mut domain_hash2 = Vec::with_capacity(
+        let msg2 = Zeroizing::new(destroyer_core::nc3::compute_officer_signed_digest(
+            &directive_hash,
+            t2_millis,
+        ));
+        let mut domain_hash2 = Zeroizing::new(Vec::with_capacity(
             destroyer_core::nc3::NC3_EAM_DOMAIN.len() + msg2.len(),
-        );
+        ));
         domain_hash2.extend_from_slice(destroyer_core::nc3::NC3_EAM_DOMAIN);
-        domain_hash2.extend_from_slice(&msg2);
+        domain_hash2.extend_from_slice(&*msg2);
 
         let sig2 = hsm2
             .sign(k2, &domain_hash2)
@@ -8912,8 +8970,12 @@ fn cmd_eam_auth_hw(args: &[String]) {
             officer2_sig: sig2,
         };
 
-        let wire_bytes = pkg.to_bytes();
-        (hex_of(&wire_bytes), hex_of(&directive_hash), skew_ms)
+        let wire_bytes = Zeroizing::new(pkg.to_bytes());
+        (
+            Zeroizing::new(hex_of(&wire_bytes)),
+            hex_of(&directive_hash),
+            skew_ms,
+        )
     };
 
     println!("eam-auth-hw SUCCESS: DoD 5210.41M DUAL-OFFICER HARDWARE INTEGRITY VERIFIED");
@@ -8927,7 +8989,15 @@ fn cmd_eam_auth_hw(args: &[String]) {
 
 fn cmd_eam_verify_hw(args: &[String]) {
     reject_forbidden_cli(args);
-    let wire_hex = get_flag(args, "--wire-hex").unwrap_or_else(|| fail("missing --wire-hex HEX"));
+    let report = destroyer_core::os_hardening::harden_process(
+        policy::is_production_env() || has_flag(args, "--zero-footprint"),
+    );
+    if policy::is_production_env() && !report.dumps_suppressed {
+        fail("OS crash-dump suppression failed under production posture");
+    }
+    let wire_hex = Zeroizing::new(
+        get_flag(args, "--wire-hex").unwrap_or_else(|| fail("missing --wire-hex HEX")),
+    );
     let max_skew_ms: u64 = get_flag(args, "--max-skew-ms")
         .and_then(|s| s.parse().ok())
         .unwrap_or(2000);
@@ -8935,8 +9005,10 @@ fn cmd_eam_verify_hw(args: &[String]) {
         .and_then(|s| s.parse().ok())
         .unwrap_or(destroyer_core::nc3::EAM_FRESHNESS_WINDOW_SECS);
     let roster_path = get_flag(args, "--officer-roster");
+    let replay_db = get_flag(args, "--replay-db");
 
-    let wire_bytes = decode_hex(&wire_hex).unwrap_or_else(|_| fail("invalid hex in --wire-hex"));
+    let wire_bytes =
+        Zeroizing::new(decode_hex(&wire_hex).unwrap_or_else(|_| fail("invalid hex in --wire-hex")));
 
     let pkg = destroyer_core::nc3::HardwareEamPackage::from_bytes(&wire_bytes)
         .unwrap_or_else(|e| fail(&format!("invalid hardware EAM package wire bytes: {e:?}")));
@@ -8950,6 +9022,9 @@ fn cmd_eam_verify_hw(args: &[String]) {
 
     if is_prod && roster_path.is_none() {
         fail("production mode strictly requires --officer-roster <PATH> to verify authorized officers");
+    }
+    if is_prod && replay_db.is_none() {
+        fail("production mode strictly requires --replay-db <PATH> to prevent EAM replay within freshness window");
     }
 
     if let Some(r_path) = roster_path {
@@ -8971,13 +9046,34 @@ fn cmd_eam_verify_hw(args: &[String]) {
             .unwrap_or_else(|e| fail(&format!("hardware EAM verification failed: {e:?}")));
     }
 
+    if let Some(ref rdb) = replay_db {
+        use sha3::{Digest, Sha3_256};
+        let mut h = Sha3_256::new();
+        h.update(b"ST2027-EAM-REPLAY-V1:");
+        h.update(pkg.directive_hash);
+        let replay_digest: [u8; 32] = h.finalize().into();
+        let replay_hex = hex_of(&replay_digest).trim().to_string();
+        let exp_ms = now_millis
+            .saturating_add(max_age_secs.saturating_mul(1000))
+            .saturating_add(max_skew_ms);
+        check_and_record_replay_digest(
+            rdb,
+            "EAM",
+            &replay_hex,
+            exp_ms,
+            now_millis,
+            "eam-verify-hw REFUSED: replay detected (EAM directive already executed)",
+        )
+        .unwrap_or_else(|e| fail(&e));
+    }
+
     let skew_ms = pkg.t1_millis.abs_diff(pkg.t2_millis);
-    let action_str = String::from_utf8_lossy(&pkg.action_payload);
+    let action_str = Zeroizing::new(String::from_utf8_lossy(&pkg.action_payload).into_owned());
     let hash_hex = hex_of(&pkg.directive_hash);
 
     println!("eam-verify-hw SUCCESS: DoD 5210.41M HARDWARE TPI PACKAGE VERIFIED");
     println!("target: {}", pkg.target);
-    println!("action_payload: {}", action_str);
+    println!("action_payload: {}", &*action_str);
     println!("directive_hash_sha3_512: {}", hash_hex.trim());
     println!("temporal_skew_ms: {}", skew_ms);
 }

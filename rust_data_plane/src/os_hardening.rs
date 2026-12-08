@@ -28,6 +28,7 @@ mod platform {
     // winnt.h PROCESS_MITIGATION_POLICY ordinals
     const PROCESS_DYNAMIC_CODE_POLICY: u32 = 2;
     const PROCESS_EXTENSION_POINT_DISABLE_POLICY: u32 = 6;
+    const PROCESS_IMAGE_LOAD_POLICY: u32 = 10;
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -100,6 +101,13 @@ mod platform {
             {
                 ext_ok = true;
             }
+            // NoRemoteImages (bit 0) | PreferSystem32Images (bit 1) | NoLowMandatoryLabelImages (bit 2)
+            let img_flags: u32 = 0x1 | 0x2 | 0x4;
+            let _ = SetProcessMitigationPolicy(
+                PROCESS_IMAGE_LOAD_POLICY,
+                (&img_flags as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>(),
+            );
         }
         (dyn_ok, ext_ok)
     }

@@ -1,7 +1,7 @@
 {
   "schema_version": "ST2027-FORMAL-CERT-V2",
-  "generated_at": "2026-12-08T07:01:48.842137+00:00",
-  "git_commit": "59fb6b10531870f7f2cbea223077f7ca85c36da1",
+  "generated_at": "2026-12-08T07:20:53.514293+00:00",
+  "git_commit": "58ac8b825f04e6dd9d297264d60925bc0a9b2b9e",
   "overall_status": "VERIFIED",
   "cryptographic_source_hashes_sha512": {
     "st2027_handshake.pv": "c4a242b7383fd2b214c904d915ae4378293ed08d4f57438b39ac3d1dbf3209e0e16ceb930c456096b21cf2cbc82ce318f712d13d401afa01680aca0562f59292",
@@ -183,14 +183,14 @@
     "standard": "Reparaz et al. DudeCT (Welch's two-sample t-test |t| < 4.5)",
     "decision_threshold": 4.5,
     "rust_dataplane_results": {
-      "ct_eq_t_statistic": 0.8466,
-      "stack_secret_ct_eq_t_statistic": 2.0317,
-      "positive_control_leaky_comparator_t_statistic": 7662.9837,
+      "ct_eq_t_statistic": 0.1177,
+      "stack_secret_ct_eq_t_statistic": 0.7958,
+      "positive_control_leaky_comparator_t_statistic": 5708.4496,
       "all_tests_passed": true
     },
     "python_runtime_results": {
-      "hmac_compare_digest_t_statistic": 0.6301,
-      "positive_control_leaky_comparator_t_statistic": 2682.5348,
+      "hmac_compare_digest_t_statistic": 2.1574,
+      "positive_control_leaky_comparator_t_statistic": 4936.9905,
       "all_tests_passed": true
     },
     "verified_constant_time": true

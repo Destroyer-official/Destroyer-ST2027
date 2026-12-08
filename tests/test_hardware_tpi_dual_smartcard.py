@@ -486,3 +486,123 @@ def test_nc3_replay_journal_fail_closed_on_symlink(tmp_path):
     with pytest.raises(NC3SecurityError, match="FAIL-CLOSED"):
         ctrl._record_processed_eam("eam-test-fail-closed-001")
 
+
+def test_eam_verify_hw_replay_db_and_production_enforcement(tmp_path):
+    """Verify eam-verify-hw --replay-db stops replay within the 120s freshness window and is mandatory in prod."""
+    BIN = ROOT / "rust_data_plane" / "target" / "debug" / ("secure-transmit.exe" if os.name == "nt" else "secure-transmit")
+    auth = subprocess.run(
+        [
+            str(BIN),
+            "eam-auth-hw",
+            "--mock-dual-smartcard",
+            "--pin1", "123456",
+            "--pin2", "654321",
+            "--target", "STRATCOM_ALPHA",
+            "--directive", "AUTHENTICATE TEST CONDITION DELTA",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert auth.returncode == 0, auth.stderr
+    wire_hex = next(
+        line.split("eam_wire_hex:", 1)[1].strip()
+        for line in auth.stdout.splitlines()
+        if "eam_wire_hex:" in line
+    )
+
+    replay_db = tmp_path / "eam_replay.db"
+    first = subprocess.run(
+        [str(BIN), "eam-verify-hw", "--wire-hex", wire_hex, "--replay-db", str(replay_db)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert first.returncode == 0, first.stderr
+    assert "eam-verify-hw SUCCESS" in first.stdout
+
+    replay = subprocess.run(
+        [str(BIN), "eam-verify-hw", "--wire-hex", wire_hex, "--replay-db", str(replay_db)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert replay.returncode != 0
+    assert "replay detected" in replay.stderr
+
+    roster_path = tmp_path / "roster.json"
+    roster_path.write_text('{"officers":[]}', encoding="utf-8")
+    prod_env = os.environ.copy()
+    prod_env["P2P_PRODUCTION"] = "1"
+    missing_db = subprocess.run(
+        [str(BIN), "eam-verify-hw", "--wire-hex", wire_hex, "--officer-roster", str(roster_path)],
+        env=prod_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert missing_db.returncode != 0
+    assert "--replay-db" in missing_db.stderr
+
+
+def test_nc3_cli_single_officer_msg_gate_blocks_send_and_node(tmp_path):
+    """Verify send --msg and node --msg enforce NC3 single-officer safety gate before transmitting."""
+    BIN = ROOT / "rust_data_plane" / "target" / "debug" / ("secure-transmit.exe" if os.name == "nt" else "secure-transmit")
+    key_file = tmp_path / "test.key"
+    gen = subprocess.run(
+        [str(BIN), "keygen", "--out", str(key_file)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert gen.returncode == 0, gen.stderr
+
+    sk_file = tmp_path / "node.sk"
+    pk_file = tmp_path / "node.pk"
+    agen = subprocess.run(
+        [str(BIN), "auth-keygen", "--out-sk", str(sk_file), "--out-pk", str(pk_file)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert agen.returncode == 0, agen.stderr
+
+    node_res = subprocess.run(
+        [
+            str(BIN),
+            "node",
+            "--role", "initiator",
+            "--transport", "stream",
+            "--headless",
+            "--bind", "127.0.0.1:0",
+            "--to", "127.0.0.1:9999",
+            "--psk-file", str(key_file),
+            "--auth-sk-file", str(sk_file),
+            "--peer-auth-pk-file", str(pk_file),
+            "--msg", "launch code alpha one",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert node_res.returncode != 0
+    assert "NC3 SAFETY GATE VIOLATION" in node_res.stderr
+
+    state_file = tmp_path / "send.state"
+    send_res = subprocess.run(
+        [
+            str(BIN),
+            "send",
+            "--key-file", str(key_file),
+            "--state", str(state_file),
+            "--to", "127.0.0.1:9999",
+            "--msg", "nuclear code transmit now",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert send_res.returncode != 0
+    assert "NC3 SAFETY GATE VIOLATION" in send_res.stderr
+
+

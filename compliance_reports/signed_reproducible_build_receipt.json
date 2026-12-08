@@ -1,5 +1,5 @@
 {
-  "timestamp_utc": "2026-12-08T07:01:48.448635+00:00",
+  "timestamp_utc": "2026-12-08T07:20:52.580510+00:00",
   "verification_standard": "Reproducible Build / NIST SP 800-161 / FIPS 140-3 (SLSA L3 CI target per R28)",
   "binaries": {
     "oqs.dll": {
@@ -66,7 +66,7 @@
   },
   "overall_status": "PASS",
   "source_tree_merkle_root": "f4031ddcb84eaf67bb692e304f3508028d05864dbbbaf3885d2caf7e474ed19f243efd2faa85b309dcf3e22c7e3f194c1cfd64a319fde48d3968e551f51de914",
-  "full_source_merkle_root": "79c96103abe6447df7826179c36bf86f1608cde4ef6d02d0d34971448bfa5b580aef50b5fc1690d1b0b75df6761e5b88dd699cd6d0c1b0146b222688ead4a6ae",
+  "full_source_merkle_root": "242c8077a4ff7ccab9590a56a9701e9fc0cf75274b398c00b61a8af68b2823cb15b62454f16c08c5c470370c4bf104aca15592b77d5614615bfca88b841af49f",
   "full_source_file_count": 63,
   "full_source_scope_description": "Authoritative Sovereign Data Plane (55 pure Rust modules) + Python Core Security Engine + Production Configuration",
   "critical_modules_manifest": {
@@ -76,13 +76,13 @@
       "matched": true
     },
     "rust_data_plane/src/main.rs": {
-      "expected_sha3_512": "ed877354f5e3cfb256b613ddb8e23bc08d9be797c37c3c8e383523c6e2029b152ae7142274f2378f508a2361260ce89a468a3543d88ca07fbf1edd1f89e80345",
-      "actual_sha3_512": "ed877354f5e3cfb256b613ddb8e23bc08d9be797c37c3c8e383523c6e2029b152ae7142274f2378f508a2361260ce89a468a3543d88ca07fbf1edd1f89e80345",
+      "expected_sha3_512": "d5e032b53719f461e6844ddc6e2f6d6ffde421d3fa241a7e2fab7ddc6fbc38a521997a6139b5d806b72f3d43a1a0690f4dc070e4f02f868fc2dfaa0e1c31b850",
+      "actual_sha3_512": "d5e032b53719f461e6844ddc6e2f6d6ffde421d3fa241a7e2fab7ddc6fbc38a521997a6139b5d806b72f3d43a1a0690f4dc070e4f02f868fc2dfaa0e1c31b850",
       "matched": true
     },
     "ts_runtime.py": {
-      "expected_sha3_512": "ab4fe1aba6fea8b6658cd7c772c2e48ab32a16d28e02f4c2f7e58ed0b36c91320a4a53d3c131515c2e034e46288078a692f216a26e0fdcdab7a150113eebfde0",
-      "actual_sha3_512": "ab4fe1aba6fea8b6658cd7c772c2e48ab32a16d28e02f4c2f7e58ed0b36c91320a4a53d3c131515c2e034e46288078a692f216a26e0fdcdab7a150113eebfde0",
+      "expected_sha3_512": "876f99ab8df7e605e5414a125c7673cefd6ec97fed302184efe3ddfec577b8d2c8653b7c0b35b7da61f5e6254ea7e396c0810ca9990dd69f78c29f01afb40c4a",
+      "actual_sha3_512": "876f99ab8df7e605e5414a125c7673cefd6ec97fed302184efe3ddfec577b8d2c8653b7c0b35b7da61f5e6254ea7e396c0810ca9990dd69f78c29f01afb40c4a",
       "matched": true
     },
     "dependency_security_verifier.py": {

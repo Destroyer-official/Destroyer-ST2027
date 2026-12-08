@@ -1423,7 +1423,7 @@ impl CoreNc3 {
         let vk1 = Mldsa87VerifyingKey::from_bytes(&vk1_bytes).map_err(err)?;
         let vk2 = Mldsa87VerifyingKey::from_bytes(&vk2_bytes).map_err(err)?;
         verify_eam(&eam, &vk1, &vk2, max_age_secs).map_err(err)?;
-        Ok(eam.directive_text)
+        Ok(eam.directive_text.clone())
     }
 
     #[staticmethod]

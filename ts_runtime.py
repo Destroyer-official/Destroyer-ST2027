@@ -65,10 +65,13 @@ Live posture of THIS box (verified during implementation, not assumed):
 from __future__ import annotations
 
 import ctypes
+import hashlib
+import hmac
 import json
 import logging
 import os
 import platform
+import stat
 import struct
 import sys
 import threading
@@ -132,7 +135,6 @@ def load_native() -> ctypes.CDLL:
             for manifest_cand in (
                 _REPO_ROOT / "ts_rt" / "Cargo.toml",
                 Path(__file__).resolve().parent / "ts_rt" / "Cargo.toml",
-                Path.cwd() / "ts_rt" / "Cargo.toml",
             ):
                 if manifest_cand.exists():
                     if cargo:
@@ -142,12 +144,11 @@ def load_native() -> ctypes.CDLL:
                         except Exception:
                             pass
                     break
-            # Check alternative search candidates
+            # Check alternative search candidates (anchored strictly to repo/module root, never CWD)
             for cand in (
                 _REPO_ROOT / "ts_rt" / "target" / "release" / ("ts_rt.dll" if os.name == "nt" else "libts_rt.so"),
                 _REPO_ROOT.parent / "ts_rt" / "target" / "release" / ("ts_rt.dll" if os.name == "nt" else "libts_rt.so"),
                 Path(__file__).resolve().parent / "ts_rt" / "target" / "release" / ("ts_rt.dll" if os.name == "nt" else "libts_rt.so"),
-                Path.cwd() / "ts_rt" / "target" / "release" / ("ts_rt.dll" if os.name == "nt" else "libts_rt.so"),
             ):
                 if cand.exists():
                     path = cand
@@ -157,6 +158,29 @@ def load_native() -> ctypes.CDLL:
             raise TSRequiredError(
                 f"deterministic native core missing at {path} — build ts_rt "
                 f"(cargo build --release --offline); CPython fallback refused in TS mode")
+        try:
+            st = path.lstat()
+        except OSError as e:
+            raise TSRequiredError(f"native core stat failed at {path}: {e}")
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise TSRequiredError(f"native core must be a regular non-symlink file: {path}")
+        if os.name != "nt" and (st.st_mode & 0o022):
+            raise TSRequiredError(f"native core permissions too permissive (group/world writable): {path}")
+
+        from production_gate import is_production, is_ts_mode
+        override_used = bool(os.environ.get("P2P_TS_RT_LIB", "").strip())
+        expected_sha = os.environ.get("P2P_TS_RT_SHA384", "").strip().lower()
+        if override_used and (is_ts_mode() or is_production()) and not expected_sha:
+            raise TSRequiredError(
+                "P2P_TS_RT_LIB override in TS/production mode requires P2P_TS_RT_SHA384 SHA-384 pin"
+            )
+        if expected_sha:
+            actual_sha = hashlib.sha384(path.read_bytes()).hexdigest().lower()
+            if len(expected_sha) != 96 or not hmac.compare_digest(actual_sha, expected_sha):
+                raise TSRequiredError(
+                    f"native core SHA-384 pin mismatch for {path}: expected {expected_sha}, got {actual_sha}"
+                )
+
         try:
             lib = ctypes.CDLL(str(path))
         except OSError as e:
