@@ -44,6 +44,8 @@ fn usage() -> ! {
            --mode client-auth-keygen [--out-pk PATH] [--out-sk PATH]\n\
            --mode responder [--port 443] [--client-auth-pk KEY|PATH] [--require-restricted-discovery]\n\
                             [--quantum BYTES] [--tor-circuits 1..4] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]\n\
+           --mode multi-responder [--port 443] [--client-auth-pk KEY|PATH] [--require-restricted-discovery]\n\
+                            [--quantum BYTES] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]\n\
            --mode initiator --to <56-char>.onion:<port> [--auth-sk-file PATH | --auth-sk-stdin]\n\
                             [--quantum BYTES] [--tor-circuits 1..4] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]\n"
     );
@@ -80,6 +82,13 @@ fn parse_enforced_quantum(args: &[String]) -> Result<Option<usize>, String> {
     Ok(Some(q))
 }
 
+fn is_strategic_mode(args: &[String]) -> bool {
+    has_flag(args, "--strategic-mode")
+        || std::env::var("P2P_STRATEGIC_MODE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+}
+
 fn parse_tor_circuits(args: &[String]) -> Result<usize, String> {
     let Some(raw) = get_flag(args, "--tor-circuits") else {
         return Ok(1);
@@ -89,6 +98,11 @@ fn parse_tor_circuits(args: &[String]) -> Result<usize, String> {
         .map_err(|_| format!("invalid --tor-circuits '{raw}'"))?;
     if !(1..=4).contains(&n) {
         return Err(format!("bad --tor-circuits '{n}': must be 1..=4"));
+    }
+    if is_strategic_mode(args) && n != 1 {
+        return Err(
+            "STRATEGIC REFUSAL: --tor-circuits locked to 1 under --strategic-mode".to_string(),
+        );
     }
     Ok(n)
 }
@@ -614,33 +628,45 @@ async fn read_ipc_frame<R: AsyncRead + Unpin>(
 
 /// Symmetrically bridge anonymous OS pipe (`stdin`/`stdout`) and an Arti `DataStream`,
 /// optionally enforcing constant `enforced_quantum` frame lengths at the MILS process boundary.
-async fn pump_pipe_to_tor_stream<S: AsyncRead + AsyncWrite + Unpin>(
+async fn pump_pipe_to_tor_stream<S: AsyncRead + AsyncWrite + Unpin + Send>(
     stream: S,
     enforced_quantum: Option<usize>,
 ) -> io::Result<()> {
     let (mut tor_r, mut tor_w) = tokio::io::split(stream);
     let mut pipe_in = tokio::io::stdin();
     let mut pipe_out = tokio::io::stdout();
+    let (peer_eof_tx, mut peer_eof_rx) = tokio::sync::watch::channel(false);
 
-    let up = async {
+    let mut up = Box::pin(async {
+        let mut up_frames = 0usize;
         while let Some(frame) = read_ipc_frame(&mut pipe_in, enforced_quantum).await? {
             write_ipc_frame(&mut tor_w, &frame).await?;
+            up_frames += 1;
         }
+        eprintln!("[TOR-BRIDGE] initiator uplink EOF after {up_frames} frames; flushing Tor stream");
+        let _ = tor_w.flush().await;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(90),
+            peer_eof_rx.wait_for(|&closed| closed),
+        )
+        .await;
         let _ = tor_w.shutdown().await;
+        eprintln!("[TOR-BRIDGE] initiator tor_w flushed & shut down cleanly");
         io::Result::<()>::Ok(())
-    };
+    });
 
-    let down = async {
+    let mut down = Box::pin(async {
         while let Some(frame) = read_ipc_frame(&mut tor_r, enforced_quantum).await? {
             write_ipc_frame(&mut pipe_out, &frame).await?;
         }
         let _ = pipe_out.flush().await;
+        let _ = peer_eof_tx.send(true);
         io::Result::<()>::Ok(())
-    };
+    });
 
     tokio::select! {
-        res = up => res,
-        res = down => res,
+        res = &mut up => res,
+        res = &mut down => res,
         _ = tokio::signal::ctrl_c() => Ok(()),
     }
 }
@@ -919,9 +945,43 @@ async fn pump_pipe_to_multipath_streams<S: AsyncRead + AsyncWrite + Unpin + Send
     }
 }
 
-async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), String> {
-    let enforced_quantum = parse_enforced_quantum(args)?;
-    let tor_circuits = parse_tor_circuits(args)?;
+const MUX_OP_OPEN: u8 = 0x01;
+const MUX_OP_DATA: u8 = 0x02;
+const MUX_OP_CLOSE: u8 = 0x03;
+const MAX_MUX_CONNECTIONS: usize = 64;
+
+fn encode_mux_packet(conn_id: u32, op: u8, payload: &[u8]) -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(5 + payload.len());
+    pkt.extend_from_slice(&conn_id.to_be_bytes());
+    pkt.push(op);
+    pkt.extend_from_slice(payload);
+    pkt
+}
+
+fn decode_mux_packet(buf: &[u8]) -> io::Result<(u32, u8, &[u8])> {
+    if buf.len() < 5 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "truncated mux IPC packet",
+        ));
+    }
+    let conn_id = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    let op = buf[4];
+    Ok((conn_id, op, &buf[5..]))
+}
+
+async fn setup_responder_onion(
+    args: &[String],
+    work: &VolatileWorkDir,
+) -> Result<
+    (
+        std::sync::Arc<TorClient<tor_rtcompat::PreferredRuntime>>,
+        std::sync::Arc<tor_hsservice::RunningOnionService>,
+        impl futures::Stream<Item = tor_hsservice::RendRequest>,
+        u16,
+    ),
+    String,
+> {
     let port: u16 = get_flag(args, "--port")
         .map(|s| s.parse().map_err(|_| "invalid --port".to_string()))
         .transpose()?
@@ -974,7 +1034,7 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
 
     eprintln!("[TOR-BRIDGE] Publishing ephemeral v3 onion descriptor & building intro circuits...");
     let mut hs_status = svc.status_events();
-    let reachable = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+    let reachable = tokio::time::timeout(std::time::Duration::from_secs(120), async {
         while let Some(st) = hs_status.next().await {
             if st.state().is_fully_reachable() {
                 return true;
@@ -985,9 +1045,191 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
     .await
     .unwrap_or(false);
     if !reachable {
-        return Err("onion service descriptor failed to reach published intro circuits within 60s".to_string());
+        return Err("onion service descriptor failed to reach published intro circuits within 120s".to_string());
     }
     eprintln!("[ONION] {onion_str}:{port}");
+    Ok((client, svc, rend_requests, port))
+}
+
+type MuxConnMap = std::sync::Arc<
+    tokio::sync::Mutex<std::collections::HashMap<u32, tokio::sync::mpsc::Sender<Option<Vec<u8>>>>>,
+>;
+
+async fn pump_mux_loop_io<S, R, W>(
+    mut incoming_rx: tokio::sync::mpsc::Receiver<S>,
+    mut pipe_in: R,
+    mut pipe_out: W,
+    enforced_quantum: Option<usize>,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let conns: MuxConnMap = std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
+    let conn_handles: std::sync::Arc<tokio::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+        std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(256);
+
+    let out_fut = async move {
+        while let Some(pkt) = out_rx.recv().await {
+            write_ipc_frame(&mut pipe_out, &pkt).await?;
+        }
+        let _ = pipe_out.flush().await;
+        io::Result::<()>::Ok(())
+    };
+
+    let conns_in = conns.clone();
+    let handles_in = conn_handles.clone();
+    let in_fut = async {
+        while let Some(raw_pkt) = read_ipc_frame(&mut pipe_in, None).await? {
+            let (conn_id, op, payload) = decode_mux_packet(&raw_pkt)?;
+            match op {
+                MUX_OP_DATA => {
+                    if payload.is_empty()
+                        || enforced_quantum.is_some_and(|q| payload.len() != q)
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "mux DATA violates enforced quantum size",
+                        ));
+                    }
+                    let tx_opt = conns_in.lock().await.get(&conn_id).cloned();
+                    if let Some(tx) = tx_opt {
+                        let _ = tx.send(Some(payload.to_vec())).await;
+                    }
+                }
+                MUX_OP_CLOSE => {
+                    let tx_opt = conns_in.lock().await.remove(&conn_id);
+                    if let Some(tx) = tx_opt {
+                        let _ = tx.send(None).await;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Gracefully signal all active connections to flush queued frames and close Tor streams.
+        let drained: Vec<_> = conns_in.lock().await.drain().map(|(_, tx)| tx).collect();
+        for tx in drained {
+            let _ = tx.send(None).await;
+        }
+        let active_handles: Vec<_> = std::mem::take(&mut *handles_in.lock().await);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(12), async move {
+            for h in active_handles {
+                let _ = h.await;
+            }
+        })
+        .await;
+        io::Result::<()>::Ok(())
+    };
+
+    let conns_accept = conns.clone();
+    let handles_accept = conn_handles.clone();
+    let out_tx_accept = out_tx.clone();
+    let accept_fut = async move {
+        let mut next_id: u32 = 1;
+        while let Some(stream) = incoming_rx.recv().await {
+            if conns_accept.lock().await.len() >= MAX_MUX_CONNECTIONS {
+                drop(stream);
+                continue;
+            }
+            let conn_id = next_id;
+            next_id = next_id.wrapping_add(1).max(1);
+            let (up_tx, mut up_rx) = tokio::sync::mpsc::channel::<Option<Vec<u8>>>(64);
+            conns_accept.lock().await.insert(conn_id, up_tx);
+
+            if out_tx_accept
+                .send(encode_mux_packet(conn_id, MUX_OP_OPEN, &[]))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            let out_tx_c = out_tx_accept.clone();
+            let conns_c = conns_accept.clone();
+            let jh = tokio::spawn(async move {
+                let (mut tor_r, mut tor_w) = tokio::io::split(stream);
+                let (peer_closed_tx, mut peer_closed_rx) = tokio::sync::watch::channel(false);
+                let up_writer = tokio::spawn(async move {
+                    while let Some(maybe_frame) = up_rx.recv().await {
+                        match maybe_frame {
+                            Some(frame) => {
+                                if write_ipc_frame(&mut tor_w, &frame).await.is_err() {
+                                    break;
+                                }
+                            }
+                            None => break,
+                        }
+                    }
+                    let _ = tor_w.flush().await;
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        peer_closed_rx.wait_for(|&closed| closed),
+                    )
+                    .await;
+                    let _ = tor_w.shutdown().await;
+                });
+                let out_tx_r = out_tx_c.clone();
+                let down_reader = tokio::spawn(async move {
+                    let mut down_frames = 0usize;
+                    loop {
+                        match read_ipc_frame(&mut tor_r, enforced_quantum).await {
+                            Ok(Some(frame)) => {
+                                down_frames += 1;
+                                if out_tx_r
+                                    .send(encode_mux_packet(conn_id, MUX_OP_DATA, &frame))
+                                    .await
+                                    .is_err()
+                                {
+                                    eprintln!("[TOR-MUX] conn={conn_id} out_tx_r closed at frame {down_frames}");
+                                    break;
+                                }
+                            }
+                            Ok(None) => {
+                                eprintln!("[TOR-MUX] conn={conn_id} tor_r clean EOF after {down_frames} frames");
+                                break;
+                            }
+                            Err(e) => {
+                                eprintln!("[TOR-MUX] conn={conn_id} tor_r error after {down_frames} frames: {e}");
+                                break;
+                            }
+                        }
+                    }
+                    let _ = peer_closed_tx.send(true);
+                });
+                let _ = tokio::join!(up_writer, down_reader);
+                conns_c.lock().await.remove(&conn_id);
+                let _ = out_tx_c
+                    .send(encode_mux_packet(conn_id, MUX_OP_CLOSE, &[]))
+                    .await;
+            });
+            let mut guard = handles_accept.lock().await;
+            guard.retain(|h| !h.is_finished());
+            guard.push(jh);
+        }
+        std::future::pending::<()>().await;
+    };
+
+    let in_and_accept = async {
+        tokio::select! {
+            r = in_fut => r,
+            _ = accept_fut => Ok(()),
+        }
+    };
+
+    tokio::select! {
+        r = in_and_accept => {
+            drop(out_tx);
+            r
+        }
+        r = out_fut => r,
+    }
+}
+
+async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), String> {
+    let enforced_quantum = parse_enforced_quantum(args)?;
+    let tor_circuits = parse_tor_circuits(args)?;
+    let (_client, _svc, rend_requests, port) = setup_responder_onion(args, work).await?;
 
     let mut stream_reqs = Box::pin(tor_hsservice::handle_rend_requests(rend_requests));
     let mut accepted = None;
@@ -1054,6 +1296,37 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
             _ = accept_extra => Ok(()),
         }
     }
+}
+
+async fn run_multi_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), String> {
+    let enforced_quantum = parse_enforced_quantum(args)?;
+    let (_client, _svc, rend_requests, port) = setup_responder_onion(args, work).await?;
+
+    let (inc_tx, inc_rx) = tokio::sync::mpsc::channel(MAX_MUX_CONNECTIONS);
+    let accept_task = tokio::spawn(async move {
+        let mut stream_reqs = Box::pin(tor_hsservice::handle_rend_requests(rend_requests));
+        while let Some(req) = stream_reqs.next().await {
+            match req.request() {
+                IncomingStreamRequest::Begin(begin) if begin.port() == port => {
+                    let Ok(ds) = req.accept(Connected::new_empty()).await else {
+                        continue;
+                    };
+                    if inc_tx.send(ds).await.is_err() {
+                        break;
+                    }
+                }
+                _ => {
+                    let _ = req.reject(End::new_misc()).await;
+                }
+            }
+        }
+    });
+
+    let res = pump_mux_loop_io(inc_rx, tokio::io::stdin(), tokio::io::stdout(), enforced_quantum)
+        .await
+        .map_err(|e| format!("multi-responder bridge IO error: {e}"));
+    accept_task.abort();
+    res
 }
 
 async fn run_initiator(args: &[String], work: &VolatileWorkDir) -> Result<(), String> {
@@ -1299,6 +1572,7 @@ fn main() {
             r = async {
                 match mode.as_str() {
                     "responder" => run_responder(&args, &work).await,
+                    "multi-responder" => run_multi_responder(&args, &work).await,
                     "initiator" => run_initiator(&args, &work).await,
                     _ => Err(format!("unknown --mode '{mode}'")),
                 }
@@ -1411,6 +1685,23 @@ mod tests {
         );
         assert!(parse_tor_circuits(&["--tor-circuits".into(), "0".into()]).is_err());
         assert!(parse_tor_circuits(&["--tor-circuits".into(), "5".into()]).is_err());
+        assert!(
+            parse_tor_circuits(&[
+                "--strategic-mode".into(),
+                "--tor-circuits".into(),
+                "2".into()
+            ])
+            .is_err()
+        );
+        assert_eq!(
+            parse_tor_circuits(&[
+                "--strategic-mode".into(),
+                "--tor-circuits".into(),
+                "1".into()
+            ])
+            .unwrap(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -1561,5 +1852,120 @@ mod tests {
         drop(pipe_in_w);
         drop(leg1_remote);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pump).await;
+    }
+
+    #[tokio::test]
+    async fn multi_responder_mux_routes_concurrent_streams_and_enforces_quantum() {
+        let (inc_tx, inc_rx) = tokio::sync::mpsc::channel(8);
+        let (mut pipe_in_w, pipe_in_r) = tokio::io::duplex(16 * 1024);
+        let (pipe_out_w, mut pipe_out_r) = tokio::io::duplex(16 * 1024);
+
+        let (s1_local, s1_remote) = tokio::io::duplex(8192);
+        let (s2_local, mut s2_remote) = tokio::io::duplex(8192);
+        inc_tx.send(s1_local).await.unwrap();
+        inc_tx.send(s2_local).await.unwrap();
+
+        let mux = tokio::spawn(async move {
+            pump_mux_loop_io(inc_rx, pipe_in_r, pipe_out_w, Some(496)).await
+        });
+
+        // Expect OPEN events for conn_id 1 and 2
+        let open1 = read_ipc_frame(&mut pipe_out_r, None).await.unwrap().unwrap();
+        let (id1, op1, p1) = decode_mux_packet(&open1).unwrap();
+        assert_eq!((id1, op1, p1.len()), (1, MUX_OP_OPEN, 0));
+
+        let open2 = read_ipc_frame(&mut pipe_out_r, None).await.unwrap().unwrap();
+        let (id2, op2, p2) = decode_mux_packet(&open2).unwrap();
+        assert_eq!((id2, op2, p2.len()), (2, MUX_OP_OPEN, 0));
+
+        // Peer 2 sends a valid 496B frame, parent replies on conn_id 2
+        let req2 = [0xA2u8; 496];
+        write_ipc_frame(&mut s2_remote, &req2).await.unwrap();
+        let got_pkt = read_ipc_frame(&mut pipe_out_r, None).await.unwrap().unwrap();
+        let (gid, gop, gdata) = decode_mux_packet(&got_pkt).unwrap();
+        assert_eq!((gid, gop, gdata), (2, MUX_OP_DATA, &req2[..]));
+
+        let rep2 = [0xB2u8; 496];
+        write_ipc_frame(&mut pipe_in_w, &encode_mux_packet(2, MUX_OP_DATA, &rep2))
+            .await
+            .unwrap();
+        let recv_s2 = read_ipc_frame(&mut s2_remote, Some(496)).await.unwrap().unwrap();
+        assert_eq!(recv_s2.as_slice(), &rep2[..]);
+
+        // Non-quantum frame on upstream rejects cleanly
+        write_ipc_frame(&mut pipe_in_w, &encode_mux_packet(1, MUX_OP_DATA, &[0x44u8; 128]))
+            .await
+            .unwrap();
+        drop(s1_remote);
+        drop(s2_remote);
+        drop(inc_tx);
+        drop(pipe_in_w);
+        assert!(mux.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn multi_responder_mux_and_pipe_deliver_full_67_cell_stmix_burst() {
+        let (inc_tx, inc_rx) = tokio::sync::mpsc::channel(8);
+        let (mut pipe_in_w, pipe_in_r) = tokio::io::duplex(128 * 1024);
+        let (pipe_out_w, mut pipe_out_r) = tokio::io::duplex(128 * 1024);
+
+        let (srv_stream, cli_stream) = tokio::io::duplex(128 * 1024);
+        inc_tx.send(srv_stream).await.unwrap();
+
+        let mux = tokio::spawn(async move {
+            pump_mux_loop_io(inc_rx, pipe_in_r, pipe_out_w, Some(496)).await
+        });
+
+        // Client side writes 3 CKR1/CKC1/CKS1 cells + 67 STMIX1 496B cells via Tor-stream write_ipc_frame.
+        let (mut cli_r, mut cli_w) = tokio::io::split(cli_stream);
+        let client_task = tokio::spawn(async move {
+            write_ipc_frame(&mut cli_w, &[0x01u8; 496]).await.unwrap();
+            let chal = read_ipc_frame(&mut cli_r, Some(496)).await.unwrap().unwrap();
+            assert_eq!(chal[0], 0x02u8);
+            write_ipc_frame(&mut cli_w, &[0x03u8; 496]).await.unwrap();
+            for seq in 0u8..67u8 {
+                let mut cell = [seq; 496];
+                cell[1] = 0xEE;
+                write_ipc_frame(&mut cli_w, &cell).await.unwrap();
+            }
+            cli_w.flush().await.unwrap();
+            cli_w.shutdown().await.unwrap();
+        });
+
+        let open = read_ipc_frame(&mut pipe_out_r, None).await.unwrap().unwrap();
+        let (cid, op, _) = decode_mux_packet(&open).unwrap();
+        assert_eq!((cid, op), (1, MUX_OP_OPEN));
+
+        let ckr = read_ipc_frame(&mut pipe_out_r, None).await.unwrap().unwrap();
+        let (_, _, d1) = decode_mux_packet(&ckr).unwrap();
+        assert_eq!(d1[0], 0x01);
+
+        write_ipc_frame(&mut pipe_in_w, &encode_mux_packet(cid, MUX_OP_DATA, &[0x02u8; 496]))
+            .await
+            .unwrap();
+        let cks = read_ipc_frame(&mut pipe_out_r, None).await.unwrap().unwrap();
+        let (_, _, d3) = decode_mux_packet(&cks).unwrap();
+        assert_eq!(d3[0], 0x03);
+
+        for seq in 0u8..67u8 {
+            let pkt = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                read_ipc_frame(&mut pipe_out_r, None),
+            )
+            .await
+            .expect("67-cell burst must not stall in mux")
+            .unwrap()
+            .unwrap();
+            let (id, op, data) = decode_mux_packet(&pkt).unwrap();
+            assert_eq!((id, op, data.len(), data[0], data[1]), (cid, MUX_OP_DATA, 496, seq, 0xEE));
+        }
+
+        client_task.await.unwrap();
+        write_ipc_frame(&mut pipe_in_w, &encode_mux_packet(cid, MUX_OP_CLOSE, &[]))
+            .await
+            .unwrap();
+        drop(inc_tx);
+        drop(pipe_in_w);
+        assert!(mux.await.unwrap().is_ok());
     }
 }

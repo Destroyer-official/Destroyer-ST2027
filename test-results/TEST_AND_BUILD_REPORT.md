@@ -1,13 +1,26 @@
 # Test and Build Verification Report
 
-**Baseline Commit:** Current HEAD (`main` post-`2690597`, anti-simulation / fail-closed hardening pass)  
-**Date:** 2026-12-08  
+**Baseline Commit:** `main` (`Baseline 2027.3`, 2027–2030+ Maximum-Assurance Upgrade: `BP7AN2`, `STMIX2`, `pir_byzantine`, `--strategic-mode`)  
+**Date:** 2026-12-09  
 **Branch:** `main`  
 **Host Environment:** Windows 11 AMD64, Python 3.15.2, Rust/Cargo toolchain
 
 ---
 
-## 1. Test & Live Verification Summary (Post-Remediation)
+## 1. Test & Live Verification Summary (`Baseline 2027.3`)
+
+| Test Suite / Command | Scope / Category | Exit Code | Result | Status |
+|---|---|---|---|---|
+| `cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features --lib --tests` | Pure-Rust Air-Gapped Data Plane (`307` lib + `15` `dudect_ct` + `51` `kani_harness` + `2` MTU) | `0` | **375 passed**, 0 failed (`gf16_mul`, `HQC-256`, `ML-KEM-1024`, `ct_is_all_zeros`, `BP7AN2`, `STMIX2`, `pir_byzantine`) | PASS |
+| `cargo test --manifest-path tor_transport/Cargo.toml --locked` | Privilege-Separated Embedded Arti Tor Bridge (incl. `--strategic-mode` single-circuit lock) | `0` | **11 passed**, 0 failed | PASS |
+| `cargo clippy --locked --all-targets -- -D warnings` (all crates & feature sets) | `tor_transport`, `rust_data_plane` (`--no-default-features`, `--features python-ffi`, `--features lab-surfaces`), `ts_rt`, `sel4_mils_appliance` | `0` | **0 warnings, 0 errors** | PASS |
+| Targeted Pytest Integration, ProVerif, Binary & Truth Suites (`tests/test_tor_and_stream_plane.py`, `tests/test_proverif_st2027.py`, `tests/test_rust_standalone_binary.py`, `tests/test_docs_truth_in_claims.py`) | Stream/Tor/DTN/Mixnet/PIR (incl. `BP7AN2` + OTP, 2-hop `STMIX2` DP epoch relay, 5-mirror Byzantine PIR with 1 corrupt + 1 offline, `--strategic-mode`), 3 ProVerif 2.05 proofs (`st2027_handshake.pv`, `st2027_pcs.pv`, `st2027_bp7an2_stmix2.pv`), standalone CLI & KaTeX/truth gates | `0` | **74 passed**, 0 failed (`140.11s`) | PASS |
+| `cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features --test dudect_ct` | Statistical Side-Channel Timing (Welch's `t`-test, `|t| < 4.5`) | `0` | **15 passed**, 0 failed (`gf16_mul`: `\|t\|=1.6455`, `HQC-256`: `\|t\|=0.3492`, `ML-KEM-1024`: `\|t\|=0.7890`, `ct_is_all_zeros`: `\|t\|=0.8421`, leaky control: `\|t\|=7113.28`) | PASS |
+| `python scripts/verify_reproducible_build.py` | Signed Supply-Chain / Merkle / SBOM Manifest Gate (`critical_modules.hashes` synced) | `0` | All 64 audited modules & CycloneDX/SPDX ML-DSA-87 SBOMs valid | PASS |
+| Master Defense Assurance Audit (`python scripts/run_defense_audit.py`) | 10-Gate Suite (`cargo clippy`/`test`, `ts_rt`/MILS, CNSA 2.0 KATs, ProVerif 2.05 3/3 models, Replay/Nonce DoS, Signed Waivers, Reproducible Build/SBOM, Truth-in-Claims, CLI Self-Test, ML-DSA-87 Receipt) | `0` | **10/10 gates passed** (`81.45s`) | PASS |
+| `cargo build --release` (`tor_transport` & `rust_data_plane --no-default-features`) | LTO Production Release Executables (`secure-transmit-tor.exe`, `secure-transmit.exe`) | `0` | Clean release build | PASS |
+
+### Earlier Baseline Checkpoints Preserved (`Baseline 2027.2+`, `2026-12-08`)
 
 | Test Suite / Command | Scope / Category | Exit Code | Result | Status |
 |---|---|---|---|---|

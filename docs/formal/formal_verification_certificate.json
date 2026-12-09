@@ -1,7 +1,7 @@
 {
   "schema_version": "ST2027-FORMAL-CERT-V2",
-  "generated_at": "2026-12-08T07:20:53.514293+00:00",
-  "git_commit": "58ac8b825f04e6dd9d297264d60925bc0a9b2b9e",
+  "generated_at": "2026-12-09T15:11:34.071388+00:00",
+  "git_commit": "3681852a4333dfd976bd7ef88d5c772c9b3e485f",
   "overall_status": "VERIFIED",
   "cryptographic_source_hashes_sha512": {
     "st2027_handshake.pv": "c4a242b7383fd2b214c904d915ae4378293ed08d4f57438b39ac3d1dbf3209e0e16ceb930c456096b21cf2cbc82ce318f712d13d401afa01680aca0562f59292",
@@ -11,10 +11,10 @@
     "st2027_tor_rendezvous.pv": "bcda7b9051532cc6d7c7b84112d545314b48dd1f709c254996f5dc0d6a9e172b68431298ab3438400695f98e95fe8ae7d3fb072bfabef9bcb91e8ff6bdb64bb9",
     "kani_harness.rs": "99cef7f63f239fa55396402ef1654351545bec6f9b52f3c30b7bbac9d43bd9319e7ac6e242c226596fb1a6c855e5468430d0d48e418c22710d04cf966ab2a448",
     "shaper.rs": "04e219e32285be27858f1105aeff464d7a0d643ce3e19616760d5420a2905f461c0d4d18dc406fade0f0a22b32422a544a1ecaf24a718385a23720a31d8b255d",
-    "stream_transport.rs": "5de579973a3017ba436151f503fd66e5e8ac23847de0df6728b9bad021c98836d3164f270b9e0051ac5871431abf2e9215e21649e50f14540864a625392ed8ee",
+    "stream_transport.rs": "c9a4ac53a04fe484a5608205d81d9e741ee39bfb1fdb4e6918fdbbbcbb724a785aad88e31c7ecb6c392468d1b5c49baca892ccd0d8d2da0ba2a2641407056c01",
     "ct.rs": "91c67b1e01d5dfd1b43112eedac63e4f21d46623466506d44f8cb45845d9ddc546014a7be71f9cea196774d984abb30171593ae8435414f439ee4dd94e377b76",
     "nostd_microcore.rs": "7ac1638649f11e5a32a3193aa59b2f33015909477905611b59ea1e7b14516c7f2810e67a71c335136b9b957bfd84dbbafa2623091d2a0fe665cb4ec623f0e96f",
-    "dudect_ct.rs": "6f7184bda973d0b78f34a224e2876632cf2653b9021c7801e2aefd4829e95ea0662a60665d107af813c7d4e298c9d0275814fcc1d22e77ac69ac3ce03655f26c"
+    "dudect_ct.rs": "e28bfc03ec2c75ede1ce546b7f8aafeee6c2b0693252a7aebe3ae3fdd91ee36922886d30eac454ae4f1f4b6b566237910eb4111df08cf8964cf41c83898852ba"
   },
   "tier1_symbolic_protocol_proverif": {
     "proverif_version": "2.05",
@@ -183,14 +183,14 @@
     "standard": "Reparaz et al. DudeCT (Welch's two-sample t-test |t| < 4.5)",
     "decision_threshold": 4.5,
     "rust_dataplane_results": {
-      "ct_eq_t_statistic": 0.1177,
-      "stack_secret_ct_eq_t_statistic": 0.7958,
-      "positive_control_leaky_comparator_t_statistic": 5708.4496,
+      "ct_eq_t_statistic": 0.9863,
+      "stack_secret_ct_eq_t_statistic": 0.8663,
+      "positive_control_leaky_comparator_t_statistic": 9207.7337,
       "all_tests_passed": true
     },
     "python_runtime_results": {
-      "hmac_compare_digest_t_statistic": 2.1574,
-      "positive_control_leaky_comparator_t_statistic": 4936.9905,
+      "hmac_compare_digest_t_statistic": 0.9492,
+      "positive_control_leaky_comparator_t_statistic": 4922.8008,
       "all_tests_passed": true
     },
     "verified_constant_time": true

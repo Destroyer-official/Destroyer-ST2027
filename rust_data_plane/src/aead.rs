@@ -398,4 +398,291 @@ mod tests {
         assert_eq!(ftype, FTYPE_IN_BAND_EPOCH_REKEY);
         assert_eq!(&pt, payload);
     }
+
+    #[test]
+    fn etm_ctr_hmac_roundtrip_and_frame_cap() {
+        let secret = [0x5Au8; 32];
+        let k = FrameKeyEtM::from_slice(&secret);
+        let wire = seal_ctr_hmac(&k, 7, DIR_SEND, FTYPE_MSG, b"classified-etm-payload").unwrap();
+        // Verify independent nonce-derived header protection hides plaintext seq/ftype
+        assert_ne!(wire[16 + 7], 7);
+        assert_ne!(wire[16 + 10], FTYPE_MSG);
+        let (seq, ftype, pt) = open_ctr_hmac(&k, DIR_SEND, &wire).unwrap();
+        assert_eq!(seq, 7);
+        assert_eq!(ftype, FTYPE_MSG);
+        assert_eq!(&pt, b"classified-etm-payload");
+
+        // Tamper HMAC tag -> reject
+        let mut bad_tag = wire.clone();
+        let n = bad_tag.len();
+        bad_tag[n - 1] ^= 0x01;
+        assert!(open_ctr_hmac(&k, DIR_SEND, &bad_tag).is_err());
+
+        // Tamper masked header -> reject
+        let mut bad_hdr = wire.clone();
+        bad_hdr[16] ^= 0x80;
+        assert!(open_ctr_hmac(&k, DIR_SEND, &bad_hdr).is_err());
+
+        // Wrong direction -> reject
+        assert!(open_ctr_hmac(&k, DIR_RECV, &wire).is_err());
+
+        // Enforce hard <= 10_000 frame cap per key
+        assert!(seal_ctr_hmac(&k, ETM_MAX_FRAMES_PER_KEY, DIR_SEND, FTYPE_MSG, b"over").is_err());
+    }
+
+    #[test]
+    fn etm_blob_large_payload_roundtrip_and_aad_binding() {
+        let key = [0x3Cu8; 32];
+        let pt = vec![0xA5u8; 98_304];
+        let blob = seal_etm_blob(&key, b"BP7AN2-TEST", &pt).unwrap();
+        let out = open_etm_blob(&key, b"BP7AN2-TEST", &blob).unwrap();
+        assert_eq!(out, pt);
+        assert!(open_etm_blob(&key, b"WRONG-AAD", &blob).is_err());
+        let mut bad = blob;
+        bad[20] ^= 0x01;
+        assert!(open_etm_blob(&key, b"BP7AN2-TEST", &bad).is_err());
+    }
+}
+
+/// Hard per-key frame limit for Encrypt-then-MAC (`<= 10_000` frames) enforcing CNSA 2.0 rekey discipline.
+pub const ETM_MAX_FRAMES_PER_KEY: u64 = 10_000;
+/// Full HMAC-SHA-384 tag length in bytes (384 bits).
+pub const ETM_TAG_LEN: usize = 48;
+/// Independent CSPRNG wire nonce length for AES-256-CTR + Header PRF (128 bits).
+pub const ETM_NONCE_LEN: usize = 16;
+
+/// Symmetric AEAD profile selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AeadProfile {
+    Aes256Gcm,
+    Aes256CtrHmacSha384,
+}
+
+/// Independent Encryption + HMAC-SHA-384 + Nonce-Keyed Header-Protection key set.
+#[derive(Clone, ZeroizeOnDrop)]
+pub struct FrameKeyEtM {
+    enc_key: [u8; 32],
+    mac_key: [u8; 48],
+    hp_key: [u8; 32],
+}
+
+impl FrameKeyEtM {
+    pub fn from_slice(secret: &[u8; 32]) -> Self {
+        use hkdf::Hkdf;
+        use sha2::Sha512;
+        let hk = Hkdf::<Sha512>::new(None, secret);
+        let mut enc_key = [0u8; 32];
+        let mut mac_key = [0u8; 48];
+        let mut hp_key = [0u8; 32];
+        hk.expand(b"ST2027-ETM-AES256CTR-ENC-v3", &mut enc_key)
+            .expect("HKDF-SHA512 enc_key");
+        hk.expand(b"ST2027-ETM-HMACSHA384-MAC-v3", &mut mac_key)
+            .expect("HKDF-SHA512 mac_key");
+        hk.expand(b"ST2027-ETM-HDRMASK-HP-v3", &mut hp_key)
+            .expect("HKDF-SHA512 hp_key");
+        Self {
+            enc_key,
+            mac_key,
+            hp_key,
+        }
+    }
+}
+
+fn compute_header_mask_v3(hp_key: &[u8; 32], wire_nonce: &[u8; ETM_NONCE_LEN]) -> [u8; 11] {
+    use sha2::{Digest, Sha512};
+    let mut h = Sha512::new();
+    h.update(b"ST2027-ETM-HDR-v3");
+    h.update(hp_key);
+    h.update(wire_nonce);
+    let d = h.finalize();
+    let mut out = [0u8; 11];
+    out.copy_from_slice(&d[..11]);
+    out
+}
+
+/// Encrypt-then-MAC (`AES-256-CTR` + `HMAC-SHA-384`) with independent CSPRNG nonce-keyed header protection.
+/// Enforces `seq < ETM_MAX_FRAMES_PER_KEY` (10,000 frames) per key epoch.
+pub fn seal_ctr_hmac(
+    key: &FrameKeyEtM,
+    seq: u64,
+    dir: u8,
+    ftype: u8,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, aes_gcm::aead::Error> {
+    use aes::Aes256;
+    use ctr::cipher::{KeyIvInit, StreamCipher};
+    use ctr::Ctr128BE;
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha384;
+
+    if seq >= ETM_MAX_FRAMES_PER_KEY || !is_valid_frame_type(ftype) {
+        return Err(aes_gcm::aead::Error);
+    }
+    let payload_len = u16::try_from(plaintext.len()).map_err(|_| aes_gcm::aead::Error)?;
+    let mut wire_nonce = [0u8; ETM_NONCE_LEN];
+    getrandom::fill(&mut wire_nonce).map_err(|_| aes_gcm::aead::Error)?;
+
+    let mut header = [0u8; 11];
+    header[..8].copy_from_slice(&seq.to_be_bytes());
+    header[8..10].copy_from_slice(&payload_len.to_be_bytes());
+    header[10] = ftype;
+
+    let mut ct = plaintext.to_vec();
+    let mut cipher = Ctr128BE::<Aes256>::new(&key.enc_key.into(), &wire_nonce.into());
+    cipher.apply_keystream(&mut ct);
+
+    let mut mac = <Hmac<Sha384> as KeyInit>::new_from_slice(&key.mac_key)
+        .map_err(|_| aes_gcm::aead::Error)?;
+    mac.update(b"ST2027-ETM-TAG-v3");
+    mac.update(&[dir]);
+    mac.update(&wire_nonce);
+    mac.update(&header);
+    mac.update(&ct);
+    let tag = mac.finalize().into_bytes();
+
+    let mask = compute_header_mask_v3(&key.hp_key, &wire_nonce);
+    let mut masked_header = header;
+    for i in 0..11 {
+        masked_header[i] ^= mask[i];
+    }
+
+    let mut out = Vec::with_capacity(ETM_NONCE_LEN + 11 + ct.len() + ETM_TAG_LEN);
+    out.extend_from_slice(&wire_nonce);
+    out.extend_from_slice(&masked_header);
+    out.extend_from_slice(&ct);
+    out.extend_from_slice(&tag);
+    Ok(out)
+}
+
+/// Open and authenticate an Encrypt-then-MAC (`AES-256-CTR` + `HMAC-SHA-384`) wire frame.
+/// Verifies HMAC-SHA-384 in constant time BEFORE inspecting header lengths/types or decrypting.
+pub fn open_ctr_hmac(
+    key: &FrameKeyEtM,
+    expected_dir: u8,
+    wire: &[u8],
+) -> Result<(u64, u8, Vec<u8>), aes_gcm::aead::Error> {
+    use aes::Aes256;
+    use ctr::cipher::{KeyIvInit, StreamCipher};
+    use ctr::Ctr128BE;
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha384;
+
+    let min_len = ETM_NONCE_LEN + 11 + ETM_TAG_LEN;
+    if wire.len() < min_len {
+        return Err(aes_gcm::aead::Error);
+    }
+    let wire_nonce: [u8; ETM_NONCE_LEN] = wire[..ETM_NONCE_LEN]
+        .try_into()
+        .map_err(|_| aes_gcm::aead::Error)?;
+    let masked_header = &wire[ETM_NONCE_LEN..ETM_NONCE_LEN + 11];
+    let ct = &wire[ETM_NONCE_LEN + 11..wire.len() - ETM_TAG_LEN];
+    let tag = &wire[wire.len() - ETM_TAG_LEN..];
+
+    let mask = compute_header_mask_v3(&key.hp_key, &wire_nonce);
+    let mut header = [0u8; 11];
+    for i in 0..11 {
+        header[i] = masked_header[i] ^ mask[i];
+    }
+
+    let mut mac = <Hmac<Sha384> as KeyInit>::new_from_slice(&key.mac_key)
+        .map_err(|_| aes_gcm::aead::Error)?;
+    mac.update(b"ST2027-ETM-TAG-v3");
+    mac.update(&[expected_dir]);
+    mac.update(&wire_nonce);
+    mac.update(&header);
+    mac.update(ct);
+    mac.verify_slice(tag).map_err(|_| aes_gcm::aead::Error)?;
+
+    let seq = u64::from_be_bytes(header[..8].try_into().map_err(|_| aes_gcm::aead::Error)?);
+    if seq >= ETM_MAX_FRAMES_PER_KEY {
+        return Err(aes_gcm::aead::Error);
+    }
+    let ftype = header[10];
+    if !is_valid_frame_type(ftype) {
+        return Err(aes_gcm::aead::Error);
+    }
+    let len = u16::from_be_bytes([header[8], header[9]]) as usize;
+    if len > ct.len() {
+        return Err(aes_gcm::aead::Error);
+    }
+
+    let mut pt = ct.to_vec();
+    let mut cipher = Ctr128BE::<Aes256>::new(&key.enc_key.into(), &wire_nonce.into());
+    cipher.apply_keystream(&mut pt);
+    pt.truncate(len);
+    Ok((seq, ftype, pt))
+}
+
+/// Seal arbitrary-length binary container using `AES-256-CTR + HMAC-SHA-384` (Encrypt-then-MAC).
+/// Output wire layout: `[wire_nonce: 16B | ciphertext: N B | hmac_sha384: 48B]`.
+pub fn seal_etm_blob(
+    secret: &[u8; 32],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, aes_gcm::aead::Error> {
+    use aes::Aes256;
+    use ctr::cipher::{KeyIvInit, StreamCipher};
+    use ctr::Ctr128BE;
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha384;
+
+    let keys = FrameKeyEtM::from_slice(secret);
+    let mut wire_nonce = [0u8; ETM_NONCE_LEN];
+    getrandom::fill(&mut wire_nonce).map_err(|_| aes_gcm::aead::Error)?;
+
+    let mut ct = plaintext.to_vec();
+    let mut cipher = Ctr128BE::<Aes256>::new(&keys.enc_key.into(), &wire_nonce.into());
+    cipher.apply_keystream(&mut ct);
+
+    let mut mac = <Hmac<Sha384> as KeyInit>::new_from_slice(&keys.mac_key)
+        .map_err(|_| aes_gcm::aead::Error)?;
+    mac.update(b"ST2027-ETM-BLOB-v3");
+    mac.update(&(aad.len() as u64).to_be_bytes());
+    mac.update(aad);
+    mac.update(&wire_nonce);
+    mac.update(&ct);
+    let tag = mac.finalize().into_bytes();
+
+    let mut out = Vec::with_capacity(ETM_NONCE_LEN + ct.len() + ETM_TAG_LEN);
+    out.extend_from_slice(&wire_nonce);
+    out.extend_from_slice(&ct);
+    out.extend_from_slice(&tag);
+    Ok(out)
+}
+
+/// Verify HMAC-SHA-384 in constant time and decrypt an EtM binary container blob.
+pub fn open_etm_blob(
+    secret: &[u8; 32],
+    aad: &[u8],
+    blob: &[u8],
+) -> Result<Vec<u8>, aes_gcm::aead::Error> {
+    use aes::Aes256;
+    use ctr::cipher::{KeyIvInit, StreamCipher};
+    use ctr::Ctr128BE;
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Sha384;
+
+    if blob.len() < ETM_NONCE_LEN + ETM_TAG_LEN {
+        return Err(aes_gcm::aead::Error);
+    }
+    let keys = FrameKeyEtM::from_slice(secret);
+    let wire_nonce: [u8; ETM_NONCE_LEN] = blob[..ETM_NONCE_LEN]
+        .try_into()
+        .map_err(|_| aes_gcm::aead::Error)?;
+    let ct = &blob[ETM_NONCE_LEN..blob.len() - ETM_TAG_LEN];
+    let tag = &blob[blob.len() - ETM_TAG_LEN..];
+
+    let mut mac = <Hmac<Sha384> as KeyInit>::new_from_slice(&keys.mac_key)
+        .map_err(|_| aes_gcm::aead::Error)?;
+    mac.update(b"ST2027-ETM-BLOB-v3");
+    mac.update(&(aad.len() as u64).to_be_bytes());
+    mac.update(aad);
+    mac.update(&wire_nonce);
+    mac.update(ct);
+    mac.verify_slice(tag).map_err(|_| aes_gcm::aead::Error)?;
+
+    let mut pt = ct.to_vec();
+    let mut cipher = Ctr128BE::<Aes256>::new(&keys.enc_key.into(), &wire_nonce.into());
+    cipher.apply_keystream(&mut pt);
+    Ok(pt)
 }

@@ -562,6 +562,21 @@ pub fn read_secret_text_file(
     Ok(zeroize::Zeroizing::new(text.to_string()))
 }
 
+/// Read an arbitrary binary secret file (e.g. physical OTP pad) with strict
+/// symlink/reparse refusal, handle-pinned TOCTOU guard, and Unix 0600 / Windows DACL custody.
+pub fn read_secret_raw_bytes(
+    path: &str,
+    max_bytes: u64,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, CoreError> {
+    let (mut f, file_len) = open_verified_secret_file(path, max_bytes)?;
+    if file_len == 0 {
+        return Err(CoreError::Malformed);
+    }
+    let mut raw = zeroize::Zeroizing::new(Vec::with_capacity(file_len as usize));
+    f.read_to_end(&mut raw).map_err(|_| CoreError::Malformed)?;
+    Ok(raw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

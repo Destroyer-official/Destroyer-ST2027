@@ -161,20 +161,24 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          eam-verify-hw --wire-hex HEX [--officer-roster PATH] [--replay-db PATH] [--max-skew-ms MS]  verify ST-EAM-HW2 hardware package\n\
          nc3-safety-gate --msg TEXT                                      check outbound NC3 single-officer safety gate\n\
          dtn-keygen --out-dk PATH --out-ek PATH                                         generate 0-RTT DTN ML-KEM-1024 identity keypair (0600 DK custody)\n\
-         dtn-seal   --src-eid EID --dst-eid EID --recipient-ek-file PATH --out PATH (--msg TEXT | --in PATH) [--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL] [--lifetime-ms MS] [--hop-limit N] [--anonymous [--bucket-bytes BYTES|mix]]\n\
-         dtn-open   --dk-file PATH --sender-auth-pk-file PATH --in PATH [--out PATH] [--replay-db PATH] [--anonymous]  verify pinned sender ML-DSA-87, check lifetime/replay, and decapsulate 0-RTT DTN bundle\n\
-         dtn-decoy  --out PATH [--bucket-bytes BYTES|mix]                               generate Key-Private ML-KEM-1024 cover decoy indistinguishable from BP7AN1\n\
+         hqc-keygen --out-dk PATH --out-ek PATH                                         generate NIST Level-5 HQC-256 code-based KEM backup keypair (0600 DK custody)\n\
+         mceliece-keygen --out-dk PATH --out-ek PATH                                    generate Classic McEliece 8192128f KEM keypair (0600 DK custody)\n\
+         slh-keygen --out-sk PATH --out-pk PATH                                         generate FIPS 205 SLH-DSA-SHA2-256s stateless hash-based signature keypair\n\
+         dtn-seal   --src-eid EID --dst-eid EID --recipient-ek-file PATH --out PATH (--msg TEXT | --in PATH) [--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL] [--lifetime-ms MS] [--hop-limit N] [--anonymous [--bucket-bytes BYTES|mix|v2]] [--v2 --recipient-hqc-ek-file PATH --slh-sk-file PATH [--psk-file PATH] [--otp-pad-file PATH]]\n\
+         dtn-open   --dk-file PATH --sender-auth-pk-file PATH --in PATH [--out PATH] [--replay-db PATH] [--anonymous] [--v2 --ek-file PATH --hqc-dk-file PATH --sender-slh-pk-file PATH [--psk-file PATH] [--otp-pad-file PATH]]  verify pinned dual PQ signatures and decapsulate BP7AN1/BP7AN2\n\
+         dtn-decoy  --out PATH [--bucket-bytes BYTES|mix|v2] [--v2]                     generate cover decoy indistinguishable from BP7AN1 or BP7AN2 (96 KiB)\n\
          mix-keygen --out-dk PATH --out-ek PATH                                         generate ML-KEM-1024 mix relay keypair (0600 DK seed custody)\n\
-         mix-seal   --route EK@HOP[,...] (--msg TEXT | --in PATH) --out PATH [--delay-mean-ms MS]  wrap 32 KiB 1..4 hop PQ Outfox/Sphinx onion packet\n\
-         mix-peel   --dk-file PATH --in PATH --out PATH [--replay-db PATH]              peel one PQ onion hop (anti-replay + AEAD) and output next hop or plaintext\n\
-         mix-decoy  --out PATH                                                          generate 32 KiB STMIX1 cover decoy packet indistinguishable from live hops\n\
-         mix-relay  --dk-file PATH --bind ADDR [--replay-db PATH] [--final-dir DIR] [--allowed-next-hops A,B] [--allow-loopback-hops] [--min-delay-ms MS] [--max-packets N] [--timeout-ms MS]  Stop-and-Go Poisson TCP mix relay\n\
-         pir-pack   (--in P1,P2[,...] | --dir DIR) --out PATH [--record-bytes B] [--pad]  pack uniform DTN/mixnet artifacts into flat PIR store\n\
-         pir-query  --records N --index I [--servers K] --out-prefix PATH               generate k-server IT-XOR-PIR query shares\n\
-         pir-serve  --store PATH --record-bytes B --query PATH --out PATH               evaluate IT-XOR-PIR share in constant-mask scan\n\
-         pir-recover --in PATH1,PATH2[,...] --out PATH                                  XOR-recover fixed-size record from >= 2 mirror replies\n\
-         pir-server --store PATH --record-bytes B --bind ADDR [--psk-file PATH (--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL) --peer-auth-pk-file PATH] [--max-requests N] [--timeout-ms MS]  run networked IT-XOR-PIR mirror daemon\n\
-         pir-fetch  --mirrors IP1:PORT1,IP2:PORT2[,...] --records N --index I --out PATH [--allow-loopback-mirrors] [--timeout-ms MS] [--psk-file PATH (--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL) (--mirror-auth-pk-files P1,P2 | --peer-auth-pk-file P)]  fetch private record across k >= 2 PIR mirrors\n\
+         mix-seal   --route EK@HOP[,...] (--msg TEXT | --in PATH) --out PATH [--delay-mean-ms MS] [--v2 --epoch N]  wrap 32 KiB STMIX1 or 128 KiB 5-hop STMIX2 Outfox onion\n\
+         mix-peel   --dk-file PATH --in PATH --out PATH [--replay-db PATH] [--v2 --mc-dk-file PATH]  peel one STMIX1/STMIX2 PQ onion hop (anti-replay + AEAD/EtM)\n\
+         mix-decoy  --out PATH [--v2]                                                   generate 32 KiB STMIX1 or 128 KiB STMIX2 cover decoy packet\n\
+         mix-relay  --dk-file PATH (--bind ADDR | --tor) [--v2 --mc-dk-file PATH --epoch N --epoch-ms MS --dp-dummies N --dummy-targets A,B] [--replay-db PATH] [--final-dir DIR] [--allowed-next-hops A,B] [--allow-loopback-hops] [--min-delay-ms MS] [--max-packets N] [--timeout-ms MS] [--require-cookie] [--strategic-mode]\n\
+         mix-send   --to ADDR|ONION:PORT --route EK@HOP[,...] (--msg TEXT | --in PATH) [--v2 --epoch N --dtn-v2 --dtn-recipient-hqc-ek-file PATH --slh-sk-file PATH] [--dtn-recipient-ek-file PATH] [--auth-sk-file PATH] [--require-cookie] [--tor] [--strategic-mode]\n\
+         pir-pack   (--in P1,P2[,...] | --dir DIR) --out PATH [--record-bytes B] [--pad] [--ring --max-records K]  pack uniform DTN/mixnet artifacts into flat/ring PIR store\n\
+         pir-query  --records N (--index I | --dummy) [--servers K] [--byzantine --threshold T] --out-prefix PATH  generate k-server XOR or GF(2^16) Shamir PIR shares\n\
+         pir-serve  --store PATH --record-bytes B --query PATH --out PATH [--byzantine] evaluate PIR query share in constant-mask scan\n\
+         pir-recover --in PATH1,PATH2[,...] --out PATH [--byzantine]                    XOR or DGH Byzantine GF(2^16) recovery\n\
+         pir-server --store PATH --record-bytes B (--bind ADDR | --tor) [--byzantine] --psk-file PATH (--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL) --peer-auth-pk-file PATH [--require-cookie] [--max-requests N] [--timeout-ms MS] [--strategic-mode]\n\
+         pir-fetch  --mirrors ADDR1,ADDR2[,...] --records N (--index I | --dummy) --out PATH [--byzantine --threshold T --min-responses M] [--allow-loopback-mirrors] [--require-cookie] [--tor] [--timeout-ms MS] [--strategic-mode] [--psk-file PATH ...]\n\
          production-check [--strict-hardware] [--tor-bridge-bin PATH]                   verify CNSA 2.0 POST self-tests, build purity, OS hardening, and hardware TPM/PKCS#11 posture\n\
          zeroize --target PATH...|--state PATH|--key-file PATH  NIST SP 800-88 3-pass cryptographic media purge\n\
          selftest                        deterministic module self-checks\n\
@@ -4269,6 +4273,13 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     });
 }
 
+fn is_strategic_mode(args: &[String]) -> bool {
+    has_flag(args, "--strategic-mode")
+        || std::env::var("P2P_STRATEGIC_MODE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+}
+
 fn cmd_node(args: &[String]) {
     reject_forbidden_cli(args);
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
@@ -4320,6 +4331,8 @@ fn cmd_node(args: &[String]) {
         println!("  --pre-cover-ticks N            Emit N cover ticks before dequeuing real stream/Tor payloads");
         println!("  --post-cover-ticks N           Emit N trailing cover ticks on graceful shutdown (/quit)");
         println!("  --min-session-cells N          Pad total stream/Tor cell count to at least N cells before clean exit");
+        println!("  --require-cookie               Enforce stateless HMAC-SHA-384 anti-DoS micro-PoW cookie gate before KEX");
+        println!("  --cookie-difficulty BITS       Micro-PoW cookie difficulty bits (0..=20, default: 10)");
         println!(
             "  --tactical-profile NAME        Tactical profile: high-throughput, satellite, covert"
         );
@@ -4346,6 +4359,11 @@ fn cmd_node(args: &[String]) {
         fail("--zero-footprint refuses --state PATH (RAM-only state cannot touch disk)");
     }
 
+    let strategic = is_strategic_mode(args);
+    if strategic && args.iter().any(|a| a.starts_with("--chameleon")) {
+        fail("STRATEGIC REFUSAL: --chameleon WAN mimicry is prohibited under --strategic-mode");
+    }
+
     let to_flag = get_flag(args, "--to").unwrap_or_default();
     let explicit_transport = get_flag(args, "--transport").map(|s| s.to_ascii_lowercase());
     let is_tor = has_flag(args, "--tor")
@@ -4356,6 +4374,9 @@ fn cmd_node(args: &[String]) {
         if t != "udp" && t != "tor" && t != "stream" {
             fail("bad --transport: must be 'udp', 'tor', or 'stream'");
         }
+    }
+    if strategic && !is_tor {
+        fail("STRATEGIC REFUSAL: --strategic-mode prohibits direct clearnet (--transport udp|stream); use --tor, mix-send --v2, or pir-fetch --byzantine");
     }
 
     if is_tor || is_stream {
@@ -4502,6 +4523,745 @@ fn verify_binary_sha384_pin(path: &std::path::Path, expected_hex: &str, label: &
     }
 }
 
+struct ChildStream {
+    tx: tokio::process::ChildStdin,
+    rx: tokio::process::ChildStdout,
+}
+impl tokio::io::AsyncRead for ChildStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.rx).poll_read(cx, buf)
+    }
+}
+impl tokio::io::AsyncWrite for ChildStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.tx).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.tx).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.tx).poll_shutdown(cx)
+    }
+}
+
+trait AsyncDuplex: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AsyncDuplex for T {}
+
+fn parse_onion_v3_endpoint(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let (host, port) = if let Some((h, p_s)) = trimmed.rsplit_once(':') {
+        let p: u16 = p_s.parse().map_err(|_| "invalid Tor .onion port")?;
+        if p == 0 {
+            return Err("invalid port 0 for Tor .onion target");
+        }
+        (h, p)
+    } else {
+        (trimmed.as_str(), 443u16)
+    };
+    let Some(b32) = host.strip_suffix(".onion") else {
+        return Err("not a .onion address");
+    };
+    if b32.len() != 56 || !b32.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7')) {
+        return Err("invalid Tor v3 base32 .onion address");
+    }
+    Ok(format!("{host}:{port}"))
+}
+
+fn parse_cookie_difficulty(args: &[String]) -> u8 {
+    get_flag(args, "--cookie-difficulty")
+        .map(|s| {
+            let v: u8 = s.parse().unwrap_or_else(|_| fail("bad --cookie-difficulty"));
+            if v > stream_transport::STREAM_COOKIE_MAX_DIFFICULTY {
+                fail("bad --cookie-difficulty: must be 0..=20");
+            }
+            v
+        })
+        .unwrap_or(stream_transport::STREAM_COOKIE_DEFAULT_DIFFICULTY)
+}
+
+fn apply_pt_bridge_args(args: &[String], cmd: &mut tokio::process::Command) {
+    if let Some(pt_bin) = get_flag(args, "--pt-binary") {
+        let pt_path = std::path::Path::new(&pt_bin);
+        if !pt_path.is_file() {
+            fail(&format!("--pt-binary {:?} does not point to an existing file", pt_path));
+        }
+        let pt_pin_opt = get_flag(args, "--pt-sha384")
+            .or_else(|| std::env::var("P2P_PT_SHA384").ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(ref pt_pin) = pt_pin_opt {
+            verify_binary_sha384_pin(pt_path, pt_pin, "pt binary");
+        } else if policy::is_production_env() {
+            fail("PRODUCTION REFUSAL: --pt-binary requires --pt-sha384 or P2P_PT_SHA384 pin");
+        }
+        cmd.arg("--pt-binary").arg(pt_bin);
+        if let Some(t) = get_flag(args, "--pt-type") {
+            cmd.arg("--pt-type").arg(t);
+        }
+        if let Some(b) = get_flag(args, "--pt-bridge") {
+            cmd.arg("--pt-bridge").arg(b);
+        }
+    }
+}
+
+fn build_verified_tor_command(args: &[String], quantum: usize) -> tokio::process::Command {
+    let bridge_bin = find_tor_bridge_binary(args);
+    let bridge_pin_opt = get_flag(args, "--tor-bridge-sha384")
+        .or_else(|| std::env::var("P2P_TOR_BRIDGE_SHA384").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if policy::is_production_env() && bridge_pin_opt.is_none() {
+        fail("PRODUCTION REFUSAL: --tor requires --tor-bridge-sha384 or P2P_TOR_BRIDGE_SHA384 pin");
+    }
+    if let Some(expected_hex) = bridge_pin_opt {
+        verify_binary_sha384_pin(&bridge_bin, &expected_hex, "tor bridge");
+    }
+    let mut cmd = tokio::process::Command::new(&bridge_bin);
+    cmd.kill_on_drop(true);
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    cmd.arg("--quantum").arg(quantum.to_string());
+    if is_strategic_mode(args) {
+        cmd.arg("--strategic-mode");
+    }
+    apply_pt_bridge_args(args, &mut cmd);
+    cmd
+}
+
+async fn spawn_tor_initiator_pipe(
+    args: &[String],
+    target_onion: &str,
+    override_auth_sk: Option<&str>,
+    quantum: usize,
+    tor_circuits: usize,
+    timeout_ms: u64,
+    echo_stderr: bool,
+) -> Result<(ChildStream, tokio::process::Child), String> {
+    let to_norm = parse_onion_v3_endpoint(target_onion)
+        .map_err(|e| format!("invalid Tor .onion target '{target_onion}': {e}"))?;
+    let sk_file_opt = override_auth_sk
+        .map(ToString::to_string)
+        .or_else(|| get_flag(args, "--onion-auth-sk-file"));
+    let use_sk_stdin = override_auth_sk.is_none() && has_flag(args, "--onion-auth-sk-stdin");
+    if policy::is_production_env() && sk_file_opt.is_none() && !use_sk_stdin {
+        return Err(
+            "production Tor initiator requires --onion-auth-sk-file or --onion-auth-sk-stdin"
+                .to_string(),
+        );
+    }
+
+    let mut cmd = build_verified_tor_command(args, quantum);
+    if tor_circuits > 1 {
+        cmd.arg("--tor-circuits").arg(tor_circuits.to_string());
+    }
+    cmd.arg("--mode").arg("initiator").arg("--to").arg(&to_norm);
+    if let Some(ref skf) = sk_file_opt {
+        let skf_meta = std::fs::symlink_metadata(skf)
+            .map_err(|e| format!("cannot stat --onion-auth-sk-file {skf:?}: {e}"))?;
+        if skf_meta.file_type().is_symlink() || !skf_meta.file_type().is_file() {
+            return Err(format!(
+                "--onion-auth-sk-file {skf:?} must be a regular non-symlink file"
+            ));
+        }
+        cmd.arg("--auth-sk-file").arg(skf);
+    } else if use_sk_stdin {
+        cmd.arg("--auth-sk-stdin");
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed spawning tor bridge initiator: {e}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "tor bridge stdout unavailable".to_string())?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "tor bridge stdin unavailable".to_string())?;
+    if use_sk_stdin {
+        use tokio::io::AsyncWriteExt;
+        let mut auth_line = Zeroizing::new(String::new());
+        std::io::stdin()
+            .read_line(&mut auth_line)
+            .map_err(|e| format!("failed reading ClientAuthV3 sk from stdin: {e}"))?;
+        if !auth_line.ends_with('\n') {
+            auth_line.push('\n');
+        }
+        stdin
+            .write_all(auth_line.as_bytes())
+            .await
+            .map_err(|_| "failed sending ClientAuthV3 sk to tor bridge".to_string())?;
+        let _ = stdin.flush().await;
+    }
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "tor bridge stderr unavailable".to_string())?;
+    let mut err_lines = tokio::io::BufReader::new(stderr);
+    use tokio::io::AsyncBufReadExt;
+    let mut line = String::new();
+    let deadline = (timeout_ms > 0).then(|| tokio::time::Instant::now() + Duration::from_millis(timeout_ms));
+    loop {
+        line.clear();
+        let read_res = if let Some(dl) = deadline {
+            match tokio::time::timeout_at(dl, err_lines.read_line(&mut line)).await {
+                Ok(r) => r,
+                Err(_) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    return Err("tor bridge timed out awaiting Tor rendezvous circuit".to_string());
+                }
+            }
+        } else {
+            err_lines.read_line(&mut line).await
+        };
+        match read_res {
+            Ok(0) => return Err("tor bridge exited unexpectedly before connecting".to_string()),
+            Ok(_) => {
+                let l = line.trim_end();
+                if echo_stderr || l.contains("ERROR") {
+                    println!("{l}");
+                    let _ = std::io::stdout().flush();
+                }
+                if l.starts_with("[CONNECTED]") {
+                    break;
+                }
+            }
+            Err(e) => return Err(format!("tor bridge stderr read error: {e}")),
+        }
+    }
+    tokio::spawn(async move {
+        let mut tmp = String::new();
+        while let Ok(n) = err_lines.read_line(&mut tmp).await {
+            if n == 0 {
+                break;
+            }
+            let trimmed = tmp.trim_end();
+            if !trimmed.is_empty() {
+                eprintln!("[TOR-MUX] {trimmed}");
+            }
+            tmp.clear();
+        }
+    });
+    Ok((ChildStream { tx: stdin, rx: stdout }, child))
+}
+
+struct TorMuxListener {
+    onion_addr: String,
+    accept_rx: tokio::sync::mpsc::Receiver<tokio::io::DuplexStream>,
+    active_readers: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    drained_notify: std::sync::Arc<tokio::sync::Notify>,
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    child: tokio::process::Child,
+    mux_task: tokio::task::JoinHandle<()>,
+}
+
+impl TorMuxListener {
+    async fn shutdown_graceful(mut self) {
+        use std::sync::atomic::Ordering;
+        self.accept_rx.close();
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            while self.active_readers.load(Ordering::Acquire) > 0 {
+                self.drained_notify.notified().await;
+            }
+        })
+        .await;
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.mux_task).await;
+        if tokio::time::timeout(Duration::from_secs(12), self.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.child.kill().await;
+            let _ = self.child.wait().await;
+        }
+    }
+}
+
+async fn spawn_tor_multi_responder(
+    args: &[String],
+    quantum: usize,
+    startup_timeout_ms: u64,
+) -> Result<TorMuxListener, String> {
+    let tor_port_str = get_flag(args, "--tor-port").unwrap_or_else(|| "443".to_string());
+    let tor_port: u16 = tor_port_str
+        .parse()
+        .ok()
+        .filter(|&p| p > 0)
+        .ok_or_else(|| "bad --tor-port: must be 1..=65535".to_string())?;
+    let client_auth_pk = get_flag(args, "--onion-client-auth-pk");
+    if policy::is_production_env() && client_auth_pk.is_none() {
+        return Err(
+            "production Tor listener requires --onion-client-auth-pk (ClientAuthV3 Restricted Discovery)"
+                .to_string(),
+        );
+    }
+
+    let mut cmd = build_verified_tor_command(args, quantum);
+    cmd.arg("--mode")
+        .arg("multi-responder")
+        .arg("--port")
+        .arg(tor_port.to_string());
+    if let Some(ref pk) = client_auth_pk {
+        cmd.arg("--client-auth-pk").arg(pk);
+    }
+    if (policy::is_production_env() || !has_flag(args, "--onion-open-descriptor"))
+        && client_auth_pk.is_some()
+    {
+        cmd.arg("--require-restricted-discovery");
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed spawning tor bridge multi-responder: {e}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "tor bridge stdout unavailable".to_string())?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "tor bridge stdin unavailable".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "tor bridge stderr unavailable".to_string())?;
+    let mut err_lines = tokio::io::BufReader::new(stderr);
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(startup_timeout_ms.max(135_000));
+    let mut line = String::new();
+    let onion_addr = loop {
+        line.clear();
+        let read_res = match tokio::time::timeout_at(deadline, err_lines.read_line(&mut line)).await {
+            Ok(r) => r,
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err("tor bridge timed out publishing .onion service".to_string());
+            }
+        };
+        match read_res {
+            Ok(0) => return Err("tor bridge exited unexpectedly before publishing .onion".to_string()),
+            Ok(_) => {
+                let l = line.trim_end();
+                println!("{l}");
+                let _ = std::io::stdout().flush();
+                if let Some(addr) = l.strip_prefix("[ONION] ") {
+                    break addr.trim().to_string();
+                }
+            }
+            Err(e) => return Err(format!("tor bridge stderr read error: {e}")),
+        }
+    };
+
+    tokio::spawn(async move {
+        let mut tmp = String::new();
+        while let Ok(n) = err_lines.read_line(&mut tmp).await {
+            if n == 0 {
+                break;
+            }
+            let trimmed = tmp.trim_end();
+            if !trimmed.is_empty() {
+                eprintln!("[TOR-MUX] {trimmed}");
+            }
+            tmp.clear();
+        }
+    });
+
+    let (accept_tx, accept_rx) = tokio::sync::mpsc::channel::<tokio::io::DuplexStream>(64);
+    let max_mux_frame = quantum.max(1232);
+    let active_readers = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let drained_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let readers_c = active_readers.clone();
+    let drained_c = drained_notify.clone();
+    let mux_task = tokio::spawn(async move {
+        use std::sync::atomic::Ordering;
+        let (up_tx, mut up_rx) = tokio::sync::mpsc::channel::<(u32, u8, Vec<u8>)>(256);
+        let mut writers: std::collections::HashMap<u32, tokio::sync::mpsc::Sender<Vec<u8>>> =
+            std::collections::HashMap::new();
+        let write_loop = tokio::spawn(async move {
+            while let Some((conn_id, op, payload)) = up_rx.recv().await {
+                let mut pkt = Vec::with_capacity(5 + payload.len());
+                pkt.extend_from_slice(&conn_id.to_be_bytes());
+                pkt.push(op);
+                pkt.extend_from_slice(&payload);
+                if stream_transport::write_stream_frame(&mut stdin, &pkt, 16 * 1024)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            let _ = stdin.flush().await;
+            let _ = stdin.shutdown().await;
+        });
+
+        loop {
+            let next_pkt = tokio::select! {
+                _ = &mut shutdown_rx => break,
+                r = stream_transport::read_stream_frame(&mut stdout, 16 * 1024) => match r {
+                    Ok(Some(p)) => p,
+                    _ => break,
+                }
+            };
+            if next_pkt.len() < 5 {
+                break;
+            }
+            let conn_id = u32::from_be_bytes([next_pkt[0], next_pkt[1], next_pkt[2], next_pkt[3]]);
+            let op = next_pkt[4];
+            let payload = &next_pkt[5..];
+            match op {
+                0x01 => {
+                    let (local_side, bridge_side) = tokio::io::duplex(64 * 1024);
+                    let (mut br_r, mut br_w) = tokio::io::split(bridge_side);
+                    let (dl_tx, mut dl_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
+                    writers.insert(conn_id, dl_tx);
+                    let up_tx_c = up_tx.clone();
+                    let r_cnt = readers_c.clone();
+                    let d_not = drained_c.clone();
+                    r_cnt.fetch_add(1, Ordering::AcqRel);
+                    tokio::spawn(async move {
+                        while let Some(frame) = dl_rx.recv().await {
+                            if stream_transport::write_stream_frame(&mut br_w, &frame, max_mux_frame)
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        let _ = br_w.shutdown().await;
+                    });
+                    tokio::spawn(async move {
+                        while let Ok(Some(frame)) =
+                            stream_transport::read_stream_frame(&mut br_r, max_mux_frame).await
+                        {
+                            if up_tx_c.send((conn_id, 0x02, frame)).await.is_err() {
+                                break;
+                            }
+                        }
+                        let _ = up_tx_c.send((conn_id, 0x03, Vec::new())).await;
+                        if r_cnt.fetch_sub(1, Ordering::AcqRel) == 1 {
+                            d_not.notify_waiters();
+                        }
+                    });
+                    if accept_tx.send(local_side).await.is_err() {
+                        break;
+                    }
+                }
+                0x02 => {
+                    if let Some(tx) = writers.get(&conn_id) {
+                        if tx.send(payload.to_vec()).await.is_err() {
+                            writers.remove(&conn_id);
+                        }
+                    }
+                }
+                0x03 => {
+                    writers.remove(&conn_id);
+                }
+                _ => {}
+            }
+        }
+        drop(up_tx);
+        let _ = write_loop.await;
+    });
+
+    Ok(TorMuxListener {
+        onion_addr,
+        accept_rx,
+        active_readers,
+        drained_notify,
+        shutdown_tx: Some(shutdown_tx),
+        child,
+        mux_task,
+    })
+}
+
+async fn write_quantum_raw_packet<W: tokio::io::AsyncWrite + Unpin>(
+    w: &mut W,
+    pkt: &[u8],
+    quantum: usize,
+) -> std::io::Result<()> {
+    for chunk in pkt.chunks(quantum) {
+        if chunk.len() == quantum {
+            stream_transport::write_stream_frame(w, chunk, stream_transport::MAX_DATA_STREAM_FRAME)
+                .await?;
+        } else {
+            let mut padded = Zeroizing::new(vec![0u8; quantum]);
+            padded[..chunk.len()].copy_from_slice(chunk);
+            if getrandom::fill(&mut padded[chunk.len()..]).is_err() {
+                return Err(std::io::Error::other("CSPRNG failure padding quantum cell"));
+            }
+            stream_transport::write_stream_frame(
+                w,
+                &padded,
+                stream_transport::MAX_DATA_STREAM_FRAME,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn read_quantum_raw_packet<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R,
+    exact_len: usize,
+    quantum: usize,
+    mut count_out: Option<&mut usize>,
+) -> std::io::Result<Vec<u8>> {
+    let n_cells = exact_len.div_ceil(quantum);
+    let mut out = Vec::with_capacity(n_cells * quantum);
+    for _ in 0..n_cells {
+        let cell = stream_transport::read_stream_frame(r, stream_transport::MAX_DATA_STREAM_FRAME)
+            .await?
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "EOF reading quantum packet cell",
+                )
+            })?;
+        if cell.len() != quantum {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "quantum cell length mismatch",
+            ));
+        }
+        out.extend_from_slice(&cell);
+        if let Some(ref mut cnt) = count_out {
+            **cnt += 1;
+        }
+    }
+    out.truncate(exact_len);
+    Ok(out)
+}
+
+async fn write_quantum_encrypted_blob<W: tokio::io::AsyncWrite + Unpin>(
+    w: &mut W,
+    fk: &FrameKey,
+    dir: u8,
+    quantum: usize,
+    blob: &[u8],
+) -> std::io::Result<()> {
+    if blob.len() < 10 || blob.len() > 2 * 1024 * 1024 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "encrypted quantum blob size out of bounds",
+        ));
+    }
+    let max_chunk = shaper::max_payload_for_quantum(quantum).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid quantum size")
+    })?;
+    let hdr_payload = (blob.len() as u32).to_be_bytes();
+    let hdr_frame = pacing::build_data_frame_directed(fk, 1, dir, quantum, &hdr_payload)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "PIR header seal failed"))?;
+    stream_transport::write_stream_frame(w, &hdr_frame, stream_transport::MAX_DATA_STREAM_FRAME)
+        .await?;
+    let mut seq: u64 = 2;
+    for chunk in blob.chunks(max_chunk) {
+        let frame = pacing::build_data_frame_directed(fk, seq, dir, quantum, chunk).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "PIR chunk seal failed")
+        })?;
+        stream_transport::write_stream_frame(w, &frame, stream_transport::MAX_DATA_STREAM_FRAME)
+            .await?;
+        seq = seq.checked_add(1).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "PIR chunk seq overflow")
+        })?;
+    }
+    Ok(())
+}
+
+async fn read_quantum_encrypted_blob<R: tokio::io::AsyncRead + Unpin>(
+    r: &mut R,
+    fk: &FrameKey,
+    dir: u8,
+    quantum: usize,
+    max_total: usize,
+) -> std::io::Result<Vec<u8>> {
+    let hdr_cell = stream_transport::read_stream_frame(r, stream_transport::MAX_DATA_STREAM_FRAME)
+        .await?
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "EOF reading quantum header")
+        })?;
+    if hdr_cell.len() != quantum {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "quantum header cell size mismatch",
+        ));
+    }
+    let (seq0, ftype0, hdr_pt) = aead::open_indexed(fk, dir, &hdr_cell).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "quantum PIR header AEAD failed")
+    })?;
+    if seq0 != 1 || ftype0 != FTYPE_MSG || hdr_pt.len() != 4 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "quantum PIR header seq/type mismatch",
+        ));
+    }
+    let total_len = u32::from_be_bytes([hdr_pt[0], hdr_pt[1], hdr_pt[2], hdr_pt[3]]) as usize;
+    if total_len < 10 || total_len > max_total {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "quantum PIR total_len out of bounds",
+        ));
+    }
+    let mut out = Vec::with_capacity(total_len);
+    let mut expected_seq: u64 = 2;
+    while out.len() < total_len {
+        let cell = stream_transport::read_stream_frame(r, stream_transport::MAX_DATA_STREAM_FRAME)
+            .await?
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "EOF reading quantum chunk",
+                )
+            })?;
+        if cell.len() != quantum {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "quantum chunk cell size mismatch",
+            ));
+        }
+        let (seq, ftype, chunk) = aead::open_indexed(fk, dir, &cell).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "quantum PIR chunk AEAD failed")
+        })?;
+        if seq != expected_seq || ftype != FTYPE_MSG || chunk.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "quantum PIR chunk seq/type violation",
+            ));
+        }
+        let need = total_len - out.len();
+        if chunk.len() > need {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "quantum PIR chunk exceeds total_len",
+            ));
+        }
+        out.extend_from_slice(&chunk);
+        expected_seq += 1;
+    }
+    Ok(out)
+}
+
+fn build_anonymous_bp7an1_bytes(
+    recipient_ek_path: &str,
+    src_eid: &str,
+    dst_eid: &str,
+    signer: &AuthSigner,
+    payload: &[u8],
+    bucket_bytes_opt: Option<usize>,
+) -> Result<(String, Vec<u8>), String> {
+    ensure_non_symlink_regular_input(recipient_ek_path, "DTN recipient EK");
+    let ek_str = std::fs::read_to_string(recipient_ek_path)
+        .map_err(|e| format!("unreadable recipient EK '{recipient_ek_path}': {e}"))?;
+    let recipient_ek =
+        decode_hex(&ek_str).map_err(|_| format!("invalid hex in recipient EK '{recipient_ek_path}'"))?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let mut seq_rnd = [0u8; 8];
+    getrandom::fill(&mut seq_rnd).map_err(|_| "CSPRNG failure generating DTN sequence".to_string())?;
+    let sequence = u64::from_le_bytes(seq_rnd);
+
+    let bundle = destroyer_core::dtn_bundle::DtnBundle::create_0rtt_with_signer(
+        src_eid,
+        dst_eid,
+        src_eid,
+        now_ms,
+        sequence,
+        destroyer_core::dtn_bundle::DEFAULT_BUNDLE_LIFETIME_MS,
+        destroyer_core::dtn_bundle::DEFAULT_HOP_LIMIT,
+        &recipient_ek,
+        signer,
+        payload,
+    )
+    .map_err(|e| format!("DTN 0-RTT bundle creation failed: {e:?}"))?;
+    let bid = bundle.bundle_id();
+    let wire = bundle
+        .to_anonymous_bytes(&recipient_ek, bucket_bytes_opt)
+        .map_err(|e| format!("BP7AN1 anonymous sealing failed: {e:?}"))?;
+    Ok((bid, wire))
+}
+
+fn queue_stream_dtn_doc(
+    recipient_ek_path: &str,
+    doc_path: &str,
+    src_eid: &str,
+    signer: &AuthSigner,
+    chunk_size: usize,
+    outbound_docs: &mut std::collections::VecDeque<Vec<u8>>,
+) -> Result<(String, destroyer_core::doc_transfer::DocTransferMeta, usize), String> {
+    let p = std::path::Path::new(doc_path);
+    let fs_meta = std::fs::symlink_metadata(p)
+        .map_err(|e| format!("cannot stat document {doc_path:?}: {e}"))?;
+    if fs_meta.file_type().is_symlink() || !fs_meta.file_type().is_file() {
+        return Err(format!("refusing non-regular or symlink document {doc_path:?}"));
+    }
+    if fs_meta.len() > (MAX_STREAM_DOC_BYTES / 2) as u64 {
+        return Err(format!(
+            "DTN source file exceeds stream BP7AN1 cap ({} > {} bytes)",
+            fs_meta.len(),
+            MAX_STREAM_DOC_BYTES / 2
+        ));
+    }
+    let raw_name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "invalid UTF-8 document filename".to_string())?;
+    let out_name = format!("{raw_name}.bp7an1");
+    let safe_name = out_name.len() <= 128
+        && out_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !safe_name {
+        return Err(format!("unsafe DTN document filename {out_name:?}"));
+    }
+    let raw_bytes = Zeroizing::new(
+        std::fs::read(p).map_err(|e| format!("cannot read document {doc_path:?}: {e}"))?,
+    );
+    let (bid, bp7an1) = build_anonymous_bp7an1_bytes(
+        recipient_ek_path,
+        src_eid,
+        "dtn://peer",
+        signer,
+        &raw_bytes,
+        None,
+    )?;
+    if bp7an1.len() > MAX_STREAM_DOC_BYTES {
+        return Err(format!(
+            "BP7AN1 bundle exceeds stream cap ({} > {MAX_STREAM_DOC_BYTES} bytes)",
+            bp7an1.len()
+        ));
+    }
+    let (meta, wire) = destroyer_core::doc_transfer::package_document(&out_name, &bp7an1);
+    let frags = fragment::fragment(&wire, chunk_size)
+        .map_err(|e| format!("BP7AN1 fragmentation failed: {e}"))?;
+    let frag_count = frags.len();
+    for f in frags {
+        outbound_docs.push_back(f.to_wire());
+    }
+    Ok((bid, meta, frag_count))
+}
+
 const MAX_STREAM_DOC_BYTES: usize = 256 * 1024;
 
 fn queue_stream_doc(
@@ -4629,7 +5389,8 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
     let is_headless = has_flag(args, "--headless");
     let use_stdin = has_flag(args, "--stdin") || !is_headless;
 
-    if is_tor && policy::is_production_env() {
+    let strategic = is_strategic_mode(args);
+    if is_tor && (policy::is_production_env() || strategic) {
         let has_bridge_pin = get_flag(args, "--tor-bridge-sha384")
             .or_else(|| std::env::var("P2P_TOR_BRIDGE_SHA384").ok())
             .is_some_and(|s| !s.trim().is_empty());
@@ -4696,6 +5457,9 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         .unwrap_or(1);
     if !(1..=4).contains(&tor_circuits) {
         fail("bad --tor-circuits: must be 1..=4");
+    }
+    if strategic && tor_circuits != 1 {
+        fail("STRATEGIC REFUSAL: --strategic-mode locks --tor-circuits 1 (Vanguards::Full single-guard invariant)");
     }
     let tamaraw_l: usize = get_flag(args, "--tamaraw-l")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --tamaraw-l")))
@@ -4778,138 +5542,59 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         (DIR_SEND, DIR_RECV)
     };
 
+    let cookie_difficulty = parse_cookie_difficulty(args);
+    let require_cookie = has_flag(args, "--require-cookie")
+        || (policy::is_production_env() && is_tor && has_flag(args, "--onion-open-descriptor"));
+    if strategic && !require_cookie {
+        fail("STRATEGIC REFUSAL: --strategic-mode requires --require-cookie anti-DoS gate");
+    }
+
     rt.block_on(async move {
-        struct ChildStream {
-            tx: tokio::process::ChildStdin,
-            rx: tokio::process::ChildStdout,
-        }
-        impl tokio::io::AsyncRead for ChildStream {
-            fn poll_read(
-                mut self: std::pin::Pin<&mut Self>,
-                cx: &mut std::task::Context<'_>,
-                buf: &mut tokio::io::ReadBuf<'_>,
-            ) -> std::task::Poll<std::io::Result<()>> {
-                std::pin::Pin::new(&mut self.rx).poll_read(cx, buf)
-            }
-        }
-        impl tokio::io::AsyncWrite for ChildStream {
-            fn poll_write(
-                mut self: std::pin::Pin<&mut Self>,
-                cx: &mut std::task::Context<'_>,
-                buf: &[u8],
-            ) -> std::task::Poll<std::io::Result<usize>> {
-                std::pin::Pin::new(&mut self.tx).poll_write(cx, buf)
-            }
-            fn poll_flush(
-                mut self: std::pin::Pin<&mut Self>,
-                cx: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<std::io::Result<()>> {
-                std::pin::Pin::new(&mut self.tx).poll_flush(cx)
-            }
-            fn poll_shutdown(
-                mut self: std::pin::Pin<&mut Self>,
-                cx: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<std::io::Result<()>> {
-                std::pin::Pin::new(&mut self.tx).poll_shutdown(cx)
-            }
-        }
-
-        trait AsyncDuplex: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
-        impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> AsyncDuplex for T {}
-
         let mut bridge_child: Option<tokio::process::Child> = None;
         let peer_label: String;
-        let mut transport: Box<dyn AsyncDuplex> = if is_tor {
-            let bridge_bin = find_tor_bridge_binary(args);
-            let bridge_pin_opt = get_flag(args, "--tor-bridge-sha384")
-                .or_else(|| std::env::var("P2P_TOR_BRIDGE_SHA384").ok())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            if let Some(expected_hex) = bridge_pin_opt {
-                verify_binary_sha384_pin(&bridge_bin, &expected_hex, "tor bridge");
-            }
-            let mut cmd = tokio::process::Command::new(&bridge_bin);
-            cmd.kill_on_drop(true);
-            cmd.stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped());
-            cmd.arg("--quantum").arg(quantum.to_string());
+        let mut transport: Box<dyn AsyncDuplex> = if is_tor && role == "initiator" {
+            let to = get_flag(args, "--to")
+                .unwrap_or_else(|| fail("--to <addr>.onion:port required"));
+            peer_label = to.clone();
+            let (stream, child) = spawn_tor_initiator_pipe(
+                args,
+                &to,
+                None,
+                quantum,
+                tor_circuits,
+                kex_timeout_ms,
+                true,
+            )
+            .await
+            .unwrap_or_else(|e| fail(&e));
+            bridge_child = Some(child);
+            Box::new(stream)
+        } else if is_tor {
+            let mut cmd = build_verified_tor_command(args, quantum);
             if tor_circuits > 1 {
                 cmd.arg("--tor-circuits").arg(tor_circuits.to_string());
             }
-            if role == "responder" {
-                let tor_port_str = get_flag(args, "--tor-port").unwrap_or_else(|| "443".to_string());
-                let tor_port: u16 = tor_port_str
-                    .parse()
-                    .ok()
-                    .filter(|&p| p > 0)
-                    .unwrap_or_else(|| fail("bad --tor-port: must be 1..=65535"));
-                cmd.arg("--mode").arg("responder").arg("--port").arg(tor_port.to_string());
-                if let Some(ca_pk) = get_flag(args, "--onion-client-auth-pk") {
-                    cmd.arg("--client-auth-pk").arg(ca_pk);
-                }
-                if (policy::is_production_env() || !has_flag(args, "--onion-open-descriptor"))
-                    && get_flag(args, "--onion-client-auth-pk").is_some()
-                {
-                    cmd.arg("--require-restricted-discovery");
-                }
-                peer_label = "ephemeral-onion-peer".to_string();
-            } else {
-                let to = get_flag(args, "--to").unwrap_or_else(|| fail("--to <addr>.onion:port required"));
-                peer_label = to.clone();
-                cmd.arg("--mode").arg("initiator").arg("--to").arg(to);
-                if let Some(skf) = get_flag(args, "--onion-auth-sk-file") {
-                    let skf_meta = std::fs::symlink_metadata(&skf)
-                        .unwrap_or_else(|e| fail(&format!("cannot stat --onion-auth-sk-file {skf:?}: {e}")));
-                    if skf_meta.file_type().is_symlink() || !skf_meta.file_type().is_file() {
-                        fail(&format!("--onion-auth-sk-file {skf:?} must be a regular non-symlink file"));
-                    }
-                    cmd.arg("--auth-sk-file").arg(skf);
-                } else if has_flag(args, "--onion-auth-sk-stdin") {
-                    cmd.arg("--auth-sk-stdin");
-                }
+            let tor_port_str = get_flag(args, "--tor-port").unwrap_or_else(|| "443".to_string());
+            let tor_port: u16 = tor_port_str
+                .parse()
+                .ok()
+                .filter(|&p| p > 0)
+                .unwrap_or_else(|| fail("bad --tor-port: must be 1..=65535"));
+            cmd.arg("--mode").arg("responder").arg("--port").arg(tor_port.to_string());
+            if let Some(ca_pk) = get_flag(args, "--onion-client-auth-pk") {
+                cmd.arg("--client-auth-pk").arg(ca_pk);
             }
-            if let Some(pt_bin) = get_flag(args, "--pt-binary") {
-                let pt_path = std::path::Path::new(&pt_bin);
-                if !pt_path.is_file() {
-                    fail(&format!("--pt-binary {:?} does not point to an existing file", pt_path));
-                }
-                let pt_pin_opt = get_flag(args, "--pt-sha384")
-                    .or_else(|| std::env::var("P2P_PT_SHA384").ok())
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
-                if let Some(ref pt_pin) = pt_pin_opt {
-                    verify_binary_sha384_pin(pt_path, pt_pin, "pt binary");
-                } else if policy::is_production_env() {
-                    fail("PRODUCTION REFUSAL: --pt-binary requires --pt-sha384 or P2P_PT_SHA384 pin");
-                }
-                cmd.arg("--pt-binary").arg(pt_bin);
-                if let Some(t) = get_flag(args, "--pt-type") {
-                    cmd.arg("--pt-type").arg(t);
-                }
-                if let Some(b) = get_flag(args, "--pt-bridge") {
-                    cmd.arg("--pt-bridge").arg(b);
-                }
+            if (policy::is_production_env() || !has_flag(args, "--onion-open-descriptor"))
+                && get_flag(args, "--onion-client-auth-pk").is_some()
+            {
+                cmd.arg("--require-restricted-discovery");
             }
+            peer_label = "ephemeral-onion-peer".to_string();
             let mut child = cmd
                 .spawn()
-                .unwrap_or_else(|e| fail(&format!("failed spawning tor bridge ({}): {e}", bridge_bin.display())));
+                .unwrap_or_else(|e| fail(&format!("failed spawning tor bridge: {e}")));
             let stdout = child.stdout.take().unwrap_or_else(|| fail("tor bridge stdout unavailable"));
-            let mut stdin = child.stdin.take().unwrap_or_else(|| fail("tor bridge stdin unavailable"));
-            if role == "initiator" && has_flag(args, "--onion-auth-sk-stdin") {
-                let mut auth_line = Zeroizing::new(String::new());
-                std::io::stdin()
-                    .read_line(&mut auth_line)
-                    .unwrap_or_else(|e| fail(&format!("failed reading ClientAuthV3 sk from stdin: {e}")));
-                if !auth_line.ends_with('\n') {
-                    auth_line.push('\n');
-                }
-                stdin
-                    .write_all(auth_line.as_bytes())
-                    .await
-                    .unwrap_or_else(|_| fail("failed sending ClientAuthV3 sk to tor bridge"));
-                let _ = stdin.flush().await;
-            }
+            let stdin = child.stdin.take().unwrap_or_else(|| fail("tor bridge stdin unavailable"));
             let stderr = child.stderr.take().unwrap_or_else(|| fail("tor bridge stderr unavailable"));
             let mut err_lines = tokio::io::BufReader::new(stderr);
             use tokio::io::AsyncBufReadExt;
@@ -4978,16 +5663,37 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             Box::new(sock)
         };
 
+        let kex_deadline = if kex_timeout_ms > 0 {
+            Some(Duration::from_millis(kex_timeout_ms))
+        } else {
+            None
+        };
+        if require_cookie {
+            if role == "initiator" {
+                stream_transport::stream_cookie_initiator(&mut transport, quantum, kex_deadline)
+                    .await
+                    .unwrap_or_else(|e| fail(&format!("pre-KEX cookie challenge failed: {e:?}")));
+            } else {
+                let mut cookie_gate = StatelessCookieGate::new(120, 1024);
+                stream_transport::stream_cookie_responder(
+                    &mut transport,
+                    &mut cookie_gate,
+                    stream_transport::STREAM_COOKIE_PEER_TAG,
+                    cookie_difficulty,
+                    quantum,
+                    kex_deadline,
+                )
+                .await
+                .unwrap_or_else(|e| fail(&format!("pre-KEX cookie verification rejected: {e:?}")));
+            }
+            println!("[COOKIE_GATE] Pre-KEX HMAC-SHA384 PoW verified (difficulty={cookie_difficulty})");
+        }
         let kex_cfg = stream_transport::PacedKexConfig {
             quantum,
             tamaraw_l,
             cell_interval: Duration::from_millis(interval_ms),
             poisson: use_poisson,
-            deadline: if kex_timeout_ms > 0 {
-                Some(Duration::from_millis(kex_timeout_ms))
-            } else {
-                None
-            },
+            deadline: kex_deadline,
         };
         let kex_res = if role == "initiator" {
             stream_transport::in_stream_kex_paced_initiator_ref(
@@ -5240,6 +5946,31 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                     );
                                 }
                                 Err(e) => println!("[DOC_TRANSFER ERROR] {e}"),
+                            }
+                        } else if let Some(raw_dtn_args) = trimmed.strip_prefix("/dtn ") {
+                            let mut parts = raw_dtn_args.trim().splitn(2, char::is_whitespace);
+                            let ek_p = parts.next().unwrap_or("").trim();
+                            let doc_p = parts.next().unwrap_or("").trim();
+                            if ek_p.is_empty() || doc_p.is_empty() {
+                                println!("[DTN_TRANSFER ERROR] usage: /dtn <recipient_ek_file> <file_path>");
+                            } else {
+                                let src_eid = format!("dtn://{callsign}");
+                                match queue_stream_dtn_doc(
+                                    ek_p,
+                                    doc_p,
+                                    &src_eid,
+                                    &signer,
+                                    rekey_chunk_size,
+                                    &mut outbound_docs,
+                                ) {
+                                    Ok((bid, meta, nfrags)) => {
+                                        println!(
+                                            "[DTN_TRANSFER] Queued BP7AN1 id={bid} file={} size={} sha384={} chunks={nfrags}",
+                                            meta.filename, meta.size_bytes, meta.sha384_hex
+                                        );
+                                    }
+                                    Err(e) => println!("[DTN_TRANSFER ERROR] {e}"),
+                                }
                             }
                         } else if !trimmed.is_empty() {
                             if let Err(indicator) = destroyer_core::nc3::check_nc3_safety_gate(trimmed.as_bytes()) {
@@ -6840,8 +7571,83 @@ fn parse_dtn_bucket_bytes(raw: &str) -> usize {
     if raw.eq_ignore_ascii_case("mix") || raw.eq_ignore_ascii_case("stmix1") {
         return destroyer_core::mixnet::MIX_MAX_PAYLOAD_BYTES;
     }
+    if raw.eq_ignore_ascii_case("v2")
+        || raw.eq_ignore_ascii_case("bp7an2")
+        || raw.eq_ignore_ascii_case("stmix2")
+    {
+        return destroyer_core::dtn_bundle::DTN_ANON_V2_BUCKET_BYTES;
+    }
     raw.parse::<usize>()
-        .unwrap_or_else(|_| fail("--bucket-bytes must be a positive integer or 'mix'"))
+        .unwrap_or_else(|_| fail("--bucket-bytes must be a positive integer, 'mix', or 'v2'"))
+}
+
+fn cmd_hqc_keygen(args: &[String]) {
+    reject_forbidden_cli(args);
+    let _ = harden_process_checked(args);
+    let out_dk = get_flag(args, "--out-dk").unwrap_or_else(|| fail("missing --out-dk PATH"));
+    let out_ek = get_flag(args, "--out-ek").unwrap_or_else(|| fail("missing --out-ek PATH"));
+    let (ek, kp) = destroyer_core::kex_combiner::Hqc256Keypair::generate()
+        .unwrap_or_else(|e| fail(&format!("HQC-256 keygen failed: {e}")));
+    let sk_bytes = kp.secret_key_bytes();
+    let sk_hex = Zeroizing::new(hex_of(&sk_bytes));
+    keystore::write_secret_hex_file_exclusive(
+        &out_dk,
+        &sk_hex,
+        destroyer_core::kex_combiner::HQC256_SK_LEN * 2,
+    )
+    .unwrap_or_else(|e| fail(&format!("failed writing hardened HQC DK '{out_dk}': {e:?}")));
+    let ek_line = format!("{}\n", hex_of(&ek));
+    write_exclusive_regular_file(&out_ek, ek_line.as_bytes(), "--out-ek");
+    println!(
+        "hqc-keygen: SUCCESS dk={out_dk} ek={out_ek} (HQC-256 {}B DK / {}B EK)",
+        destroyer_core::kex_combiner::HQC256_SK_LEN,
+        destroyer_core::kex_combiner::HQC256_PK_LEN
+    );
+}
+
+fn cmd_mceliece_keygen(args: &[String]) {
+    reject_forbidden_cli(args);
+    let _ = harden_process_checked(args);
+    let out_dk = get_flag(args, "--out-dk").unwrap_or_else(|| fail("missing --out-dk PATH"));
+    let out_ek = get_flag(args, "--out-ek").unwrap_or_else(|| fail("missing --out-ek PATH"));
+    let (ek, kp) = destroyer_core::kex_combiner::McEliece8192128fKeypair::generate()
+        .unwrap_or_else(|e| fail(&format!("Classic McEliece keygen failed: {e}")));
+    let sk_hex = Zeroizing::new(hex_of(kp.secret_key_bytes()));
+    keystore::write_secret_hex_file_exclusive(
+        &out_dk,
+        &sk_hex,
+        destroyer_core::kex_combiner::MCELIECE8192128F_SK_LEN * 2,
+    )
+    .unwrap_or_else(|e| fail(&format!("failed writing hardened McEliece DK '{out_dk}': {e:?}")));
+    let ek_line = format!("{}\n", hex_of(&ek));
+    write_exclusive_regular_file(&out_ek, ek_line.as_bytes(), "--out-ek");
+    println!(
+        "mceliece-keygen: SUCCESS dk={out_dk} ek={out_ek} (ClassicMcEliece8192128f {}B DK / {}B EK)",
+        destroyer_core::kex_combiner::MCELIECE8192128F_SK_LEN,
+        destroyer_core::kex_combiner::MCELIECE8192128F_PK_LEN
+    );
+}
+
+fn cmd_slh_keygen(args: &[String]) {
+    reject_forbidden_cli(args);
+    let _ = harden_process_checked(args);
+    let out_sk = get_flag(args, "--out-sk").unwrap_or_else(|| fail("missing --out-sk PATH"));
+    let out_pk = get_flag(args, "--out-pk").unwrap_or_else(|| fail("missing --out-pk PATH"));
+    let (sk, vk) = destroyer_core::auth::SlhDsa256sSigningKey::generate()
+        .unwrap_or_else(|e| fail(&format!("SLH-DSA-SHA2-256s keygen failed: {e:?}")));
+    let sk_raw = sk.to_bytes();
+    let sk_hex = Zeroizing::new(hex_of(&sk_raw));
+    keystore::write_secret_hex_file_exclusive(
+        &out_sk,
+        &sk_hex,
+        destroyer_core::auth::SLHDSA256S_SK * 2,
+    )
+    .unwrap_or_else(|e| fail(&format!("failed writing hardened SLH-DSA SK '{out_sk}': {e:?}")));
+    let pk_line = format!("{}\n", hex_of(&vk.to_bytes()));
+    write_exclusive_regular_file(&out_pk, pk_line.as_bytes(), "--out-pk");
+    println!(
+        "slh-keygen: SUCCESS sk={out_sk} pk={out_pk} (SLH-DSA-SHA2-256s 128B SK / 64B PK)"
+    );
 }
 
 fn check_and_record_replay_digest(
@@ -7067,6 +7873,65 @@ fn cmd_dtn_seal(args: &[String]) {
     }
     let sequence = u64::from_le_bytes(seq_rnd);
 
+    let v2_mode = args.iter().any(|a| a == "--v2");
+    if v2_mode {
+        let hqc_ek_path = get_flag(args, "--recipient-hqc-ek-file")
+            .unwrap_or_else(|| fail("dtn-seal --v2 requires --recipient-hqc-ek-file PATH"));
+        let slh_sk_path = get_flag(args, "--slh-sk-file")
+            .unwrap_or_else(|| fail("dtn-seal --v2 requires --slh-sk-file PATH"));
+        ensure_non_symlink_regular_input(&hqc_ek_path, "--recipient-hqc-ek-file");
+        let hqc_ek_str = std::fs::read_to_string(&hqc_ek_path)
+            .unwrap_or_else(|e| fail(&format!("unreadable --recipient-hqc-ek-file: {e}")));
+        let recipient_hqc_ek =
+            decode_hex(&hqc_ek_str).unwrap_or_else(|_| fail("invalid hex in --recipient-hqc-ek-file"));
+        let slh_sk_raw = keystore::read_secret_hex_file(
+            &slh_sk_path,
+            destroyer_core::auth::SLHDSA256S_SK,
+        )
+        .unwrap_or_else(|e| fail(&format!("--slh-sk-file custody failure: {e:?}")));
+        let slh_sk = destroyer_core::auth::SlhDsa256sSigningKey::from_bytes(&slh_sk_raw)
+            .unwrap_or_else(|e| fail(&format!("invalid SLH-DSA secret key: {e:?}")));
+        let psk_locked = get_flag(args, "--psk-file").map(|p| {
+            keystore::read_key_file(&p).unwrap_or_else(|e| fail(&format!("--psk-file custody: {e:?}")))
+        });
+        let psk_bytes_opt = psk_locked.as_ref().map(|lk| lk.as_bytes().as_slice());
+        let otp_buf: Option<Zeroizing<Vec<u8>>> = get_flag(args, "--otp-pad-file").map(|p| {
+            keystore::read_secret_raw_bytes(
+                &p,
+                destroyer_core::dtn_bundle::DTN_ANON_V2_BUCKET_BYTES as u64,
+            )
+            .unwrap_or_else(|e| fail(&format!("--otp-pad-file custody failure: {e:?}")))
+        });
+        let bundle = destroyer_core::dtn_bundle::DtnBundle::new_plaintext(
+            &src_eid,
+            &dst_eid,
+            &src_eid,
+            now_ms,
+            sequence,
+            lifetime_ms,
+            hop_limit,
+            &payload,
+        )
+        .unwrap_or_else(|e| fail(&format!("DTN BP7AN2 creation failed: {e:?}")));
+        let wire = bundle
+            .seal_anonymous_v2(
+                &recipient_ek,
+                &recipient_hqc_ek,
+                &signer,
+                &slh_sk,
+                psk_bytes_opt,
+                otp_buf.as_deref().map(|v| &**v),
+            )
+            .unwrap_or_else(|e| fail(&format!("BP7AN2 seal failed: {e:?}")));
+        write_exclusive_regular_file(&out_path, &wire, "--out");
+        println!(
+            "dtn-seal: SUCCESS v2 id={} bytes={} out={out_path} anon=true",
+            bundle.bundle_id(),
+            wire.len()
+        );
+        return;
+    }
+
     let bundle = destroyer_core::dtn_bundle::DtnBundle::create_0rtt_with_signer(
         &src_eid,
         &dst_eid,
@@ -7134,7 +7999,72 @@ fn cmd_dtn_open(args: &[String]) {
         .unwrap_or_default()
         .as_millis() as u64;
 
-    let (bundle, plaintext) = if wire.starts_with(destroyer_core::dtn_bundle::DTN_ANON_MAGIC) {
+    let (bundle, plaintext) = if wire.starts_with(destroyer_core::dtn_bundle::DTN_ANON_V2_MAGIC) {
+        let dk_ek_path = get_flag(args, "--ek-file")
+            .unwrap_or_else(|| fail("dtn-open BP7AN2 requires --ek-file PATH"));
+        let hqc_dk_path = get_flag(args, "--hqc-dk-file")
+            .unwrap_or_else(|| fail("dtn-open BP7AN2 requires --hqc-dk-file PATH"));
+        let slh_pk_path = get_flag(args, "--sender-slh-pk-file")
+            .unwrap_or_else(|| fail("dtn-open BP7AN2 requires --sender-slh-pk-file PATH"));
+        ensure_non_symlink_regular_input(&dk_ek_path, "--ek-file");
+        let ml_ek_str = std::fs::read_to_string(&dk_ek_path)
+            .unwrap_or_else(|e| fail(&format!("unreadable --ek-file: {e}")));
+        let ml_ek = decode_hex(&ml_ek_str).unwrap_or_else(|_| fail("invalid hex in --ek-file"));
+        let hqc_sk_raw = keystore::read_secret_hex_file(
+            &hqc_dk_path,
+            destroyer_core::kex_combiner::HQC256_SK_LEN,
+        )
+        .unwrap_or_else(|e| fail(&format!("--hqc-dk-file custody failure: {e:?}")));
+        let hqc_sk = destroyer_core::kex_combiner::Hqc256Keypair::from_bytes(&hqc_sk_raw)
+            .unwrap_or_else(|e| fail(&format!("invalid HQC-256 secret key: {e}")));
+        ensure_non_symlink_regular_input(&slh_pk_path, "--sender-slh-pk-file");
+        let slh_pk_str = std::fs::read_to_string(&slh_pk_path)
+            .unwrap_or_else(|e| fail(&format!("unreadable --sender-slh-pk-file: {e}")));
+        let slh_pk = decode_hex(&slh_pk_str)
+            .unwrap_or_else(|_| fail("invalid hex in --sender-slh-pk-file"));
+        let psk_locked = get_flag(args, "--psk-file").map(|p| {
+            keystore::read_key_file(&p).unwrap_or_else(|e| fail(&format!("--psk-file custody: {e:?}")))
+        });
+        let psk_bytes_opt = psk_locked.as_ref().map(|lk| lk.as_bytes().as_slice());
+        let otp_buf: Option<Zeroizing<Vec<u8>>> = get_flag(args, "--otp-pad-file").map(|p| {
+            keystore::read_secret_raw_bytes(
+                &p,
+                destroyer_core::dtn_bundle::DTN_ANON_V2_BUCKET_BYTES as u64,
+            )
+            .unwrap_or_else(|e| fail(&format!("--otp-pad-file custody failure: {e:?}")))
+        });
+        let (b, pt) = destroyer_core::dtn_bundle::DtnBundle::open_anonymous_v2_pinned(
+            &wire,
+            &dk,
+            &ml_ek,
+            &hqc_sk,
+            &sender_vk.to_bytes(),
+            &slh_pk,
+            psk_bytes_opt,
+            otp_buf.as_deref().map(|v| &**v),
+        )
+        .unwrap_or_else(|e| fail(&format!("BP7AN2 open/pinning failed: {e:?}")));
+        let pt = Zeroizing::new(pt);
+        let exp_ms = match validate_dtn_open_timing(&b, now_ms) {
+            Ok(exp) => exp,
+            Err(msg) => {
+                drop(pt);
+                fail(msg);
+            }
+        };
+        if let Some(ref rdb) = replay_db_opt {
+            if let Err(e) =
+                check_and_record_dtn_replay(rdb, &b, &sender_vk.to_bytes(), exp_ms, now_ms)
+            {
+                drop(pt);
+                fail(&e);
+            }
+        }
+        (b, pt)
+    } else if wire.starts_with(destroyer_core::dtn_bundle::DTN_ANON_MAGIC) {
+        if args.iter().any(|a| a == "--v2") {
+            fail("dtn-open --v2 REFUSED legacy BP7AN1 envelope");
+        }
         let (b, pt) = destroyer_core::dtn_bundle::DtnBundle::from_anonymous_bytes_pinned(
             &wire,
             &dk,
@@ -7202,6 +8132,13 @@ fn cmd_dtn_decoy(args: &[String]) {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
+    if args.iter().any(|a| a == "--v2") {
+        let wire = destroyer_core::dtn_bundle::generate_anonymous_v2_decoy()
+            .unwrap_or_else(|e| fail(&format!("dtn-decoy --v2 failed: {e:?}")));
+        write_exclusive_regular_file(&out_path, &wire, "--out");
+        println!("dtn-decoy: SUCCESS v2 bytes={} out={out_path}", wire.len());
+        return;
+    }
     let bucket_bytes = match get_flag(args, "--bucket-bytes") {
         Some(raw) => parse_dtn_bucket_bytes(&raw),
         None => destroyer_core::dtn_bundle::DTN_ANON_MIN_BUCKET,
@@ -7244,17 +8181,26 @@ fn cmd_mix_keygen(args: &[String]) {
 fn cmd_mix_seal(args: &[String]) {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
+    let v2_mode = has_flag(args, "--v2");
+    if is_strategic_mode(args) && !v2_mode {
+        fail("STRATEGIC REFUSAL: --strategic-mode mandates mix-seal --v2 (STMIX2 5-hop Outfox)");
+    }
     let route_spec = get_flag(args, "--route").unwrap_or_else(|| fail("missing --route SPEC"));
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let delay_mean_ms: u64 = get_flag(args, "--delay-mean-ms")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --delay-mean-ms")))
         .unwrap_or(150);
 
+    let max_pl = if v2_mode {
+        destroyer_core::mixnet::MIX2_MAX_PAYLOAD_BYTES
+    } else {
+        destroyer_core::mixnet::MIX_MAX_PAYLOAD_BYTES
+    };
     let payload: Zeroizing<Vec<u8>> = if let Some(in_path) = get_flag(args, "--in") {
         ensure_non_symlink_regular_input(&in_path, "--in");
         let meta = std::fs::metadata(&in_path).unwrap_or_else(|e| fail(&format!("stat --in: {e}")));
-        if meta.len() > destroyer_core::mixnet::MIX_MAX_PAYLOAD_BYTES as u64 {
-            fail("--in exceeds STMIX1 max payload size");
+        if meta.len() > max_pl as u64 {
+            fail("--in exceeds mix max payload size");
         }
         Zeroizing::new(std::fs::read(&in_path).unwrap_or_else(|e| fail(&format!("read --in: {e}"))))
     } else if let Some(msg) = get_flag(args, "--msg") {
@@ -7262,6 +8208,26 @@ fn cmd_mix_seal(args: &[String]) {
     } else {
         fail("mix-seal requires either --msg TEXT or --in PATH");
     };
+
+    if v2_mode {
+        let epoch: u64 = get_flag(args, "--epoch")
+            .map(|s| s.parse().unwrap_or_else(|_| fail("bad --epoch")))
+            .unwrap_or(1);
+        let hops = parse_mix2_route_hops(&route_spec, epoch);
+        if is_strategic_mode(args) && hops.len() != destroyer_core::mixnet::MIX2_MAX_HOPS {
+            fail("STRATEGIC REFUSAL: --strategic-mode enforces full 5-hop STMIX2 cascade");
+        }
+        let wire = destroyer_core::mixnet::mix2_seal_onion(&hops, &payload)
+            .unwrap_or_else(|e| fail(&format!("mix-seal --v2 failed: {e:?}")));
+        write_exclusive_regular_file(&out_path, &wire, "--out");
+        println!(
+            "mix-seal: SUCCESS v2 hops={} epoch={} bytes={} out={out_path}",
+            hops.len(),
+            epoch,
+            wire.len()
+        );
+        return;
+    }
 
     let mut hops = Vec::new();
     for entry in route_spec.split(',') {
@@ -7333,8 +8299,71 @@ fn load_mix_replay_cache(replay_db_opt: Option<&str>) -> destroyer_core::mixnet:
     cache
 }
 
-fn append_mix_replay_digest(replay_db_opt: Option<&str>, wire: &[u8]) -> Result<(), String> {
+fn parse_mix2_route_hops(
+    route_spec: &str,
+    epoch: u64,
+) -> Vec<destroyer_core::mixnet::Mix2RouteHop> {
+    let mut hops = Vec::new();
+    for entry in route_spec.split(',') {
+        let Some((ek_pair, next_hop)) = entry.trim().split_once('@') else {
+            fail("bad STMIX2 --route entry (expected ML_EK_PATH+MC_EK_PATH@NEXT_HOP)");
+        };
+        let Some((ml_path, mc_path)) = ek_pair.trim().split_once('+') else {
+            fail("bad STMIX2 --route entry (expected ML_EK_PATH+MC_EK_PATH@NEXT_HOP)");
+        };
+        if ml_path.is_empty()
+            || mc_path.is_empty()
+            || next_hop.is_empty()
+            || next_hop.len() > destroyer_core::mixnet::MIX2_MAX_NEXT_HOP_LEN
+        {
+            fail("bad STMIX2 --route hop path or next_hop length");
+        }
+        ensure_non_symlink_regular_input(ml_path, "--route");
+        ensure_non_symlink_regular_input(mc_path, "--route");
+        let ml_hex = std::fs::read_to_string(ml_path)
+            .unwrap_or_else(|e| fail(&format!("unreadable hop ML-KEM EK '{ml_path}': {e}")));
+        let ml_vec = decode_hex(&ml_hex).unwrap_or_else(|_| fail("invalid hex in ML-KEM EK"));
+        if ml_vec.len() != destroyer_core::kem::MLKEM_PK {
+            fail("STMIX2 hop ML-KEM EK must be 1568B");
+        }
+        let mc_hex = std::fs::read_to_string(mc_path)
+            .unwrap_or_else(|e| fail(&format!("unreadable hop McEliece EK '{mc_path}': {e}")));
+        let mc_vec = decode_hex(&mc_hex).unwrap_or_else(|_| fail("invalid hex in McEliece EK"));
+        if mc_vec.len() != destroyer_core::kex_combiner::MCELIECE8192128F_PK_LEN {
+            fail("STMIX2 hop Classic McEliece EK must be 1357824B");
+        }
+        hops.push(destroyer_core::mixnet::Mix2RouteHop {
+            mlkem_ek: ml_vec,
+            mceliece_ek: mc_vec,
+            next_hop: next_hop.to_string(),
+            epoch,
+        });
+    }
+    if hops.is_empty() || hops.len() > destroyer_core::mixnet::MIX2_MAX_HOPS {
+        fail("STMIX2 --route must contain 1..=5 hops");
+    }
+    hops
+}
+
+fn compute_mix_replay_digest(wire: &[u8]) -> Result<[u8; 48], String> {
     use sha2::{Digest, Sha384};
+    if wire.starts_with(destroyer_core::mixnet::MIX2_MAGIC) {
+        let need = 6 + MLKEM_CT + destroyer_core::kex_combiner::MCELIECE8192128F_CT_LEN;
+        if wire.len() < need {
+            return Err("truncated STMIX2 packet for replay digest".to_string());
+        }
+        let mut h = Sha384::new();
+        h.update(b"STMIX2-REPLAY-v1");
+        h.update(&wire[6..need]);
+        return Ok(h.finalize().into());
+    }
+    if wire.len() < 6 + MLKEM_CT {
+        return Err("truncated mix packet for replay digest".to_string());
+    }
+    Ok(Sha384::digest(&wire[6..6 + MLKEM_CT]).into())
+}
+
+fn append_mix_replay_digest(replay_db_opt: Option<&str>, wire: &[u8]) -> Result<(), String> {
     let Some(db_path) = replay_db_opt else {
         return Ok(());
     };
@@ -7343,10 +8372,7 @@ fn append_mix_replay_digest(replay_db_opt: Option<&str>, wire: &[u8]) -> Result<
             return Err("--replay-db must be a regular non-symlink file".to_string());
         }
     }
-    if wire.len() < 6 + MLKEM_CT {
-        return Err("truncated mix packet for replay digest".to_string());
-    }
-    let kem_digest: [u8; 48] = Sha384::digest(&wire[6..6 + MLKEM_CT]).into();
+    let kem_digest = compute_mix_replay_digest(wire)?;
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -7396,81 +8422,80 @@ fn cmd_mix_peel(args: &[String]) {
 
     ensure_non_symlink_regular_input(&in_path, "--in");
     let wire = std::fs::read(&in_path).unwrap_or_else(|e| fail(&format!("read --in: {e}")));
-    if wire.len() != destroyer_core::mixnet::MIX_PACKET_BYTES {
-        fail("mix-peel REFUSED: packet length != 32768B");
+    let v2_mode = has_flag(args, "--v2") || wire.starts_with(destroyer_core::mixnet::MIX2_MAGIC);
+    let expected_len = if v2_mode {
+        destroyer_core::mixnet::MIX2_PACKET_BYTES
+    } else {
+        destroyer_core::mixnet::MIX_PACKET_BYTES
+    };
+    if wire.len() != expected_len {
+        fail("mix-peel REFUSED: unexpected mix packet length");
+    }
+    let mc_sk_opt: Option<Zeroizing<Vec<u8>>> = if v2_mode {
+        let mc_path = get_flag(args, "--mc-dk-file")
+            .unwrap_or_else(|| fail("mix-peel STMIX2 requires --mc-dk-file PATH"));
+        Some(
+            keystore::read_secret_hex_file(
+                &mc_path,
+                destroyer_core::kex_combiner::MCELIECE8192128F_SK_LEN,
+            )
+            .unwrap_or_else(|e| fail(&format!("--mc-dk-file custody failure: {e:?}"))),
+        )
+    } else {
+        None
+    };
+
+    let mut cache = load_mix_replay_cache(replay_db_opt.as_deref());
+    if cache.is_full() {
+        fail("mix-peel REFUSED: persistent --replay-db reached capacity; rotate mix keypair");
+    }
+    let digest_tag = compute_mix_replay_digest(&wire)
+        .unwrap_or_else(|e| fail(&format!("mix-peel digest error: {e}")));
+    if cache.contains(&digest_tag) {
+        fail("mix-peel REFUSED: replay detected");
     }
 
-    let outcome = if let Some(ref db_path) = replay_db_opt {
-        use sha2::{Digest, Sha384};
-        if let Ok(meta) = std::fs::symlink_metadata(db_path) {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                fail("--replay-db must be a regular non-symlink file");
+    if v2_mode {
+        let mc_sk = mc_sk_opt.as_deref().expect("checked");
+        let (tag, outcome) =
+            destroyer_core::mixnet::mix2_peel_hop_verified(&wire, &dk, mc_sk)
+                .unwrap_or_else(|e| fail(&format!("mix-peel --v2 REFUSED: {e:?}")));
+        if !cache.insert_if_new(tag) {
+            fail("mix-peel --v2 REFUSED: replay detected");
+        }
+        append_mix_replay_digest(replay_db_opt.as_deref(), &wire)
+            .unwrap_or_else(|e| fail(&format!("mix-peel --replay-db write failed: {e}")));
+        match outcome {
+            destroyer_core::mixnet::Mix2PeelOutcome::Forward {
+                epoch,
+                next_hop,
+                packet,
+            } => {
+                write_exclusive_regular_file(&out_path, &packet, "--out");
+                println!(
+                    "mix-peel: ACTION=forward v2 epoch={epoch} next_hop={next_hop} bytes={} out={out_path}",
+                    packet.len()
+                );
+            }
+            destroyer_core::mixnet::Mix2PeelOutcome::Final {
+                epoch,
+                destination,
+                payload,
+            } => {
+                write_exclusive_regular_file(&out_path, &payload, "--out");
+                println!(
+                    "mix-peel: ACTION=final v2 epoch={epoch} dest={destination} bytes={} out={out_path}",
+                    payload.len()
+                );
             }
         }
-        let mut opts = OpenOptions::new();
-        opts.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts
-            .open(db_path)
-            .unwrap_or_else(|e| fail(&format!("open --replay-db: {e}")));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Ok(meta) = f.metadata() {
-                let mode = meta.permissions().mode();
-                if mode & 0o077 != 0 {
-                    f.set_permissions(std::fs::Permissions::from_mode(mode & !0o077))
-                        .unwrap_or_else(|e| fail(&format!("chmod --replay-db: {e}")));
-                }
-            }
-        }
-        f.lock_exclusive()
-            .unwrap_or_else(|e| fail(&format!("lock --replay-db: {e}")));
-        let mut raw_db = String::new();
-        f.read_to_string(&mut raw_db)
-            .unwrap_or_else(|e| fail(&format!("read --replay-db: {e}")));
-        let mut cache = destroyer_core::mixnet::MixReplayCache::new(MIX_REPLAY_CACHE_CAP);
-        for line in raw_db.lines() {
-            let h = line.trim();
-            if h.is_empty() {
-                continue;
-            }
-            if h.len() != 96 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-                fail("corrupt digest length/hex in --replay-db");
-            }
-            let bytes = decode_hex(h).unwrap_or_else(|_| fail("corrupt entry in --replay-db"));
-            let tag: [u8; 48] = bytes
-                .try_into()
-                .unwrap_or_else(|_| fail("bad digest length in --replay-db"));
-            if cache.is_full() {
-                fail("mix-peel REFUSED: persistent --replay-db reached capacity; rotate mix keypair");
-            }
-            cache.insert(tag);
-        }
-        if cache.is_full() {
-            fail("mix-peel REFUSED: persistent --replay-db at capacity; rotate mix keypair");
-        }
-        let out = destroyer_core::mixnet::mix_peel_hop(&wire, &dk, &mut cache)
-            .unwrap_or_else(|e| fail(&format!("mix-peel REFUSED: {e:?}")));
-        let kem_digest: [u8; 48] = Sha384::digest(&wire[6..6 + MLKEM_CT]).into();
-        f.seek(SeekFrom::End(0))
-            .unwrap_or_else(|e| fail(&format!("seek --replay-db: {e}")));
-        writeln!(f, "{}", hex_of(&kem_digest).trim())
-            .unwrap_or_else(|e| fail(&format!("write --replay-db: {e}")));
-        f.flush()
-            .unwrap_or_else(|e| fail(&format!("flush --replay-db: {e}")));
-        f.sync_all()
-            .unwrap_or_else(|e| fail(&format!("sync --replay-db: {e}")));
-        out
-    } else {
-        let mut cache = destroyer_core::mixnet::MixReplayCache::new(MIX_REPLAY_CACHE_CAP);
-        destroyer_core::mixnet::mix_peel_hop(&wire, &dk, &mut cache)
-            .unwrap_or_else(|e| fail(&format!("mix-peel REFUSED: {e:?}")))
-    };
+        return;
+    }
+
+    let outcome = destroyer_core::mixnet::mix_peel_hop(&wire, &dk, &mut cache)
+        .unwrap_or_else(|e| fail(&format!("mix-peel REFUSED: {e:?}")));
+    append_mix_replay_digest(replay_db_opt.as_deref(), &wire)
+        .unwrap_or_else(|e| fail(&format!("mix-peel --replay-db write failed: {e}")));
 
     match outcome {
         destroyer_core::mixnet::MixPeelOutcome::Forward {
@@ -7502,8 +8527,13 @@ fn cmd_mix_decoy(args: &[String]) {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
-    let wire = destroyer_core::mixnet::generate_mix_decoy()
-        .unwrap_or_else(|e| fail(&format!("mix-decoy failed: {e:?}")));
+    let wire = if has_flag(args, "--v2") {
+        destroyer_core::mixnet::generate_mix2_decoy()
+            .unwrap_or_else(|e| fail(&format!("mix-decoy --v2 failed: {e:?}")))
+    } else {
+        destroyer_core::mixnet::generate_mix_decoy()
+            .unwrap_or_else(|e| fail(&format!("mix-decoy failed: {e:?}")))
+    };
     write_exclusive_regular_file(&out_path, &wire, "--out");
     println!("mix-decoy: SUCCESS bytes={} out={out_path}", wire.len());
 }
@@ -7592,34 +8622,259 @@ fn validate_endpoint_socket_addr(
     Ok(sa)
 }
 
+struct AllowedMixNextHops {
+    sas: std::collections::HashSet<SocketAddr>,
+    onions: std::collections::HashSet<String>,
+}
+
+fn validate_onion_or_allowlist(
+    raw: &str,
+    allowed: Option<&AllowedMixNextHops>,
+) -> Option<String> {
+    let ep = parse_onion_v3_endpoint(raw).ok()?;
+    if let Some(allow) = allowed {
+        if !allow.onions.contains(&ep) {
+            return None;
+        }
+    }
+    Some(ep)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn forward_mix_hop(
+    args: &[String],
+    next_hop: &str,
+    packet: &[u8],
+    allowed_ref: Option<&AllowedMixNextHops>,
+    allow_loopback: bool,
+    wait_ms: u32,
+    next_sk_ref: Option<&str>,
+    quantum: usize,
+    forward_cookie: bool,
+    forward_quantum: bool,
+) {
+    use tokio::io::AsyncWriteExt;
+    if parse_onion_v3_endpoint(next_hop).is_ok() {
+        let Some(onion_ep) = validate_onion_or_allowlist(next_hop, allowed_ref) else {
+            eprintln!("mix-relay: SSRF/POLICY_DROP next_hop={next_hop}");
+            return;
+        };
+        if wait_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(wait_ms as u64)).await;
+        }
+        match spawn_tor_initiator_pipe(args, &onion_ep, next_sk_ref, quantum, 1, 90_000, false)
+            .await
+        {
+            Ok((mut out_stream, mut fwd_child)) => {
+                if forward_cookie
+                    && stream_transport::stream_cookie_initiator(
+                        &mut out_stream,
+                        quantum,
+                        Some(Duration::from_secs(15)),
+                    )
+                    .await
+                    .is_err()
+                {
+                    eprintln!("mix-relay: FORWARD_ERR next={onion_ep} cookie_gate_failed");
+                    let _ = fwd_child.kill().await;
+                    let _ = fwd_child.wait().await;
+                    return;
+                }
+                let send_res = tokio::time::timeout(Duration::from_secs(95), async {
+                    write_quantum_raw_packet(&mut out_stream, packet, quantum).await?;
+                    out_stream.flush().await?;
+                    out_stream.shutdown().await?;
+                    Ok::<(), std::io::Error>(())
+                })
+                .await;
+                drop(out_stream);
+                let _ = tokio::time::timeout(Duration::from_secs(95), fwd_child.wait()).await;
+                match send_res {
+                    Ok(Ok(())) => {
+                        println!("mix-relay: FORWARD next={onion_ep} delay_ms={wait_ms}");
+                    }
+                    Ok(Err(e)) => eprintln!("mix-relay: FORWARD_ERR next={onion_ep} io={e}"),
+                    Err(_) => eprintln!("mix-relay: FORWARD_ERR next={onion_ep} timeout"),
+                }
+            }
+            Err(e) => eprintln!("mix-relay: FORWARD_ERR next={onion_ep} tor={e}"),
+        }
+        return;
+    }
+
+    let allowed_sas = allowed_ref.map(|a| &a.sas);
+    let Ok(target_sa) = validate_endpoint_socket_addr(next_hop, allowed_sas, allow_loopback) else {
+        eprintln!("mix-relay: SSRF/POLICY_DROP next_hop={next_hop}");
+        return;
+    };
+    if wait_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(wait_ms as u64)).await;
+    }
+    match tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect(target_sa))
+        .await
+    {
+        Ok(Ok(mut out_sock)) => {
+            let _ = out_sock.set_nodelay(true);
+            if forward_cookie
+                && stream_transport::stream_cookie_initiator(
+                    &mut out_sock,
+                    quantum,
+                    Some(Duration::from_secs(10)),
+                )
+                .await
+                .is_err()
+            {
+                eprintln!("mix-relay: FORWARD_ERR next={target_sa} cookie_gate_failed");
+                return;
+            }
+            let write_ok = tokio::time::timeout(Duration::from_secs(10), async {
+                if forward_quantum {
+                    write_quantum_raw_packet(&mut out_sock, packet, quantum).await?;
+                } else {
+                    out_sock.write_all(packet).await?;
+                }
+                out_sock.flush().await?;
+                out_sock.shutdown().await?;
+                Ok::<(), std::io::Error>(())
+            })
+            .await;
+            match write_ok {
+                Ok(Ok(())) => {
+                    println!("mix-relay: FORWARD next={target_sa} delay_ms={wait_ms}");
+                }
+                Ok(Err(e)) => eprintln!("mix-relay: FORWARD_ERR next={target_sa} io={e}"),
+                Err(_) => eprintln!("mix-relay: FORWARD_ERR next={target_sa} timeout"),
+            }
+        }
+        Ok(Err(e)) => eprintln!("mix-relay: FORWARD_ERR next={target_sa} connect={e}"),
+        Err(_) => eprintln!("mix-relay: FORWARD_ERR next={target_sa} connect_timeout"),
+    }
+}
+
+fn deliver_mix_final(final_dir: Option<&str>, destination: &str, payload: &[u8], wait_ms: u32) {
+    if let Some(dir) = final_dir {
+        let mut rnd = [0u8; 8];
+        if getrandom::fill(&mut rnd).is_err() {
+            eprintln!("mix-relay: CSPRNG failure writing final delivery");
+            return;
+        }
+        let p = std::path::Path::new(dir).join(format!("mix_{}.bin", hex_of(&rnd).trim()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&p) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(payload).and_then(|_| f.sync_all()) {
+                    eprintln!("mix-relay: FINAL write/sync failed for '{}': {e}", p.display());
+                    return;
+                }
+            }
+            Err(e) => {
+                eprintln!("mix-relay: FINAL open failed for '{}': {e}", p.display());
+                return;
+            }
+        }
+    }
+    println!(
+        "mix-relay: FINAL dest={destination} delay_ms={wait_ms} bytes={}",
+        payload.len()
+    );
+}
+
 fn cmd_mix_relay(args: &[String]) {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
     let dk_path = get_flag(args, "--dk-file").unwrap_or_else(|| fail("missing --dk-file PATH"));
-    let bind_addr = get_flag(args, "--bind").unwrap_or_else(|| fail("missing --bind ADDR"));
+    let v2_mode = has_flag(args, "--v2");
+    if is_strategic_mode(args) && !v2_mode {
+        fail("STRATEGIC REFUSAL: --strategic-mode mandates mix-relay --v2 (STMIX2)");
+    }
+    let mc_dk_path = get_flag(args, "--mc-dk-file");
+    if v2_mode && mc_dk_path.is_none() {
+        fail("mix-relay --v2 requires --mc-dk-file PATH (Classic McEliece 8192128f)");
+    }
+    let epoch_ms: u64 = get_flag(args, "--epoch-ms")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --epoch-ms")))
+        .unwrap_or(0);
+    let mix2_epoch: u64 = get_flag(args, "--epoch")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --epoch")))
+        .unwrap_or(1);
+    let dp_max_dummies: usize = get_flag(args, "--dp-dummies")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --dp-dummies")))
+        .unwrap_or(0);
+    let dummy_targets: Vec<String> = get_flag(args, "--dummy-targets")
+        .map(|s| {
+            s.split(',')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let use_tor = has_flag(args, "--tor");
+    let bind_addr = if use_tor {
+        get_flag(args, "--bind")
+    } else {
+        Some(get_flag(args, "--bind").unwrap_or_else(|| fail("missing --bind ADDR (or pass --tor)")))
+    };
+    let quantum_opt: Option<usize> = get_flag(args, "--quantum").map(|s| {
+        let q: usize = s.parse().unwrap_or_else(|_| fail("bad --quantum"));
+        if !shaper::is_valid_quantum(q) {
+            fail("bad --quantum: must be 256, 496, 512, 994, or 1232");
+        }
+        q
+    });
+    let quantum = quantum_opt.unwrap_or(TOR_QUANTUM_SINGLE);
+    let require_cookie = has_flag(args, "--require-cookie")
+        || (policy::is_production_env() && use_tor && has_flag(args, "--onion-open-descriptor"));
+    let cookie_difficulty = parse_cookie_difficulty(args);
+    let framed_quantum: Option<usize> =
+        if use_tor || require_cookie || quantum_opt.is_some() {
+            Some(quantum)
+        } else {
+            None
+        };
+    let forward_cookie =
+        has_flag(args, "--forward-require-cookie") || (use_tor && require_cookie);
+    let forward_quantum =
+        has_flag(args, "--forward-quantum") || (!use_tor && framed_quantum.is_some());
+    let next_hop_auth_sk =
+        get_flag(args, "--next-hop-auth-sk-file").or_else(|| get_flag(args, "--onion-auth-sk-file"));
+
     let replay_db_opt = get_flag(args, "--replay-db");
-    if policy::is_production_env() && replay_db_opt.is_none() {
-        fail("PRODUCTION REFUSAL: mix-relay requires persistent --replay-db PATH under P2P_PRODUCTION=1");
+    if (policy::is_production_env() || is_strategic_mode(args)) && replay_db_opt.is_none() {
+        fail("PRODUCTION REFUSAL: mix-relay requires persistent --replay-db PATH under P2P_PRODUCTION=1 or --strategic-mode");
+    }
+    if is_strategic_mode(args) && !require_cookie {
+        fail("STRATEGIC REFUSAL: --strategic-mode requires --require-cookie on mix-relay");
     }
     let final_dir = get_flag(args, "--final-dir");
     let allow_loopback = has_flag(args, "--allow-loopback-hops");
-    let allowed_next_hops: Option<std::collections::HashSet<SocketAddr>> =
+    let allowed_next_hops: Option<AllowedMixNextHops> =
         get_flag(args, "--allowed-next-hops").map(|spec| {
-            let mut set = std::collections::HashSet::new();
+            let mut sas = std::collections::HashSet::new();
+            let mut onions = std::collections::HashSet::new();
             for item in spec.split(',') {
                 let t = item.trim();
                 if t.is_empty() {
                     continue;
                 }
-                let parsed: SocketAddr = t
-                    .parse()
-                    .unwrap_or_else(|_| fail("--allowed-next-hops requires IP:PORT entries"));
-                set.insert(canonicalize_socket_addr(parsed));
+                if let Ok(onion_ep) = parse_onion_v3_endpoint(t) {
+                    onions.insert(onion_ep);
+                } else {
+                    let parsed: SocketAddr = t.parse().unwrap_or_else(|_| {
+                        fail("--allowed-next-hops requires IP:PORT or V3.onion[:PORT] entries")
+                    });
+                    sas.insert(canonicalize_socket_addr(parsed));
+                }
             }
-            if set.is_empty() {
+            if sas.is_empty() && onions.is_empty() {
                 fail("--allowed-next-hops cannot be empty");
             }
-            set
+            AllowedMixNextHops { sas, onions }
         });
     let min_delay_ms: u32 = get_flag(args, "--min-delay-ms")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --min-delay-ms")))
@@ -7650,11 +8905,35 @@ fn cmd_mix_relay(args: &[String]) {
         destroyer_core::dtn_bundle::DtnMlKemKeypair::decapsulation_key_from_seed(&dk_seed)
             .unwrap_or_else(|e| fail(&format!("invalid mix decapsulation seed: {e:?}"))),
     );
+    let mc_sk_arc: Option<std::sync::Arc<Zeroizing<Vec<u8>>>> = mc_dk_path.map(|p| {
+        std::sync::Arc::new(
+            keystore::read_secret_hex_file(
+                &p,
+                destroyer_core::kex_combiner::MCELIECE8192128F_SK_LEN,
+            )
+            .unwrap_or_else(|e| fail(&format!("--mc-dk-file custody failure: {e:?}"))),
+        )
+    });
+    let batcher_opt = if v2_mode && epoch_ms > 0 {
+        Some(std::sync::Arc::new(tokio::sync::Mutex::new(
+            destroyer_core::mixnet::Stmix2EpochBatcher::new(
+                mix2_epoch,
+                0,
+                dp_max_dummies,
+                1.0,
+            ),
+        )))
+    } else {
+        None
+    };
+    let dummy_targets_arc = std::sync::Arc::new(dummy_targets);
     let cache = std::sync::Arc::new(tokio::sync::Mutex::new(load_mix_replay_cache(
         replay_db_opt.as_deref(),
     )));
     let replay_db_arc = replay_db_opt.map(std::sync::Arc::new);
     let allowed_arc = allowed_next_hops.map(std::sync::Arc::new);
+    let args_arc = std::sync::Arc::new(args.to_vec());
+    let next_sk_arc = next_hop_auth_sk.map(std::sync::Arc::new);
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -7664,16 +8943,29 @@ fn cmd_mix_relay(args: &[String]) {
     rt.block_on(async move {
         use std::io::Write as _;
         use std::sync::atomic::{AtomicU64, Ordering};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncReadExt;
 
-        let listener = tokio::net::TcpListener::bind(&bind_addr)
-            .await
-            .unwrap_or_else(|e| fail(&format!("mix-relay bind '{bind_addr}' failed: {e}")));
-        let local_addr = listener
-            .local_addr()
-            .unwrap_or_else(|e| fail(&format!("local_addr: {e}")));
-        println!("mix-relay: LISTENING {local_addr}");
-        let _ = std::io::stdout().flush();
+        let mut tcp_listener = None;
+        let mut tor_mux = None;
+        if use_tor {
+            let mux = spawn_tor_multi_responder(args, quantum, 90_000)
+                .await
+                .unwrap_or_else(|e| fail(&format!("mix-relay Tor listener failed: {e}")));
+            println!("mix-relay: LISTENING tor={}", mux.onion_addr);
+            let _ = std::io::stdout().flush();
+            tor_mux = Some(mux);
+        } else {
+            let bind_str = bind_addr.as_deref().expect("checked");
+            let listener = tokio::net::TcpListener::bind(bind_str)
+                .await
+                .unwrap_or_else(|e| fail(&format!("mix-relay bind '{bind_str}' failed: {e}")));
+            let local_addr = listener
+                .local_addr()
+                .unwrap_or_else(|e| fail(&format!("local_addr: {e}")));
+            println!("mix-relay: LISTENING {local_addr}");
+            let _ = std::io::stdout().flush();
+            tcp_listener = Some(listener);
+        }
 
         let start = std::time::Instant::now();
         let handled = std::sync::Arc::new(AtomicU64::new(0));
@@ -7690,39 +8982,82 @@ fn cmd_mix_relay(args: &[String]) {
             }
             tasks.retain(|h: &tokio::task::JoinHandle<()>| !h.is_finished());
 
-            let accept_res = if timeout_ms > 0 {
-                let rem = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
-                if rem.is_zero() {
-                    break;
-                }
-                tokio::select! {
-                    r = tokio::time::timeout(rem, listener.accept()) => match r {
-                        Ok(pair) => pair,
-                        Err(_) => break,
-                    },
-                    _ = done_notify.notified() => {
-                        if max_packets > 0 && handled.load(Ordering::Acquire) >= max_packets {
-                            break;
-                        }
-                        continue;
+            let next_stream: Option<Box<dyn AsyncDuplex>> = if let Some(ref mut mux) = tor_mux {
+                if timeout_ms > 0 {
+                    let rem = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
+                    if rem.is_zero() {
+                        break;
                     }
+                    tokio::select! {
+                        r = tokio::time::timeout(rem, mux.accept_rx.recv()) => match r {
+                            Ok(Some(s)) => Some(Box::new(s)),
+                            _ => break,
+                        },
+                        _ = done_notify.notified() => {
+                            if max_packets > 0 && handled.load(Ordering::Acquire) >= max_packets {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                } else {
+                    tokio::select! {
+                        r = mux.accept_rx.recv() => match r {
+                            Some(s) => Some(Box::new(s)),
+                            None => break,
+                        },
+                        _ = done_notify.notified() => {
+                            if max_packets > 0 && handled.load(Ordering::Acquire) >= max_packets {
+                                break;
+                            }
+                            continue;
+                        }
+                        _ = tokio::signal::ctrl_c() => break,
+                    }
+                }
+            } else if let Some(ref listener) = tcp_listener {
+                let accept_res = if timeout_ms > 0 {
+                    let rem = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
+                    if rem.is_zero() {
+                        break;
+                    }
+                    tokio::select! {
+                        r = tokio::time::timeout(rem, listener.accept()) => match r {
+                            Ok(pair) => pair,
+                            Err(_) => break,
+                        },
+                        _ = done_notify.notified() => {
+                            if max_packets > 0 && handled.load(Ordering::Acquire) >= max_packets {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                } else {
+                    tokio::select! {
+                        r = listener.accept() => r,
+                        _ = done_notify.notified() => {
+                            if max_packets > 0 && handled.load(Ordering::Acquire) >= max_packets {
+                                break;
+                            }
+                            continue;
+                        }
+                        _ = tokio::signal::ctrl_c() => break,
+                    }
+                };
+                match accept_res {
+                    Ok((sock, _)) => {
+                        let _ = sock.set_nodelay(true);
+                        Some(Box::new(sock))
+                    }
+                    Err(_) => continue,
                 }
             } else {
-                tokio::select! {
-                    r = listener.accept() => r,
-                    _ = done_notify.notified() => {
-                        if max_packets > 0 && handled.load(Ordering::Acquire) >= max_packets {
-                            break;
-                        }
-                        continue;
-                    }
-                    _ = tokio::signal::ctrl_c() => break,
-                }
+                break;
             };
 
-            let (mut sock, _) = match accept_res {
-                Ok(pair) => pair,
-                Err(_) => continue,
+            let Some(mut sock) = next_stream else {
+                break;
             };
             let Ok(permit) = worker_sem.clone().try_acquire_owned() else {
                 drop(sock);
@@ -7730,39 +9065,171 @@ fn cmd_mix_relay(args: &[String]) {
             };
 
             let dk_c = dk.clone();
+            let mc_sk_c = mc_sk_arc.clone();
+            let batcher_c = batcher_opt.clone();
             let cache_c = cache.clone();
             let replay_c = replay_db_arc.clone();
             let fd_clone = final_dir.clone();
             let allowed_c = allowed_arc.clone();
             let handled_c = handled.clone();
             let notify_c = done_notify.clone();
+            let args_c = args_arc.clone();
+            let next_sk_c = next_sk_arc.clone();
 
             tasks.push(tokio::spawn(async move {
                 let _permit = permit;
-                let mut buf = Zeroizing::new(vec![0u8; destroyer_core::mixnet::MIX_PACKET_BYTES]);
-                match tokio::time::timeout(Duration::from_secs(5), sock.read_exact(&mut buf)).await
-                {
-                    Ok(Ok(_)) => {}
-                    _ => return,
+                if require_cookie {
+                    let mut cookie_gate = StatelessCookieGate::new(120, 1024);
+                    if let Err(e) = stream_transport::stream_cookie_responder(
+                        &mut sock,
+                        &mut cookie_gate,
+                        stream_transport::STREAM_COOKIE_PEER_TAG,
+                        cookie_difficulty,
+                        quantum,
+                        Some(Duration::from_secs(if use_tor { 45 } else { 10 })),
+                    )
+                    .await
+                    {
+                        eprintln!("mix-relay: pre-KEX cookie rejected: {e:?}");
+                        return;
+                    }
                 }
+
+                let expected_pkt_bytes = if v2_mode {
+                    destroyer_core::mixnet::MIX2_PACKET_BYTES
+                } else {
+                    destroyer_core::mixnet::MIX_PACKET_BYTES
+                };
+                let buf_bytes = if let Some(q) = framed_quantum {
+                    let mut got_cells = 0usize;
+                    let total_cells = expected_pkt_bytes.div_ceil(q);
+                    match tokio::time::timeout(
+                        Duration::from_secs(if use_tor { 180 } else { 30 }),
+                        read_quantum_raw_packet(
+                            &mut sock,
+                            expected_pkt_bytes,
+                            q,
+                            Some(&mut got_cells),
+                        ),
+                    )
+                    .await
+                    {
+                        Ok(Ok(b)) => b,
+                        Ok(Err(e)) => {
+                            eprintln!(
+                                "mix-relay: quantum packet read error after {got_cells}/{total_cells} cells: {e}"
+                            );
+                            return;
+                        }
+                        Err(_) => {
+                            eprintln!(
+                                "mix-relay: quantum packet read timeout after {got_cells}/{total_cells} cells"
+                            );
+                            return;
+                        }
+                    }
+                } else {
+                    let mut buf = Zeroizing::new(vec![0u8; expected_pkt_bytes]);
+                    match tokio::time::timeout(Duration::from_secs(10), sock.read_exact(&mut buf))
+                        .await
+                    {
+                        Ok(Ok(_)) => buf.to_vec(),
+                        _ => return,
+                    }
+                };
                 drop(sock);
 
-                let buf_bytes = buf.to_vec();
-                drop(buf);
-                if buf_bytes.len() != destroyer_core::mixnet::MIX_PACKET_BYTES
-                    || &buf_bytes[..6] != destroyer_core::mixnet::MIX_MAGIC
-                {
+                let expected_magic = if v2_mode {
+                    destroyer_core::mixnet::MIX2_MAGIC
+                } else {
+                    destroyer_core::mixnet::MIX_MAGIC
+                };
+                if buf_bytes.len() != expected_pkt_bytes || &buf_bytes[..6] != expected_magic {
                     return;
                 }
-                let quick_digest: [u8; 48] = {
-                    use sha2::{Digest as _, Sha384};
-                    Sha384::digest(&buf_bytes[6..6 + MLKEM_CT]).into()
+                let Ok(quick_digest) = compute_mix_replay_digest(&buf_bytes) else {
+                    return;
                 };
                 {
                     let guard = cache_c.lock().await;
                     if guard.contains(&quick_digest) {
                         return;
                     }
+                }
+
+                if v2_mode {
+                    let dk_peel = dk_c.clone();
+                    let mc_peel = mc_sk_c.expect("checked mc_dk_file").clone();
+                    let buf_for_peel = buf_bytes.clone();
+                    let peel_res = tokio::task::spawn_blocking(move || {
+                        let guarded = Zeroizing::new(buf_for_peel);
+                        destroyer_core::mixnet::mix2_peel_hop_verified(&guarded, &dk_peel, &mc_peel)
+                    })
+                    .await;
+                    let Ok(Ok((verified_digest, outcome))) = peel_res else {
+                        eprintln!("mix-relay: mix2_peel_hop_verified failed");
+                        return;
+                    };
+                    {
+                        let mut guard = cache_c.lock().await;
+                        if !guard.insert_if_new(verified_digest) {
+                            return;
+                        }
+                    }
+                    if let Some(db_path) = replay_c {
+                        let wire_arc = buf_bytes;
+                        let db_res = tokio::task::spawn_blocking(move || {
+                            let guarded = Zeroizing::new(wire_arc);
+                            append_mix_replay_digest(Some(db_path.as_str()), &guarded)
+                        })
+                        .await;
+                        if !matches!(db_res, Ok(Ok(()))) {
+                            eprintln!("mix-relay: STMIX2 replay_db write failed");
+                            return;
+                        }
+                    }
+                    let prev = handled_c.fetch_add(1, Ordering::AcqRel);
+                    if max_packets > 0 && prev + 1 >= max_packets {
+                        notify_c.notify_one();
+                    }
+                    if let Some(ref b_arc) = batcher_c {
+                        let mut guard = b_arc.lock().await;
+                        if let Err(e) = guard.push_peeled(outcome) {
+                            eprintln!("mix-relay: STMIX2 epoch rejected packet: {e:?}");
+                        }
+                        return;
+                    }
+                    match outcome {
+                        destroyer_core::mixnet::Mix2PeelOutcome::Forward {
+                            next_hop,
+                            packet,
+                            ..
+                        } => {
+                            let allowed_ref = allowed_c.as_deref();
+                            let sk_ref = next_sk_c.as_ref().map(|s| s.as_str());
+                            forward_mix_hop(
+                                &args_c,
+                                &next_hop,
+                                &packet,
+                                allowed_ref,
+                                allow_loopback,
+                                min_delay_ms,
+                                sk_ref,
+                                quantum,
+                                forward_cookie,
+                                forward_quantum,
+                            )
+                            .await;
+                        }
+                        destroyer_core::mixnet::Mix2PeelOutcome::Final {
+                            destination,
+                            payload,
+                            ..
+                        } => {
+                            deliver_mix_final(fd_clone.as_deref(), &destination, &payload, min_delay_ms);
+                        }
+                    }
+                    return;
                 }
 
                 let dk_peel = dk_c.clone();
@@ -7773,6 +9240,7 @@ fn cmd_mix_relay(args: &[String]) {
                 })
                 .await;
                 let Ok(Ok((verified_digest, outcome))) = peel_res else {
+                    eprintln!("mix-relay: mix_peel_hop_verified failed");
                     return;
                 };
 
@@ -7814,56 +9282,21 @@ fn cmd_mix_relay(args: &[String]) {
                         packet,
                     } => {
                         let allowed_ref = allowed_c.as_deref();
-                        let Ok(target_sa) =
-                            validate_endpoint_socket_addr(&next_hop, allowed_ref, allow_loopback)
-                        else {
-                            eprintln!("mix-relay: SSRF/POLICY_DROP next_hop={next_hop}");
-                            return;
-                        };
                         let wait_ms = delay_ms.max(min_delay_ms);
-                        if wait_ms > 0 {
-                            tokio::time::sleep(Duration::from_millis(wait_ms as u64)).await;
-                        }
-                        match tokio::time::timeout(
-                            Duration::from_secs(5),
-                            tokio::net::TcpStream::connect(target_sa),
+                        let sk_ref = next_sk_c.as_ref().map(|s| s.as_str());
+                        forward_mix_hop(
+                            &args_c,
+                            &next_hop,
+                            &packet,
+                            allowed_ref,
+                            allow_loopback,
+                            wait_ms,
+                            sk_ref,
+                            quantum,
+                            forward_cookie,
+                            forward_quantum,
                         )
-                        .await
-                        {
-                            Ok(Ok(mut out_sock)) => {
-                                let write_ok =
-                                    tokio::time::timeout(Duration::from_secs(5), async {
-                                        out_sock.write_all(&packet).await?;
-                                        out_sock.flush().await?;
-                                        out_sock.shutdown().await?;
-                                        Ok::<(), std::io::Error>(())
-                                    })
-                                    .await;
-                                match write_ok {
-                                    Ok(Ok(())) => {
-                                        println!(
-                                            "mix-relay: FORWARD next={target_sa} delay_ms={wait_ms}"
-                                        );
-                                    }
-                                    Ok(Err(e)) => {
-                                        eprintln!("mix-relay: FORWARD_ERR next={target_sa} io={e}");
-                                    }
-                                    Err(_) => {
-                                        eprintln!(
-                                            "mix-relay: FORWARD_ERR next={target_sa} timeout"
-                                        );
-                                    }
-                                }
-                            }
-                            Ok(Err(e)) => {
-                                eprintln!("mix-relay: FORWARD_ERR next={target_sa} connect={e}");
-                            }
-                            Err(_) => {
-                                eprintln!(
-                                    "mix-relay: FORWARD_ERR next={target_sa} connect_timeout"
-                                );
-                            }
-                        }
+                        .await;
                     }
                     destroyer_core::mixnet::MixPeelOutcome::Final {
                         delay_ms,
@@ -7874,38 +9307,7 @@ fn cmd_mix_relay(args: &[String]) {
                         if wait_ms > 0 {
                             tokio::time::sleep(Duration::from_millis(wait_ms as u64)).await;
                         }
-                        if let Some(ref dir) = fd_clone {
-                            let mut rnd = [0u8; 8];
-                            if getrandom::fill(&mut rnd).is_err() {
-                                eprintln!("mix-relay: CSPRNG failure writing final delivery");
-                                return;
-                            }
-                            let p = std::path::Path::new(dir)
-                                .join(format!("mix_{}.bin", hex_of(&rnd).trim()));
-                            let mut opts = std::fs::OpenOptions::new();
-                            opts.write(true).create_new(true);
-                            #[cfg(unix)]
-                            {
-                                use std::os::unix::fs::OpenOptionsExt;
-                                opts.mode(0o600);
-                            }
-                            match opts.open(&p) {
-                                Ok(mut f) => {
-                                    if let Err(e) = f.write_all(&payload).and_then(|_| f.sync_all()) {
-                                        eprintln!("mix-relay: FINAL write/sync failed for '{}': {e}", p.display());
-                                        return;
-                                    }
-                                }
-                                Err(e) => {
-                                    eprintln!("mix-relay: FINAL open failed for '{}': {e}", p.display());
-                                    return;
-                                }
-                            }
-                        }
-                        println!(
-                            "mix-relay: FINAL dest={destination} delay_ms={wait_ms} bytes={}",
-                            payload.len()
-                        );
+                        deliver_mix_final(fd_clone.as_deref(), &destination, &payload, wait_ms);
                     }
                 }
             }));
@@ -7914,39 +9316,390 @@ fn cmd_mix_relay(args: &[String]) {
         for h in tasks {
             let _ = h.await;
         }
+        if let Some(b_arc) = batcher_opt {
+            tokio::time::sleep(Duration::from_millis(epoch_ms)).await;
+            let mut guard = b_arc.lock().await;
+            if let Ok((st, fwd, fin)) = guard.flush_batch(&dummy_targets_arc) {
+                match st {
+                    destroyer_core::mixnet::EpochFlushStatus::BlendingAttackAbort {
+                        missing_probes,
+                    } => {
+                        eprintln!("mix-relay: STMIX2 EPOCH_ABORT missing_probes={missing_probes}");
+                    }
+                    destroyer_core::mixnet::EpochFlushStatus::Clean {
+                        forwarded,
+                        delivered,
+                        dp_dummies_added,
+                    } => {
+                        println!(
+                            "mix-relay: STMIX2_EPOCH_FLUSH forwarded={forwarded} delivered={delivered} dp_dummies={dp_dummies_added}"
+                        );
+                        let allowed_ref = allowed_arc.as_deref();
+                        let sk_ref = next_sk_arc.as_ref().map(|s| s.as_str());
+                        for (next_hop, pkt) in fwd {
+                            forward_mix_hop(
+                                &args_arc,
+                                &next_hop,
+                                &pkt,
+                                allowed_ref,
+                                allow_loopback,
+                                min_delay_ms,
+                                sk_ref,
+                                quantum,
+                                forward_cookie,
+                                forward_quantum,
+                            )
+                            .await;
+                        }
+                        for (dest, pl) in fin {
+                            deliver_mix_final(final_dir.as_deref(), &dest, &pl, min_delay_ms);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(mux) = tor_mux {
+            mux.shutdown_graceful().await;
+        }
     });
+}
+
+fn cmd_mix_send(args: &[String]) {
+    reject_forbidden_cli(args);
+    let _ = harden_process_checked(args);
+    let use_tor = has_flag(args, "--tor");
+    let route_spec = get_flag(args, "--route").unwrap_or_else(|| fail("missing --route SPEC"));
+    let entry_raw = get_flag(args, "--entry").unwrap_or_else(|| fail("missing --entry ADDR"));
+    let allow_loopback = has_flag(args, "--allow-loopback-hops");
+    let delay_mean_ms: u64 = get_flag(args, "--delay-mean-ms")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --delay-mean-ms")))
+        .unwrap_or(150);
+    let quantum_opt: Option<usize> = get_flag(args, "--quantum").map(|s| {
+        let q: usize = s.parse().unwrap_or_else(|_| fail("bad --quantum"));
+        if !shaper::is_valid_quantum(q) {
+            fail("bad --quantum: must be 256, 496, 512, 994, or 1232");
+        }
+        q
+    });
+    let quantum = quantum_opt.unwrap_or(TOR_QUANTUM_SINGLE);
+    let require_cookie = has_flag(args, "--require-cookie");
+    let framed_quantum: Option<usize> =
+        if use_tor || require_cookie || quantum_opt.is_some() {
+            Some(quantum)
+        } else {
+            None
+        };
+    let tor_circuits: usize = get_flag(args, "--tor-circuits")
+        .map(|s| {
+            let n: usize = s.parse().unwrap_or_else(|_| fail("bad --tor-circuits"));
+            if !(1..=4).contains(&n) {
+                fail("bad --tor-circuits: must be 1..=4");
+            }
+            n
+        })
+        .unwrap_or(1);
+    let timeout_ms: u64 = get_flag(args, "--timeout-ms")
+        .map(|s| s.parse().unwrap_or_else(|_| fail("bad --timeout-ms")))
+        .unwrap_or(if use_tor { 90_000 } else { 10_000 })
+        .max(100);
+
+    let entry_target = if use_tor {
+        parse_onion_v3_endpoint(&entry_raw)
+            .unwrap_or_else(|e| fail(&format!("mix-send --tor bad --entry '{entry_raw}': {e}")))
+    } else if parse_onion_v3_endpoint(&entry_raw).is_ok() {
+        fail("mix-send: .onion --entry requires --tor");
+    } else {
+        validate_endpoint_socket_addr(&entry_raw, None, allow_loopback)
+            .unwrap_or_else(|e| fail(&format!("mix-send REFUSED --entry '{entry_raw}': {e}")))
+            .to_string()
+    };
+
+    let v2_mode = has_flag(args, "--v2");
+    if is_strategic_mode(args) && (!v2_mode || !require_cookie || !use_tor || tor_circuits != 1) {
+        fail("STRATEGIC REFUSAL: mix-send under --strategic-mode mandates --v2 --tor --tor-circuits 1 --require-cookie");
+    }
+    let max_pl = if v2_mode {
+        destroyer_core::mixnet::MIX2_MAX_PAYLOAD_BYTES
+    } else {
+        destroyer_core::mixnet::MIX_MAX_PAYLOAD_BYTES
+    };
+    let raw_payload: Zeroizing<Vec<u8>> = if let Some(in_path) = get_flag(args, "--in") {
+        ensure_non_symlink_regular_input(&in_path, "--in");
+        let meta = std::fs::metadata(&in_path).unwrap_or_else(|e| fail(&format!("stat --in: {e}")));
+        if meta.len() > max_pl as u64 {
+            fail("--in exceeds mix max payload size");
+        }
+        Zeroizing::new(std::fs::read(&in_path).unwrap_or_else(|e| fail(&format!("read --in: {e}"))))
+    } else if let Some(msg) = get_flag(args, "--msg") {
+        Zeroizing::new(msg.into_bytes())
+    } else {
+        fail("mix-send requires either --msg TEXT or --in PATH");
+    };
+
+    let mut dtn_bid: Option<String> = None;
+    let payload: Zeroizing<Vec<u8>> = if let Some(ek_path) = get_flag(args, "--dtn-recipient-ek-file")
+    {
+        let signer = load_auth_signing_key_from_args(args);
+        let src_eid = get_flag(args, "--dtn-src-eid").unwrap_or_else(|| "dtn://mix/anon".to_string());
+        let dst_eid = get_flag(args, "--dtn-dst-eid").unwrap_or_else(|| "dtn://dest/drop".to_string());
+        if v2_mode && has_flag(args, "--dtn-v2") {
+            let hqc_ek_path = get_flag(args, "--dtn-recipient-hqc-ek-file")
+                .unwrap_or_else(|| fail("mix-send --dtn-v2 requires --dtn-recipient-hqc-ek-file"));
+            let slh_sk_path = get_flag(args, "--slh-sk-file")
+                .unwrap_or_else(|| fail("mix-send --dtn-v2 requires --slh-sk-file"));
+            ensure_non_symlink_regular_input(&ek_path, "--dtn-recipient-ek-file");
+            ensure_non_symlink_regular_input(&hqc_ek_path, "--dtn-recipient-hqc-ek-file");
+            let ml_ek = decode_hex(
+                &std::fs::read_to_string(&ek_path)
+                    .unwrap_or_else(|e| fail(&format!("unreadable --dtn-recipient-ek-file: {e}"))),
+            )
+            .unwrap_or_else(|_| fail("invalid hex in --dtn-recipient-ek-file"));
+            let hqc_ek = decode_hex(
+                &std::fs::read_to_string(&hqc_ek_path).unwrap_or_else(|e| {
+                    fail(&format!("unreadable --dtn-recipient-hqc-ek-file: {e}"))
+                }),
+            )
+            .unwrap_or_else(|_| fail("invalid hex in --dtn-recipient-hqc-ek-file"));
+            let slh_raw = keystore::read_secret_hex_file(
+                &slh_sk_path,
+                destroyer_core::auth::SLHDSA256S_SK,
+            )
+            .unwrap_or_else(|e| fail(&format!("--slh-sk-file custody failure: {e:?}")));
+            let slh_sk = destroyer_core::auth::SlhDsa256sSigningKey::from_bytes(&slh_raw)
+                .unwrap_or_else(|e| fail(&format!("invalid SLH-DSA key: {e:?}")));
+            let psk_locked = get_flag(args, "--psk-file").map(|p| {
+                keystore::read_key_file(&p)
+                    .unwrap_or_else(|e| fail(&format!("--psk-file custody: {e:?}")))
+            });
+            let mut rnd_seq = [0u8; 8];
+            let _ = getrandom::fill(&mut rnd_seq);
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let b = destroyer_core::dtn_bundle::DtnBundle::new_plaintext(
+                &src_eid,
+                &dst_eid,
+                &src_eid,
+                now_ms,
+                u64::from_le_bytes(rnd_seq),
+                destroyer_core::dtn_bundle::DEFAULT_BUNDLE_LIFETIME_MS,
+                destroyer_core::dtn_bundle::DEFAULT_HOP_LIMIT,
+                &raw_payload,
+            )
+            .unwrap_or_else(|e| fail(&format!("mix-send BP7AN2 init failed: {e:?}")));
+            let bid = b.bundle_id();
+            let bp7an2 = b
+                .seal_anonymous_v2(
+                    &ml_ek,
+                    &hqc_ek,
+                    &signer,
+                    &slh_sk,
+                    psk_locked.as_ref().map(|l| l.as_bytes().as_slice()),
+                    None,
+                )
+                .unwrap_or_else(|e| fail(&format!("mix-send BP7AN2 seal failed: {e:?}")));
+            dtn_bid = Some(bid);
+            Zeroizing::new(bp7an2)
+        } else {
+            let bucket_bytes_opt: Option<usize> = get_flag(args, "--dtn-bucket-bytes")
+                .map(|s| s.parse().unwrap_or_else(|_| fail("bad --dtn-bucket-bytes")));
+            let (bid, bp7an1) = build_anonymous_bp7an1_bytes(
+                &ek_path,
+                &src_eid,
+                &dst_eid,
+                &signer,
+                &raw_payload,
+                bucket_bytes_opt,
+            )
+            .unwrap_or_else(|e| fail(&format!("mix-send BP7AN1 sealing failed: {e}")));
+            if bp7an1.len() > max_pl {
+                fail(&format!(
+                    "mix-send BP7AN1 bundle ({} B) exceeds mix max payload ({max_pl} B)",
+                    bp7an1.len(),
+                ));
+            }
+            dtn_bid = Some(bid);
+            Zeroizing::new(bp7an1)
+        }
+    } else {
+        raw_payload
+    };
+
+    let (wire, hop_count) = if v2_mode {
+        let epoch: u64 = get_flag(args, "--epoch")
+            .map(|s| s.parse().unwrap_or_else(|_| fail("bad --epoch")))
+            .unwrap_or(1);
+        let hops = parse_mix2_route_hops(&route_spec, epoch);
+        let w = Zeroizing::new(
+            destroyer_core::mixnet::mix2_seal_onion(&hops, &payload)
+                .unwrap_or_else(|e| fail(&format!("mix-send --v2 seal failed: {e:?}"))),
+        );
+        (w, hops.len())
+    } else {
+        let mut hops = Vec::new();
+        for entry in route_spec.split(',') {
+            let Some((ek_path, next_hop)) = entry.trim().split_once('@') else {
+                fail("bad --route entry (expected EK_PATH@NEXT_HOP)");
+            };
+            if ek_path.is_empty()
+                || next_hop.is_empty()
+                || next_hop.len() > destroyer_core::mixnet::MIX_MAX_NEXT_HOP_LEN
+            {
+                fail("bad --route hop path or next_hop length");
+            }
+            ensure_non_symlink_regular_input(ek_path, "--route");
+            let ek_hex = std::fs::read_to_string(ek_path)
+                .unwrap_or_else(|e| fail(&format!("unreadable hop EK '{ek_path}': {e}")));
+            let ek_vec = decode_hex(&ek_hex).unwrap_or_else(|_| fail("invalid hex in hop EK"));
+            let node_ek: [u8; destroyer_core::kem::MLKEM_PK] = ek_vec
+                .try_into()
+                .unwrap_or_else(|_| fail("hop EK must be exact 1568B ML-KEM-1024"));
+            hops.push(destroyer_core::mixnet::MixRouteHop {
+                node_ek,
+                next_hop: next_hop.to_string(),
+                delay_ms: sample_exp_delay_ms(delay_mean_ms),
+            });
+        }
+        let w = Zeroizing::new(
+            destroyer_core::mixnet::mix_seal_onion(&hops, &payload)
+                .unwrap_or_else(|e| fail(&format!("mix-send seal failed: {e:?}"))),
+        );
+        (w, hops.len())
+    };
+    let wire_len = wire.len();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|_| fail("tokio runtime unavailable"));
+
+    let entry_for_rt = entry_target.clone();
+    rt.block_on(async move {
+        use tokio::io::AsyncWriteExt;
+
+        let io_timeout = Duration::from_millis(timeout_ms);
+        if use_tor {
+            let (mut stream, mut child) = spawn_tor_initiator_pipe(
+                args,
+                &entry_for_rt,
+                None,
+                quantum,
+                tor_circuits,
+                timeout_ms,
+                true,
+            )
+            .await
+            .unwrap_or_else(|e| fail(&format!("mix-send Tor connect failed: {e}")));
+
+            if require_cookie {
+                stream_transport::stream_cookie_initiator(&mut stream, quantum, Some(io_timeout))
+                    .await
+                    .unwrap_or_else(|e| fail(&format!("mix-send pre-KEX cookie failed: {e:?}")));
+            }
+            tokio::time::timeout(io_timeout, async {
+                write_quantum_raw_packet(&mut stream, &wire, quantum).await?;
+                stream.flush().await?;
+                stream.shutdown().await?;
+                Ok::<(), std::io::Error>(())
+            })
+            .await
+            .unwrap_or_else(|_| fail("mix-send Tor write timed out"))
+            .unwrap_or_else(|e| fail(&format!("mix-send Tor write failed: {e}")));
+            drop(stream);
+            let _ = tokio::time::timeout(Duration::from_secs(95), child.wait()).await;
+        } else {
+            let mut sock =
+                tokio::time::timeout(io_timeout, tokio::net::TcpStream::connect(&entry_for_rt))
+                    .await
+                    .unwrap_or_else(|_| fail("mix-send TCP connect timed out"))
+                    .unwrap_or_else(|e| fail(&format!("mix-send TCP connect failed: {e}")));
+            let _ = sock.set_nodelay(true);
+            if require_cookie {
+                stream_transport::stream_cookie_initiator(&mut sock, quantum, Some(io_timeout))
+                    .await
+                    .unwrap_or_else(|e| fail(&format!("mix-send pre-KEX cookie failed: {e:?}")));
+            }
+            tokio::time::timeout(io_timeout, async {
+                if let Some(q) = framed_quantum {
+                    write_quantum_raw_packet(&mut sock, &wire, q).await?;
+                } else {
+                    sock.write_all(&wire).await?;
+                }
+                sock.flush().await?;
+                sock.shutdown().await?;
+                Ok::<(), std::io::Error>(())
+            })
+            .await
+            .unwrap_or_else(|_| fail("mix-send TCP write timed out"))
+            .unwrap_or_else(|e| fail(&format!("mix-send TCP write failed: {e}")));
+        }
+    });
+
+    if let Some(bid) = dtn_bid {
+        println!(
+            "mix-send: SUCCESS entry={entry_target} hops={hop_count} bytes={wire_len} dtn_anon=true bid={bid}"
+        );
+    } else {
+        println!(
+            "mix-send: SUCCESS entry={entry_target} hops={hop_count} bytes={wire_len} dtn_anon=false"
+        );
+    }
 }
 
 fn cmd_pir_query(args: &[String]) {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
+    let byzantine_mode = has_flag(args, "--byzantine");
     let num_records: usize = get_flag(args, "--records")
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| fail("missing or bad --records N"));
-    let target_index: usize = get_flag(args, "--index")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or_else(|| fail("missing or bad --index I"));
+    let dummy_mode = has_flag(args, "--dummy");
+    let target_index: usize = if dummy_mode {
+        0
+    } else {
+        get_flag(args, "--index")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| fail("missing or bad --index I"))
+    };
     let servers: usize = get_flag(args, "--servers")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --servers")))
-        .unwrap_or(2);
+        .unwrap_or(if byzantine_mode { 5 } else { 2 });
     let out_prefix =
         get_flag(args, "--out-prefix").unwrap_or_else(|| fail("missing --out-prefix PATH"));
 
-    let shares = destroyer_core::pir::pir_generate_queries(num_records, target_index, servers)
-        .unwrap_or_else(|e| fail(&format!("pir-query failed: {e:?}")));
+    let shares = if byzantine_mode {
+        let threshold: usize = get_flag(args, "--threshold")
+            .map(|s| s.parse().unwrap_or_else(|_| fail("bad --threshold")))
+            .unwrap_or_else(|| if servers >= 5 { 3 } else { 1 });
+        destroyer_core::pir_byzantine::pir2_generate_queries(
+            num_records,
+            target_index,
+            servers,
+            threshold,
+        )
+        .unwrap_or_else(|e| fail(&format!("pir-query --byzantine failed: {e:?}")))
+    } else {
+        destroyer_core::pir::pir_generate_queries(num_records, target_index, servers)
+            .unwrap_or_else(|e| fail(&format!("pir-query failed: {e:?}")))
+    };
     for (idx, q) in shares.iter().enumerate() {
         let p = format!("{out_prefix}.{idx}.pirq");
         write_exclusive_regular_file(&p, q, "--out-prefix");
     }
     println!(
-        "pir-query: SUCCESS records={num_records} index={target_index} servers={servers} prefix={out_prefix}"
+        "pir-query: SUCCESS byzantine={byzantine_mode} records={num_records} index={target_index} servers={servers} prefix={out_prefix}"
     );
 }
 
 fn cmd_pir_serve(args: &[String]) {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
+    let byzantine_mode = has_flag(args, "--byzantine");
     let store_path = get_flag(args, "--store").unwrap_or_else(|| fail("missing --store PATH"));
+    if is_strategic_mode(args) && (!byzantine_mode || !has_flag(args, "--require-cookie")) {
+        fail("STRATEGIC REFUSAL: pir-server under --strategic-mode mandates --byzantine --require-cookie --psk-file");
+    }
     let record_bytes: usize = get_flag(args, "--record-bytes")
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| fail("missing or bad --record-bytes B"));
@@ -7962,8 +9715,15 @@ fn cmd_pir_serve(args: &[String]) {
     }
     let store = std::fs::read(&store_path).unwrap_or_else(|e| fail(&format!("read --store: {e}")));
     let query = std::fs::read(&query_path).unwrap_or_else(|e| fail(&format!("read --query: {e}")));
-    let reply = destroyer_core::pir::pir_eval_store(&store, record_bytes, &query)
-        .unwrap_or_else(|e| fail(&format!("pir-serve failed: {e:?}")));
+    let reply = if query.starts_with(destroyer_core::pir_byzantine::PIR2_QUERY_MAGIC) {
+        destroyer_core::pir_byzantine::pir2_eval_store(&store, record_bytes, &query)
+            .unwrap_or_else(|e| fail(&format!("pir-serve PIRQ2 failed: {e:?}")))
+    } else if byzantine_mode {
+        fail("pir-serve --byzantine REFUSED legacy XOR PIRQ1 query");
+    } else {
+        destroyer_core::pir::pir_eval_store(&store, record_bytes, &query)
+            .unwrap_or_else(|e| fail(&format!("pir-serve failed: {e:?}")))
+    };
     write_exclusive_regular_file(&out_path, &reply, "--out");
     println!("pir-serve: SUCCESS record_bytes={record_bytes} out={out_path}");
 }
@@ -7971,6 +9731,7 @@ fn cmd_pir_serve(args: &[String]) {
 fn cmd_pir_recover(args: &[String]) {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
+    let byzantine_mode = has_flag(args, "--byzantine");
     let in_spec = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH1,PATH2"));
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
     let mut replies = Vec::new();
@@ -7982,6 +9743,23 @@ fn cmd_pir_recover(args: &[String]) {
             fail("--in PIR reply exceeds 2 MiB cap");
         }
         replies.push(std::fs::read(p).unwrap_or_else(|e| fail(&format!("read --in '{p}': {e}"))));
+    }
+    if byzantine_mode
+        || replies
+            .first()
+            .is_some_and(|r| r.starts_with(destroyer_core::pir_byzantine::PIR2_REPLY_MAGIC))
+    {
+        let res = destroyer_core::pir_byzantine::pir2_recover_byzantine(&replies)
+            .unwrap_or_else(|e| fail(&format!("pir-recover --byzantine failed: {e:?}")));
+        write_exclusive_regular_file(&out_path, &res.record, "--out");
+        println!(
+            "pir-recover: SUCCESS byzantine=true honest={} used={} corrupt={:?} bytes={} out={out_path}",
+            res.honest_count,
+            res.responses_used,
+            res.corrupt_servers,
+            res.record.len()
+        );
+        return;
     }
     let rec = destroyer_core::pir::pir_recover(&replies)
         .unwrap_or_else(|e| fail(&format!("pir-recover failed: {e:?}")));
@@ -8080,6 +9858,18 @@ fn cmd_pir_pack(args: &[String]) {
             }
         }
         entries.sort();
+        if has_flag(args, "--ring") {
+            let max_rec: usize = get_flag(args, "--max-records")
+                .map(|s| s.parse().unwrap_or_else(|_| fail("bad --max-records")))
+                .unwrap_or(256);
+            if max_rec == 0 {
+                fail("--max-records must be >= 1");
+            }
+            if entries.len() > max_rec {
+                let drop_n = entries.len() - max_rec;
+                entries.drain(..drop_n);
+            }
+        }
         for p in entries {
             input_paths.push(p.to_string_lossy().into_owned());
         }
@@ -8229,11 +10019,33 @@ async fn read_encrypted_pir_blob<R: tokio::io::AsyncRead + Unpin>(
 fn cmd_pir_server(args: &[String]) {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
+    let byzantine_mode = has_flag(args, "--byzantine");
     let store_path = get_flag(args, "--store").unwrap_or_else(|| fail("missing --store PATH"));
+    if is_strategic_mode(args) && (!byzantine_mode || !has_flag(args, "--require-cookie")) {
+        fail("STRATEGIC REFUSAL: pir-server under --strategic-mode mandates --byzantine --require-cookie --psk-file");
+    }
     let record_bytes: usize = get_flag(args, "--record-bytes")
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| fail("missing or bad --record-bytes B"));
-    let bind_addr = get_flag(args, "--bind").unwrap_or_else(|| fail("missing --bind ADDR"));
+    let use_tor = has_flag(args, "--tor");
+    let bind_addr = if use_tor {
+        get_flag(args, "--bind")
+    } else {
+        Some(get_flag(args, "--bind").unwrap_or_else(|| fail("missing --bind ADDR (or pass --tor)")))
+    };
+    let quantum_opt: Option<usize> = get_flag(args, "--quantum").map(|s| {
+        let q: usize = s.parse().unwrap_or_else(|_| fail("bad --quantum"));
+        if !shaper::is_valid_quantum(q) {
+            fail("bad --quantum: must be 256, 496, 512, 994, or 1232");
+        }
+        q
+    });
+    let quantum = quantum_opt.unwrap_or(TOR_QUANTUM_SINGLE);
+    let require_cookie = has_flag(args, "--require-cookie")
+        || (policy::is_production_env() && use_tor && has_flag(args, "--onion-open-descriptor"));
+    let cookie_difficulty = parse_cookie_difficulty(args);
+    let use_quantum = use_tor || require_cookie || quantum_opt.is_some();
+
     let max_requests: u64 = get_flag(args, "--max-requests")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --max-requests")))
         .unwrap_or(0);
@@ -8241,7 +10053,13 @@ fn cmd_pir_server(args: &[String]) {
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --timeout-ms")))
         .unwrap_or(0);
     let psk_opt = get_flag(args, "--psk-file");
-    if policy::is_production_env() && psk_opt.is_none() {
+    if use_tor && psk_opt.is_none() {
+        fail("pir-server --tor requires --psk-file + ML-DSA-87 mutual auth (zero unencrypted Tor PIR)");
+    }
+    if quantum_opt.is_some() && psk_opt.is_none() {
+        fail("pir-server --quantum requires --psk-file + ML-DSA-87 mutual auth");
+    }
+    if (policy::is_production_env() || is_strategic_mode(args)) && psk_opt.is_none() {
         fail("PRODUCTION REFUSAL: pir-server requires --psk-file + ML-DSA-87 mutual auth (encrypted PIR channel)");
     }
     let encrypted_auth = psk_opt.map(|psk_path| {
@@ -8284,14 +10102,27 @@ fn cmd_pir_server(args: &[String]) {
         use std::io::Write as _;
         use tokio::io::AsyncWriteExt;
 
-        let listener = tokio::net::TcpListener::bind(&bind_addr)
-            .await
-            .unwrap_or_else(|e| fail(&format!("pir-server bind '{bind_addr}' failed: {e}")));
-        let local_addr = listener
-            .local_addr()
-            .unwrap_or_else(|e| fail(&format!("local_addr: {e}")));
-        println!("pir-server: LISTENING {local_addr}");
-        let _ = std::io::stdout().flush();
+        let mut tcp_listener = None;
+        let mut tor_mux = None;
+        if use_tor {
+            let mux = spawn_tor_multi_responder(args, quantum, 90_000)
+                .await
+                .unwrap_or_else(|e| fail(&format!("pir-server Tor listener failed: {e}")));
+            println!("pir-server: LISTENING tor={}", mux.onion_addr);
+            let _ = std::io::stdout().flush();
+            tor_mux = Some(mux);
+        } else {
+            let bind_str = bind_addr.as_deref().expect("checked");
+            let listener = tokio::net::TcpListener::bind(bind_str)
+                .await
+                .unwrap_or_else(|e| fail(&format!("pir-server bind '{bind_str}' failed: {e}")));
+            let local_addr = listener
+                .local_addr()
+                .unwrap_or_else(|e| fail(&format!("local_addr: {e}")));
+            println!("pir-server: LISTENING {local_addr}");
+            let _ = std::io::stdout().flush();
+            tcp_listener = Some(listener);
+        }
 
         let start = std::time::Instant::now();
         let handled = std::rc::Rc::new(std::cell::Cell::new(0u64));
@@ -8323,7 +10154,7 @@ fn cmd_pir_server(args: &[String]) {
             let budget_saturated =
                 max_requests > 0 && handled.get().saturating_add(in_flight.get()) >= max_requests;
 
-            let accept_res = if budget_saturated {
+            let next_stream: Option<Box<dyn AsyncDuplex>> = if budget_saturated {
                 if timeout_ms > 0 {
                     let rem = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
                     if rem.is_zero() {
@@ -8342,39 +10173,82 @@ fn cmd_pir_server(args: &[String]) {
                     }
                 }
                 continue;
-            } else if timeout_ms > 0 {
-                let rem = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
-                if rem.is_zero() {
-                    break;
-                }
-                tokio::select! {
-                    r = tokio::time::timeout(rem, listener.accept()) => match r {
-                        Ok(pair) => pair,
-                        Err(_) => break,
-                    },
-                    _ = done_notify.notified() => {
-                        if max_requests > 0 && handled.get() >= max_requests {
-                            break;
-                        }
-                        continue;
+            } else if let Some(ref mut mux) = tor_mux {
+                if timeout_ms > 0 {
+                    let rem = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
+                    if rem.is_zero() {
+                        break;
                     }
+                    tokio::select! {
+                        r = tokio::time::timeout(rem, mux.accept_rx.recv()) => match r {
+                            Ok(Some(s)) => Some(Box::new(s)),
+                            _ => break,
+                        },
+                        _ = done_notify.notified() => {
+                            if max_requests > 0 && handled.get() >= max_requests {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                } else {
+                    tokio::select! {
+                        r = mux.accept_rx.recv() => match r {
+                            Some(s) => Some(Box::new(s)),
+                            None => break,
+                        },
+                        _ = done_notify.notified() => {
+                            if max_requests > 0 && handled.get() >= max_requests {
+                                break;
+                            }
+                            continue;
+                        }
+                        _ = tokio::signal::ctrl_c() => break,
+                    }
+                }
+            } else if let Some(ref listener) = tcp_listener {
+                let accept_res = if timeout_ms > 0 {
+                    let rem = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
+                    if rem.is_zero() {
+                        break;
+                    }
+                    tokio::select! {
+                        r = tokio::time::timeout(rem, listener.accept()) => match r {
+                            Ok(pair) => pair,
+                            Err(_) => break,
+                        },
+                        _ = done_notify.notified() => {
+                            if max_requests > 0 && handled.get() >= max_requests {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                } else {
+                    tokio::select! {
+                        r = listener.accept() => r,
+                        _ = done_notify.notified() => {
+                            if max_requests > 0 && handled.get() >= max_requests {
+                                break;
+                            }
+                            continue;
+                        }
+                        _ = tokio::signal::ctrl_c() => break,
+                    }
+                };
+                match accept_res {
+                    Ok((sock, _)) => {
+                        let _ = sock.set_nodelay(true);
+                        Some(Box::new(sock))
+                    }
+                    Err(_) => continue,
                 }
             } else {
-                tokio::select! {
-                    r = listener.accept() => r,
-                    _ = done_notify.notified() => {
-                        if max_requests > 0 && handled.get() >= max_requests {
-                            break;
-                        }
-                        continue;
-                    }
-                    _ = tokio::signal::ctrl_c() => break,
-                }
+                break;
             };
 
-            let (mut sock, _) = match accept_res {
-                Ok(pair) => pair,
-                Err(_) => continue,
+            let Some(mut sock) = next_stream else {
+                break;
             };
             let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
                 drop(sock);
@@ -8393,15 +10267,33 @@ fn cmd_pir_server(args: &[String]) {
             tasks.push(tokio::task::spawn_local(async move {
                 let _permit = permit;
                 let _flight_guard = flight_guard;
+
+                if require_cookie {
+                    let mut cookie_gate = StatelessCookieGate::new(120, 1024);
+                    if let Err(e) = stream_transport::stream_cookie_responder(
+                        &mut sock,
+                        &mut cookie_gate,
+                        stream_transport::STREAM_COOKIE_PEER_TAG,
+                        cookie_difficulty,
+                        quantum,
+                        Some(Duration::from_secs(if use_tor { 45 } else { 15 })),
+                    )
+                    .await
+                    {
+                        eprintln!("pir-server: connection dropped at pre-KEX cookie gate: {e:?}");
+                        return;
+                    }
+                }
+
                 let (query, fk_opt) = if let Some((psk, expected_peer_pk, signer_rc)) = auth_c {
                     let kex_cfg = stream_transport::PacedKexConfig {
-                        quantum: TOR_QUANTUM_SINGLE,
+                        quantum,
                         tamaraw_l: 1,
                         cell_interval: Duration::from_millis(1),
                         poisson: false,
-                        deadline: Some(Duration::from_secs(10)),
+                        deadline: Some(Duration::from_secs(if use_tor { 60 } else { 10 })),
                     };
-                    let Ok(keys) = stream_transport::in_stream_kex_paced_responder_ref(
+                    let keys = match stream_transport::in_stream_kex_paced_responder_ref(
                         &mut sock,
                         &signer_rc,
                         psk,
@@ -8409,37 +10301,81 @@ fn cmd_pir_server(args: &[String]) {
                         kex_cfg,
                     )
                     .await
-                    else {
-                        return;
+                    {
+                        Ok(k) => k,
+                        Err(e) => {
+                            eprintln!("pir-server: connection dropped at KEX: {e:?}");
+                            return;
+                        }
                     };
                     let fk = FrameKey::from_slice(keys.frame_key.as_bytes());
-                    let Ok(Ok(q)) = tokio::time::timeout(
-                        Duration::from_secs(5),
-                        read_encrypted_pir_blob(&mut sock, &fk, DIR_SEND, 1_048_576),
-                    )
-                    .await
-                    else {
-                        return;
+                    let read_res = if use_quantum {
+                        tokio::time::timeout(
+                            Duration::from_secs(if use_tor { 45 } else { 10 }),
+                            read_quantum_encrypted_blob(
+                                &mut sock,
+                                &fk,
+                                DIR_SEND,
+                                quantum,
+                                1_048_576,
+                            ),
+                        )
+                        .await
+                    } else {
+                        tokio::time::timeout(
+                            Duration::from_secs(5),
+                            read_encrypted_pir_blob(&mut sock, &fk, DIR_SEND, 1_048_576),
+                        )
+                        .await
+                    };
+                    let q = match read_res {
+                        Ok(Ok(q)) => q,
+                        Ok(Err(e)) => {
+                            eprintln!("pir-server: encrypted query read error: {e}");
+                            return;
+                        }
+                        Err(_) => {
+                            eprintln!("pir-server: encrypted query read timeout");
+                            return;
+                        }
                     };
                     (q, Some(fk))
                 } else {
-                    let Ok(Ok(q)) = tokio::time::timeout(
+                    let q = match tokio::time::timeout(
                         Duration::from_secs(5),
                         read_pir_wire(&mut sock, 1_048_576),
                     )
                     .await
-                    else {
-                        return;
+                    {
+                        Ok(Ok(q)) => q,
+                        _ => {
+                            eprintln!("pir-server: plaintext query read failed/timed out");
+                            return;
+                        }
                     };
                     (q, None)
                 };
 
                 let eval_res = tokio::task::spawn_blocking(move || {
-                    destroyer_core::pir::pir_eval_store(&store_c, record_bytes, &query)
+                    if query.starts_with(destroyer_core::pir_byzantine::PIR2_QUERY_MAGIC) {
+                        destroyer_core::pir_byzantine::pir2_eval_store(&store_c, record_bytes, &query)
+                    } else if byzantine_mode {
+                        Err(destroyer_core::policy::CoreError::Malformed)
+                    } else {
+                        destroyer_core::pir::pir_eval_store(&store_c, record_bytes, &query)
+                    }
                 })
                 .await;
-                let Ok(Ok(reply)) = eval_res else {
-                    return;
+                let reply = match eval_res {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(e)) => {
+                        eprintln!("pir-server: pir_eval_store failed: {e:?}");
+                        return;
+                    }
+                    Err(e) => {
+                        eprintln!("pir-server: pir_eval_store task panic: {e}");
+                        return;
+                    }
                 };
 
                 let next = handled_c.get().saturating_add(1);
@@ -8449,18 +10385,32 @@ fn cmd_pir_server(args: &[String]) {
                 }
 
                 if let Some(fk) = fk_opt {
-                    if let Ok(Ok(())) = tokio::time::timeout(
-                        Duration::from_secs(10),
-                        write_encrypted_pir_blob(&mut sock, &fk, DIR_RECV, &reply),
-                    )
-                    .await
-                    {
-                        let _ = sock.shutdown().await;
+                    let write_res = if use_quantum {
+                        tokio::time::timeout(
+                            Duration::from_secs(if use_tor { 30 } else { 10 }),
+                            write_quantum_encrypted_blob(&mut sock, &fk, DIR_RECV, quantum, &reply),
+                        )
+                        .await
+                    } else {
+                        tokio::time::timeout(
+                            Duration::from_secs(10),
+                            write_encrypted_pir_blob(&mut sock, &fk, DIR_RECV, &reply),
+                        )
+                        .await
+                    };
+                    match write_res {
+                        Ok(Ok(())) => {
+                            let _ = sock.flush().await;
+                            let _ = sock.shutdown().await;
+                        }
+                        Ok(Err(e)) => eprintln!("pir-server: encrypted reply write error: {e}"),
+                        Err(_) => eprintln!("pir-server: encrypted reply write timeout"),
                     }
                 } else if let Ok(Ok(())) =
                     tokio::time::timeout(Duration::from_secs(10), write_pir_wire(&mut sock, &reply))
                         .await
                 {
+                    let _ = sock.flush().await;
                     let _ = sock.shutdown().await;
                 }
             }));
@@ -8469,24 +10419,56 @@ fn cmd_pir_server(args: &[String]) {
         for h in tasks {
             let _ = h.await;
         }
+        if let Some(mux) = tor_mux {
+            mux.shutdown_graceful().await;
+        }
     }));
 }
 
 fn cmd_pir_fetch(args: &[String]) {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
+    let use_tor = has_flag(args, "--tor");
+    let byzantine_mode = has_flag(args, "--byzantine");
+    if is_strategic_mode(args) && (!byzantine_mode || !has_flag(args, "--require-cookie")) {
+        fail("STRATEGIC REFUSAL: pir-fetch under --strategic-mode mandates --byzantine --require-cookie --psk-file --tor-circuits 1");
+    }
+    let dummy_mode = has_flag(args, "--dummy");
     let mirrors_spec =
         get_flag(args, "--mirrors").unwrap_or_else(|| fail("missing --mirrors ADDR1,ADDR2"));
     let num_records: usize = get_flag(args, "--records")
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| fail("missing or bad --records N"));
-    let target_index: usize = get_flag(args, "--index")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or_else(|| fail("missing or bad --index I"));
+    let target_index: usize = if dummy_mode {
+        0
+    } else {
+        get_flag(args, "--index")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| fail("missing or bad --index I"))
+    };
     let out_path = get_flag(args, "--out").unwrap_or_else(|| fail("missing --out PATH"));
+    let quantum_opt: Option<usize> = get_flag(args, "--quantum").map(|s| {
+        let q: usize = s.parse().unwrap_or_else(|_| fail("bad --quantum"));
+        if !shaper::is_valid_quantum(q) {
+            fail("bad --quantum: must be 256, 496, 512, 994, or 1232");
+        }
+        q
+    });
+    let quantum = quantum_opt.unwrap_or(TOR_QUANTUM_SINGLE);
+    let require_cookie = has_flag(args, "--require-cookie");
+    let use_quantum = use_tor || require_cookie || quantum_opt.is_some();
+    let tor_circuits: usize = get_flag(args, "--tor-circuits")
+        .map(|s| {
+            let n: usize = s.parse().unwrap_or_else(|_| fail("bad --tor-circuits"));
+            if !(1..=4).contains(&n) {
+                fail("bad --tor-circuits: must be 1..=4");
+            }
+            n
+        })
+        .unwrap_or(1);
     let timeout_ms: u64 = get_flag(args, "--timeout-ms")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --timeout-ms")))
-        .unwrap_or(10_000)
+        .unwrap_or(if use_tor { 90_000 } else { 10_000 })
         .max(100);
     let io_timeout = Duration::from_millis(timeout_ms);
     let allow_loopback =
@@ -8497,23 +10479,68 @@ fn cmd_pir_fetch(args: &[String]) {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let mut mirror_addrs: Vec<SocketAddr> = Vec::with_capacity(mirrors.len());
-    for m in &mirrors {
-        let sa = validate_endpoint_socket_addr(m, None, allow_loopback)
-            .unwrap_or_else(|e| fail(&format!("pir-fetch REFUSED mirror '{m}': {e}")));
-        mirror_addrs.push(sa);
-    }
-    if policy::is_production_env() {
-        let unique: std::collections::HashSet<SocketAddr> = mirror_addrs.iter().copied().collect();
-        if unique.len() != mirror_addrs.len() {
-            fail("PRODUCTION REFUSAL: pir-fetch requires distinct non-colluding mirror endpoints");
-        }
+    if mirrors.len() < 2 || mirrors.len() > 8 {
+        fail("pir-fetch requires 2..=8 mirrors in --mirrors");
     }
 
+    let mirror_targets: Vec<String> = if use_tor {
+        let mut out = Vec::with_capacity(mirrors.len());
+        for m in &mirrors {
+            let ep = parse_onion_v3_endpoint(m)
+                .unwrap_or_else(|e| fail(&format!("pir-fetch --tor REFUSED mirror '{m}': {e}")));
+            out.push(ep);
+        }
+        if policy::is_production_env() {
+            let unique: std::collections::HashSet<&str> = out.iter().map(String::as_str).collect();
+            if unique.len() != out.len() {
+                fail(
+                    "PRODUCTION REFUSAL: pir-fetch --tor requires distinct non-colluding .onion mirrors",
+                );
+            }
+        }
+        out
+    } else {
+        let mut addrs = Vec::with_capacity(mirrors.len());
+        for m in &mirrors {
+            if parse_onion_v3_endpoint(m).is_ok() {
+                fail("pir-fetch: .onion mirrors require --tor");
+            }
+            let sa = validate_endpoint_socket_addr(m, None, allow_loopback)
+                .unwrap_or_else(|e| fail(&format!("pir-fetch REFUSED mirror '{m}': {e}")));
+            addrs.push(sa);
+        }
+        if policy::is_production_env() {
+            let unique: std::collections::HashSet<SocketAddr> = addrs.iter().copied().collect();
+            if unique.len() != addrs.len() {
+                fail("PRODUCTION REFUSAL: pir-fetch requires distinct non-colluding mirror endpoints");
+            }
+        }
+        addrs.into_iter().map(|sa| sa.to_string()).collect()
+    };
+
     let psk_opt = get_flag(args, "--psk-file");
-    if policy::is_production_env() && psk_opt.is_none() {
+    if use_tor && psk_opt.is_none() {
+        fail("pir-fetch --tor requires --psk-file + ML-DSA-87 mutual auth (zero unencrypted Tor PIR)");
+    }
+    if quantum_opt.is_some() && psk_opt.is_none() {
+        fail("pir-fetch --quantum requires --psk-file + ML-DSA-87 mutual auth");
+    }
+    if (policy::is_production_env() || is_strategic_mode(args)) && psk_opt.is_none() {
         fail("PRODUCTION REFUSAL: pir-fetch requires --psk-file + ML-DSA-87 mutual auth (encrypted PIR channel)");
     }
+
+    let mirror_tor_sk_files: Option<Vec<String>> =
+        get_flag(args, "--mirror-auth-sk-files").map(|spec| {
+            let paths: Vec<String> = spec
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if paths.len() != mirror_targets.len() {
+                fail("--mirror-auth-sk-files count must match --mirrors count");
+            }
+            paths
+        });
 
     type PirMirrorAuth = ([u8; 32], std::rc::Rc<Vec<u8>>, std::rc::Rc<AuthSigner>);
     let mirror_auth_list: Option<Vec<PirMirrorAuth>> =
@@ -8523,7 +10550,7 @@ fn cmd_pir_fetch(args: &[String]) {
             let peer_vks: Vec<std::rc::Rc<Vec<u8>>> =
                 if let Some(pks_spec) = get_flag(args, "--mirror-auth-pk-files") {
                     let paths: Vec<&str> = pks_spec.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-                    if paths.len() != mirror_addrs.len() {
+                    if paths.len() != mirror_targets.len() {
                         fail("--mirror-auth-pk-files count must match --mirrors count");
                     }
                     paths
@@ -8532,7 +10559,7 @@ fn cmd_pir_fetch(args: &[String]) {
                         .collect()
                 } else if let Some(single_pk) = get_flag(args, "--peer-auth-pk-file") {
                     let vk = std::rc::Rc::new(load_peer_verifying_key(&single_pk).to_bytes());
-                    vec![vk; mirror_addrs.len()]
+                    vec![vk; mirror_targets.len()]
                 } else {
                     fail("encrypted pir-fetch requires --mirror-auth-pk-files PK1,PK2 or --peer-auth-pk-file PATH");
                 };
@@ -8542,9 +10569,42 @@ fn cmd_pir_fetch(args: &[String]) {
                 .collect()
         });
 
-    let queries =
-        destroyer_core::pir::pir_generate_queries(num_records, target_index, mirror_addrs.len())
-            .unwrap_or_else(|e| fail(&format!("pir-fetch query failed: {e:?}")));
+    let byzantine_threshold: usize = if byzantine_mode {
+        get_flag(args, "--threshold")
+            .map(|s| s.parse().unwrap_or_else(|_| fail("bad --threshold")))
+            .unwrap_or_else(|| if mirror_targets.len() >= 5 { 3 } else { 1 })
+    } else {
+        0
+    };
+    if is_strategic_mode(args) && (mirror_targets.len() < 5 || byzantine_threshold < 2) {
+        fail("STRATEGIC REFUSAL: pir-fetch under --strategic-mode requires >= 5 mirrors and --threshold >= 2");
+    }
+    let min_responses: usize = if byzantine_mode {
+        let default_min = (byzantine_threshold + 1).min(mirror_targets.len());
+        let m = get_flag(args, "--min-responses")
+            .map(|s| s.parse().unwrap_or_else(|_| fail("bad --min-responses")))
+            .unwrap_or(default_min);
+        if m <= byzantine_threshold || m > mirror_targets.len() {
+            fail("--min-responses must be > --threshold and <= mirror count");
+        }
+        m
+    } else {
+        mirror_targets.len()
+    };
+
+    let queries = if byzantine_mode {
+        destroyer_core::pir_byzantine::pir2_generate_queries(
+            num_records,
+            target_index,
+            mirror_targets.len(),
+            byzantine_threshold,
+        )
+        .unwrap_or_else(|e| fail(&format!("pir-fetch --byzantine query failed: {e:?}")))
+    } else {
+        destroyer_core::pir::pir_generate_queries(num_records, target_index, mirror_targets.len())
+            .unwrap_or_else(|e| fail(&format!("pir-fetch query failed: {e:?}")))
+    };
+    let args_rc = std::rc::Rc::new(args.to_vec());
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -8553,19 +10613,51 @@ fn cmd_pir_fetch(args: &[String]) {
 
     let local = tokio::task::LocalSet::new();
     let replies: Vec<Vec<u8>> = rt.block_on(local.run_until(async move {
-        let mut handles = Vec::with_capacity(mirror_addrs.len());
-        for (idx, (addr, q)) in mirror_addrs.into_iter().zip(queries).enumerate() {
+        let mut handles = Vec::with_capacity(mirror_targets.len());
+        for (idx, (target, q)) in mirror_targets.into_iter().zip(queries).enumerate() {
             let auth_item = mirror_auth_list.as_ref().map(|v| v[idx].clone());
+            let sk_override = mirror_tor_sk_files.as_ref().map(|v| v[idx].clone());
+            let args_c = args_rc.clone();
             handles.push(tokio::task::spawn_local(async move {
-                let mut sock =
-                    tokio::time::timeout(io_timeout, tokio::net::TcpStream::connect(addr))
-                        .await
-                        .map_err(|_| format!("timeout connecting to PIR mirror '{addr}'"))?
-                        .map_err(|e| format!("failed connecting to PIR mirror '{addr}': {e}"))?;
+                let (mut sock, mut tor_child): (
+                    Box<dyn AsyncDuplex>,
+                    Option<tokio::process::Child>,
+                ) = if use_tor {
+                    let (st, ch) = spawn_tor_initiator_pipe(
+                        &args_c,
+                        &target,
+                        sk_override.as_deref(),
+                        quantum,
+                        tor_circuits,
+                        timeout_ms,
+                        false,
+                    )
+                    .await
+                    .map_err(|e| format!("Tor connect to PIR mirror '{target}' failed: {e}"))?;
+                    (Box::new(st), Some(ch))
+                } else {
+                    let tcp = tokio::time::timeout(
+                        io_timeout,
+                        tokio::net::TcpStream::connect(&target),
+                    )
+                    .await
+                    .map_err(|_| format!("timeout connecting to PIR mirror '{target}'"))?
+                    .map_err(|e| format!("failed connecting to PIR mirror '{target}': {e}"))?;
+                    let _ = tcp.set_nodelay(true);
+                    (Box::new(tcp), None)
+                };
 
-                if let Some((psk, expected_peer_pk, signer_rc)) = auth_item {
+                if require_cookie {
+                    stream_transport::stream_cookie_initiator(&mut sock, quantum, Some(io_timeout))
+                        .await
+                        .map_err(|e| {
+                            format!("pre-KEX cookie challenge with PIR mirror '{target}' failed: {e:?}")
+                        })?;
+                }
+
+                let res = if let Some((psk, expected_peer_pk, signer_rc)) = auth_item {
                     let kex_cfg = stream_transport::PacedKexConfig {
-                        quantum: TOR_QUANTUM_SINGLE,
+                        quantum,
                         tamaraw_l: 1,
                         cell_interval: Duration::from_millis(1),
                         poisson: false,
@@ -8579,46 +10671,104 @@ fn cmd_pir_fetch(args: &[String]) {
                         kex_cfg,
                     )
                     .await
-                    .map_err(|e| format!("encrypted PIR KEX with '{addr}' failed: {e}"))?;
+                    .map_err(|e| format!("encrypted PIR KEX with '{target}' failed: {e}"))?;
                     let fk = FrameKey::from_slice(keys.frame_key.as_bytes());
-                    tokio::time::timeout(
-                        io_timeout,
-                        write_encrypted_pir_blob(&mut sock, &fk, DIR_SEND, &q),
-                    )
-                    .await
-                    .map_err(|_| format!("timeout sending encrypted query to '{addr}'"))?
-                    .map_err(|e| format!("failed sending encrypted query to '{addr}': {e}"))?;
-                    tokio::time::timeout(
-                        io_timeout,
-                        read_encrypted_pir_blob(&mut sock, &fk, DIR_RECV, 2 * 1024 * 1024),
-                    )
-                    .await
-                    .map_err(|_| format!("timeout reading encrypted reply from '{addr}'"))?
-                    .map_err(|e| format!("failed reading encrypted reply from '{addr}': {e}"))
+                    let send_res = if use_quantum {
+                        tokio::time::timeout(
+                            io_timeout,
+                            write_quantum_encrypted_blob(&mut sock, &fk, DIR_SEND, quantum, &q),
+                        )
+                        .await
+                    } else {
+                        tokio::time::timeout(
+                            io_timeout,
+                            write_encrypted_pir_blob(&mut sock, &fk, DIR_SEND, &q),
+                        )
+                        .await
+                    };
+                    send_res
+                        .map_err(|_| format!("timeout sending encrypted query to '{target}'"))?
+                        .map_err(|e| format!("failed sending encrypted query to '{target}': {e}"))?;
+                    let recv_res = if use_quantum {
+                        tokio::time::timeout(
+                            io_timeout,
+                            read_quantum_encrypted_blob(
+                                &mut sock,
+                                &fk,
+                                DIR_RECV,
+                                quantum,
+                                2 * 1024 * 1024,
+                            ),
+                        )
+                        .await
+                    } else {
+                        tokio::time::timeout(
+                            io_timeout,
+                            read_encrypted_pir_blob(&mut sock, &fk, DIR_RECV, 2 * 1024 * 1024),
+                        )
+                        .await
+                    };
+                    recv_res
+                        .map_err(|_| format!("timeout reading encrypted reply from '{target}'"))?
+                        .map_err(|e| format!("failed reading encrypted reply from '{target}': {e}"))
                 } else {
                     tokio::time::timeout(io_timeout, write_pir_wire(&mut sock, &q))
                         .await
-                        .map_err(|_| format!("timeout sending query to '{addr}'"))?
-                        .map_err(|e| format!("failed sending query to '{addr}': {e}"))?;
+                        .map_err(|_| format!("timeout sending query to '{target}'"))?
+                        .map_err(|e| format!("failed sending query to '{target}': {e}"))?;
 
                     tokio::time::timeout(io_timeout, read_pir_wire(&mut sock, 2 * 1024 * 1024))
                         .await
-                        .map_err(|_| format!("timeout reading reply from PIR mirror '{addr}'"))?
-                        .map_err(|e| format!("failed reading reply from '{addr}': {e}"))
+                        .map_err(|_| format!("timeout reading reply from PIR mirror '{target}'"))?
+                        .map_err(|e| format!("failed reading reply from '{target}': {e}"))
+                };
+
+                drop(sock);
+                if let Some(ref mut ch) = tor_child {
+                    let _ = ch.kill().await;
+                    let _ = ch.wait().await;
                 }
+                res
             }));
         }
 
         let mut out = Vec::with_capacity(handles.len());
         for h in handles {
-            let reply = h
-                .await
-                .unwrap_or_else(|e| fail(&format!("PIR mirror worker panicked: {e}")))
-                .unwrap_or_else(|e| fail(&e));
-            out.push(reply);
+            match h.await {
+                Ok(Ok(reply)) => out.push(reply),
+                Ok(Err(e)) if byzantine_mode => {
+                    eprintln!("pir-fetch --byzantine: mirror reply missing (tolerated): {e}");
+                }
+                Ok(Err(e)) => fail(&e),
+                Err(e) if byzantine_mode => {
+                    eprintln!("pir-fetch --byzantine: mirror worker error (tolerated): {e}");
+                }
+                Err(e) => fail(&format!("PIR mirror worker panicked: {e}")),
+            }
+        }
+        if out.len() < min_responses {
+            fail(&format!(
+                "pir-fetch --byzantine: only {} responses collected (< min-responses={})",
+                out.len(),
+                min_responses
+            ));
         }
         out
     }));
+
+    if byzantine_mode {
+        let res = destroyer_core::pir_byzantine::pir2_recover_byzantine(&replies)
+            .unwrap_or_else(|e| fail(&format!("pir-fetch --byzantine recovery failed: {e:?}")));
+        write_exclusive_regular_file(&out_path, &res.record, "--out");
+        println!(
+            "pir-fetch: SUCCESS byzantine=true honest={} used={} corrupt={:?} bytes={} out={out_path}",
+            res.honest_count,
+            res.responses_used,
+            res.corrupt_servers,
+            res.record.len()
+        );
+        return;
+    }
 
     let rec = destroyer_core::pir::pir_recover(&replies)
         .unwrap_or_else(|e| fail(&format!("pir-fetch XOR recovery failed: {e:?}")));
@@ -9429,6 +11579,9 @@ fn main() {
         "nc3-safety-gate" => cmd_nc3_safety_gate(&args[2..]),
         "doc-seal" => cmd_doc_seal(&args[2..]),
         "doc-open" => cmd_doc_open(&args[2..]),
+        "hqc-keygen" => cmd_hqc_keygen(&args[2..]),
+        "mceliece-keygen" => cmd_mceliece_keygen(&args[2..]),
+        "slh-keygen" => cmd_slh_keygen(&args[2..]),
         "dtn-keygen" => cmd_dtn_keygen(&args[2..]),
         "dtn-seal" => cmd_dtn_seal(&args[2..]),
         "dtn-open" => cmd_dtn_open(&args[2..]),
@@ -9438,6 +11591,7 @@ fn main() {
         "mix-peel" => cmd_mix_peel(&args[2..]),
         "mix-decoy" => cmd_mix_decoy(&args[2..]),
         "mix-relay" => cmd_mix_relay(&args[2..]),
+        "mix-send" => cmd_mix_send(&args[2..]),
         "pir-pack" => cmd_pir_pack(&args[2..]),
         "pir-query" => cmd_pir_query(&args[2..]),
         "pir-serve" => cmd_pir_serve(&args[2..]),

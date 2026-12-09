@@ -13,6 +13,8 @@ use tokio::time::timeout;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::auth::{AuthSigner, Mldsa87VerifyingKey};
+use crate::cookie::{StatelessCookieGate, CHALLENGE_PREFIX, COOKIE_LEN, RESPONSE_LEN};
+use crate::ct::ct_eq;
 use crate::handshake::{derive_double_ratchet_root, derive_shared_frame_key, Handshake};
 use crate::kem::compute_sas;
 use crate::memlock::LockedKey32;
@@ -30,6 +32,148 @@ pub const KEX_CELL_HDR_LEN: usize = 6;
 pub const KEX_COVER_SEQ: u16 = u16::MAX;
 /// Strict pre-auth anti-DoS cap on dummy cover cells accepted per paced KEX phase.
 pub const MAX_KEX_COVER_CELLS: usize = 256;
+/// Default micro-PoW difficulty (bits) for stream/Tor `--require-cookie`.
+pub const STREAM_COOKIE_DEFAULT_DIFFICULTY: u8 = 10;
+/// Maximum micro-PoW difficulty (bits) allowed on stream/Tor `--require-cookie`.
+pub const STREAM_COOKIE_MAX_DIFFICULTY: u8 = 20;
+/// Canonical cookie peer tag bound inside stream/Tor HMAC-SHA-384 cookie challenges.
+pub const STREAM_COOKIE_PEER_TAG: &str = "st2027-stream-cookie";
+
+const COOKIE_REQ_MAGIC: &[u8; 4] = b"CKR1";
+const COOKIE_CHAL_MAGIC: &[u8; 4] = b"CKC1";
+const COOKIE_SOL_MAGIC: &[u8; 4] = b"CKS1";
+const STREAM_COOKIE_MAX_POW_ITERS: u64 = 16_000_000;
+
+/// Execute pre-KEX constant-quantum stateless HMAC-SHA-384 cookie handshake as initiator.
+/// Every wire cell (`CKR1`, `CKC1`, `CKS1`) is CSPRNG-padded to `quantum` bytes.
+pub async fn stream_cookie_initiator<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    quantum: usize,
+    deadline: Option<Duration>,
+) -> Result<(), CoreError> {
+    if !is_valid_quantum(quantum) || quantum < 128 {
+        return Err(CoreError::Malformed);
+    }
+    let fut = async {
+        let mut req_nonce = [0u8; 16];
+        getrandom::fill(&mut req_nonce).map_err(|_| CoreError::OsRandom)?;
+
+        let mut req_cell = vec![0u8; quantum];
+        getrandom::fill(&mut req_cell[20..]).map_err(|_| CoreError::OsRandom)?;
+        req_cell[0..4].copy_from_slice(COOKIE_REQ_MAGIC);
+        req_cell[4..20].copy_from_slice(&req_nonce);
+        write_stream_frame(stream, &req_cell, MAX_DATA_STREAM_FRAME)
+            .await
+            .map_err(|_| CoreError::Malformed)?;
+
+        let chal_cell = read_stream_frame(stream, MAX_DATA_STREAM_FRAME)
+            .await
+            .map_err(|_| CoreError::Malformed)?
+            .ok_or(CoreError::Malformed)?;
+        let expected_chal_len = CHALLENGE_PREFIX.len() + 1 + COOKIE_LEN;
+        if chal_cell.len() != quantum || &chal_cell[0..4] != COOKIE_CHAL_MAGIC {
+            return Err(CoreError::AuthRequired);
+        }
+        let chal_len = chal_cell[4] as usize;
+        if chal_len != expected_chal_len || chal_cell.len() < 5 + chal_len + 16 {
+            return Err(CoreError::Malformed);
+        }
+        let echoed_nonce = &chal_cell[5 + chal_len..5 + chal_len + 16];
+        if !ct_eq(echoed_nonce, &req_nonce) {
+            return Err(CoreError::AuthRequired);
+        }
+        let challenge = &chal_cell[5..5 + chal_len];
+        let sol = StatelessCookieGate::solve_challenge(challenge, STREAM_COOKIE_MAX_POW_ITERS)
+            .ok_or(CoreError::AuthRequired)?;
+        if sol.len() != RESPONSE_LEN {
+            return Err(CoreError::Malformed);
+        }
+
+        let mut sol_cell = Zeroizing::new(vec![0u8; quantum]);
+        getrandom::fill(&mut sol_cell[5 + RESPONSE_LEN + 16..]).map_err(|_| CoreError::OsRandom)?;
+        sol_cell[0..4].copy_from_slice(COOKIE_SOL_MAGIC);
+        sol_cell[4] = RESPONSE_LEN as u8;
+        sol_cell[5..5 + RESPONSE_LEN].copy_from_slice(&sol);
+        sol_cell[5 + RESPONSE_LEN..5 + RESPONSE_LEN + 16].copy_from_slice(&req_nonce);
+        write_stream_frame(stream, &sol_cell, MAX_DATA_STREAM_FRAME)
+            .await
+            .map_err(|_| CoreError::Malformed)?;
+        Ok::<(), CoreError>(())
+    };
+    match deadline {
+        Some(limit) => timeout(limit, fut).await.map_err(|_| CoreError::Stale)?,
+        None => fut.await,
+    }
+}
+
+/// Enforce pre-KEX constant-quantum stateless HMAC-SHA-384 cookie gate as responder
+/// before any ML-KEM-1024 / P-384 / ML-DSA-87 handshake allocation occurs.
+pub async fn stream_cookie_responder<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    gate: &mut StatelessCookieGate,
+    peer_tag: &str,
+    difficulty_bits: u8,
+    quantum: usize,
+    deadline: Option<Duration>,
+) -> Result<(), CoreError> {
+    if !is_valid_quantum(quantum) || quantum < 128 {
+        return Err(CoreError::Malformed);
+    }
+    let eff_diff = difficulty_bits.min(STREAM_COOKIE_MAX_DIFFICULTY);
+    let fut = async {
+        let req_cell = read_stream_frame(stream, MAX_DATA_STREAM_FRAME)
+            .await
+            .map_err(|_| CoreError::Malformed)?
+            .ok_or(CoreError::Malformed)?;
+        if req_cell.len() != quantum || &req_cell[0..4] != COOKIE_REQ_MAGIC {
+            return Err(CoreError::AuthRequired);
+        }
+        let mut req_nonce = [0u8; 16];
+        req_nonce.copy_from_slice(&req_cell[4..20]);
+
+        let challenge = gate.create_challenge(peer_tag, 0, &req_nonce, eff_diff);
+        let expected_chal_len = CHALLENGE_PREFIX.len() + 1 + COOKIE_LEN;
+        if challenge.len() != expected_chal_len {
+            return Err(CoreError::Malformed);
+        }
+
+        let mut chal_cell = vec![0u8; quantum];
+        getrandom::fill(&mut chal_cell[5 + expected_chal_len + 16..])
+            .map_err(|_| CoreError::OsRandom)?;
+        chal_cell[0..4].copy_from_slice(COOKIE_CHAL_MAGIC);
+        chal_cell[4] = expected_chal_len as u8;
+        chal_cell[5..5 + expected_chal_len].copy_from_slice(&challenge);
+        chal_cell[5 + expected_chal_len..5 + expected_chal_len + 16].copy_from_slice(&req_nonce);
+        write_stream_frame(stream, &chal_cell, MAX_DATA_STREAM_FRAME)
+            .await
+            .map_err(|_| CoreError::Malformed)?;
+
+        let sol_cell = read_stream_frame(stream, MAX_DATA_STREAM_FRAME)
+            .await
+            .map_err(|_| CoreError::Malformed)?
+            .ok_or(CoreError::Malformed)?;
+        if sol_cell.len() != quantum
+            || &sol_cell[0..4] != COOKIE_SOL_MAGIC
+            || sol_cell[4] as usize != RESPONSE_LEN
+            || sol_cell.len() < 5 + RESPONSE_LEN + 16
+        {
+            return Err(CoreError::AuthRequired);
+        }
+        let sol = &sol_cell[5..5 + RESPONSE_LEN];
+        let echoed = &sol_cell[5 + RESPONSE_LEN..5 + RESPONSE_LEN + 16];
+        if !ct_eq(echoed, &req_nonce) {
+            return Err(CoreError::AuthRequired);
+        }
+        if !gate.verify_response(sol, peer_tag, 0, &req_nonce, eff_diff) {
+            return Err(CoreError::AuthRequired);
+        }
+        Ok::<(), CoreError>(())
+    };
+    match deadline {
+        Some(limit) => timeout(limit, fut).await.map_err(|_| CoreError::Stale)?,
+        None => fut.await,
+    }
+}
 
 /// Keys and session metadata derived strictly in locked RAM from in-stream KEX.
 pub struct InStreamSessionKeys {
@@ -823,6 +967,42 @@ mod tests {
         );
         assert_eq!(ci.err(), Some(CoreError::KeyMismatch));
         assert!(sr.is_err());
+    }
+
+    #[tokio::test]
+    async fn stream_cookie_gate_passes_and_rejects_flood_or_tamper() {
+        let (mut cli, mut srv) = tokio::io::duplex(16 * 1024);
+        let mut gate = StatelessCookieGate::new(60, 256);
+        let (ri, rr) = tokio::join!(
+            stream_cookie_initiator(&mut cli, 496, Some(Duration::from_secs(5))),
+            stream_cookie_responder(
+                &mut srv,
+                &mut gate,
+                STREAM_COOKIE_PEER_TAG,
+                8,
+                496,
+                Some(Duration::from_secs(5)),
+            ),
+        );
+        assert!(ri.is_ok(), "initiator cookie failed: {ri:?}");
+        assert!(rr.is_ok(), "responder cookie failed: {rr:?}");
+
+        // Reject raw non-CKR1 flood frame without touching KEM allocation.
+        let (mut f_cli, mut f_srv) = tokio::io::duplex(16 * 1024);
+        let mut gate2 = StatelessCookieGate::new(60, 256);
+        let flood = vec![0xAAu8; 496];
+        let (_, r_flood) = tokio::join!(
+            write_stream_frame(&mut f_cli, &flood, MAX_DATA_STREAM_FRAME),
+            stream_cookie_responder(
+                &mut f_srv,
+                &mut gate2,
+                STREAM_COOKIE_PEER_TAG,
+                8,
+                496,
+                Some(Duration::from_secs(5)),
+            ),
+        );
+        assert_eq!(r_flood, Err(CoreError::AuthRequired));
     }
 }
 

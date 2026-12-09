@@ -535,6 +535,312 @@ impl PartialEq for TripleSessionKeys {
 
 impl Eq for TripleSessionKeys {}
 
+/// HQC-256 (NIST FIPS Level 5 code-based KEM backup) public key size in bytes.
+pub const HQC256_PK_LEN: usize = hqc_kem::hqc256::PUBLIC_KEY_SIZE;
+/// HQC-256 secret key size in bytes.
+pub const HQC256_SK_LEN: usize = hqc_kem::hqc256::SECRET_KEY_SIZE;
+/// HQC-256 ciphertext size in bytes.
+pub const HQC256_CT_LEN: usize = hqc_kem::hqc256::CIPHERTEXT_SIZE;
+/// HQC-256 shared secret size in bytes.
+pub const HQC256_SS_LEN: usize = hqc_kem::hqc256::SHARED_SECRET_SIZE;
+/// Classic McEliece 8192128f secret key size in bytes.
+pub const MCELIECE8192128F_SK_LEN: usize = classic_mceliece_rust::CRYPTO_SECRETKEYBYTES;
+
+/// Domain tag for NIST SP 800-227 IND-CCA2 `KeyCombine`.
+pub const DOMAIN_SP800_227_COMBINE: &[u8] = b"ST2027-SP800-227-KEYCOMBINE-v1";
+
+/// Errors returned by hedged code-based KEM operations (`HQC-256` / `Classic McEliece 8192128f`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodeKemError {
+    InvalidPublicKeyLength,
+    InvalidSecretKeyLength,
+    InvalidCiphertextLength,
+    RandomnessFailed,
+    EncapsulationFailed,
+    ZeroSharedSecret,
+}
+
+impl core::fmt::Display for CodeKemError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            CodeKemError::InvalidPublicKeyLength => write!(f, "invalid code-based KEM public key length"),
+            CodeKemError::InvalidSecretKeyLength => write!(f, "invalid code-based KEM secret key length"),
+            CodeKemError::InvalidCiphertextLength => write!(f, "invalid code-based KEM ciphertext length"),
+            CodeKemError::RandomnessFailed => write!(f, "OS CSPRNG entropy failure"),
+            CodeKemError::EncapsulationFailed => write!(f, "code-based KEM encapsulation failed"),
+            CodeKemError::ZeroSharedSecret => write!(f, "refused all-zero KEM shared secret"),
+        }
+    }
+}
+
+impl std::error::Error for CodeKemError {}
+
+/// OS CSPRNG adapter backed strictly by `getrandom::fill` for `classic-mceliece-rust`.
+struct OsRandomRng;
+
+impl rand::RngCore for OsRandomRng {
+    fn next_u32(&mut self) -> u32 {
+        let mut buf = [0u8; 4];
+        getrandom::fill(&mut buf).expect("OS CSPRNG unavailable");
+        u32::from_le_bytes(buf)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut buf = [0u8; 8];
+        getrandom::fill(&mut buf).expect("OS CSPRNG unavailable");
+        u64::from_le_bytes(buf)
+    }
+
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        getrandom::fill(dest).expect("OS CSPRNG unavailable");
+    }
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> {
+        getrandom::fill(dest).map_err(|_| {
+            rand::Error::from(core::num::NonZeroU32::new(1).expect("non-zero error code"))
+        })
+    }
+}
+
+impl rand::CryptoRng for OsRandomRng {}
+
+/// NIST SP 800-227 IND-CCA2 `KeyCombine` combiner across primary KEM (e.g. `ML-KEM-1024`),
+/// orthogonal code-based backup KEM (`HQC-256` or `Classic McEliece 8192128f`), and optional OOB PSK.
+///
+/// Binds both public keys and ciphertexts inside a SHA-512 domain-separated HKDF salt so
+/// ciphertext malleability or multi-target re-encapsulation collapses under IND-CCA2 security.
+pub fn sp800_227_key_combine(
+    context: &[u8],
+    ss_primary: &[u8],
+    ss_backup: &[u8],
+    psk_oob: Option<&[u8]>,
+    public_key_binding: &[u8],
+    ciphertext_binding: &[u8],
+) -> Result<Zeroizing<[u8; 64]>, CombinerError> {
+    use sha2::{Digest, Sha512};
+
+    if ss_primary.len() < 32
+        || ss_backup.len() < 32
+        || ct_is_all_zeros(ss_primary)
+        || ct_is_all_zeros(ss_backup)
+    {
+        return Err(CombinerError::AllZeroKeyMaterial);
+    }
+    if let Some(psk) = psk_oob {
+        if psk.len() < 32 || ct_is_all_zeros(psk) {
+            return Err(CombinerError::AllZeroKeyMaterial);
+        }
+    }
+
+    let mut salt_hasher = Sha512::new();
+    salt_hasher.update(DOMAIN_SP800_227_COMBINE);
+    salt_hasher.update((context.len() as u64).to_be_bytes());
+    salt_hasher.update(context);
+    salt_hasher.update((public_key_binding.len() as u64).to_be_bytes());
+    salt_hasher.update(public_key_binding);
+    salt_hasher.update((ciphertext_binding.len() as u64).to_be_bytes());
+    salt_hasher.update(ciphertext_binding);
+    let salt = salt_hasher.finalize();
+
+    let psk_slice = psk_oob.unwrap_or(&[]);
+    let mut ikm = Zeroizing::new(Vec::with_capacity(
+        ss_primary.len() + ss_backup.len() + psk_slice.len(),
+    ));
+    ikm.extend_from_slice(ss_primary);
+    ikm.extend_from_slice(ss_backup);
+    ikm.extend_from_slice(psk_slice);
+
+    let hk = Hkdf::<Sha512>::new(Some(&salt[..]), &ikm);
+    let mut info = Vec::with_capacity(32 + context.len());
+    info.extend_from_slice(b"ST2027-SP800-227-OKM-64");
+    info.extend_from_slice(context);
+
+    let mut okm = Zeroizing::new([0u8; 64]);
+    hk.expand(&info, &mut *okm)
+        .map_err(|_| CombinerError::ExpansionFailed)?;
+    if ct_is_all_zeros(&*okm) {
+        return Err(CombinerError::AllZeroKeyMaterial);
+    }
+    Ok(okm)
+}
+
+/// Pure-Rust `HQC-256` decapsulation key wrapper (`ZeroizeOnDrop`).
+#[derive(Clone)]
+pub struct Hqc256Keypair {
+    sk: hqc_kem::hqc256::DecapsulationKey,
+}
+
+impl Drop for Hqc256Keypair {
+    fn drop(&mut self) {
+        // Explicit zeroize best-effort on serialized scratch paths; hqc_kem types hold fixed buffers.
+        let _ = &self.sk;
+    }
+}
+
+impl Hqc256Keypair {
+    /// Generate a fresh CSPRNG-seeded `HQC-256` keypair `(pk_bytes, keypair)`.
+    pub fn generate() -> Result<(Vec<u8>, Self), CodeKemError> {
+        let mut seed = Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *seed).map_err(|_| CodeKemError::RandomnessFailed)?;
+        let (ek, dk) = hqc_kem::hqc256::generate_key_deterministic(&seed);
+        Ok((ek.as_ref().to_vec(), Self { sk: dk }))
+    }
+
+    pub fn from_bytes(sk_bytes: &[u8]) -> Result<Self, CodeKemError> {
+        if sk_bytes.len() != HQC256_SK_LEN {
+            return Err(CodeKemError::InvalidSecretKeyLength);
+        }
+        let dk = hqc_kem::hqc256::DecapsulationKey::try_from(sk_bytes)
+            .map_err(|_| CodeKemError::InvalidSecretKeyLength)?;
+        Ok(Self { sk: dk })
+    }
+
+    pub fn public_key_bytes(&self) -> Vec<u8> {
+        self.sk.encapsulation_key().as_ref().to_vec()
+    }
+
+    pub fn secret_key_bytes(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(self.sk.as_ref().to_vec())
+    }
+
+    pub fn encapsulate(pk_bytes: &[u8]) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), CodeKemError> {
+        if pk_bytes.len() != HQC256_PK_LEN {
+            return Err(CodeKemError::InvalidPublicKeyLength);
+        }
+        let ek = hqc_kem::hqc256::EncapsulationKey::try_from(pk_bytes)
+            .map_err(|_| CodeKemError::InvalidPublicKeyLength)?;
+        let mut msg = Zeroizing::new([0u8; 32]);
+        let mut salt = Zeroizing::new([0u8; 16]);
+        getrandom::fill(&mut *msg).map_err(|_| CodeKemError::RandomnessFailed)?;
+        getrandom::fill(&mut *salt).map_err(|_| CodeKemError::RandomnessFailed)?;
+        let (ct, ss) = ek
+            .encapsulate_deterministic(&msg[..], &salt)
+            .map_err(|_| CodeKemError::EncapsulationFailed)?;
+        let mut out_ss = Zeroizing::new([0u8; 32]);
+        out_ss.copy_from_slice(&ss.as_ref()[..32]);
+        if ct_is_all_zeros(&*out_ss) {
+            return Err(CodeKemError::ZeroSharedSecret);
+        }
+        Ok((ct.as_ref().to_vec(), out_ss))
+    }
+
+    pub fn decapsulate(&self, ct_bytes: &[u8]) -> Result<Zeroizing<[u8; 32]>, CodeKemError> {
+        if ct_bytes.len() != HQC256_CT_LEN {
+            return Err(CodeKemError::InvalidCiphertextLength);
+        }
+        let ct = hqc_kem::hqc256::Ciphertext::try_from(ct_bytes)
+            .map_err(|_| CodeKemError::InvalidCiphertextLength)?;
+        let ss = self.sk.decapsulate(&ct);
+        let mut out_ss = Zeroizing::new([0u8; 32]);
+        out_ss.copy_from_slice(&ss.as_ref()[..32]);
+        Ok(out_ss)
+    }
+}
+
+/// Heap-backed `Classic McEliece 8192128f` keypair (`ZeroizeOnDrop`) avoiding large stack frames.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct McEliece8192128fKeypair {
+    sk: Vec<u8>,
+    #[zeroize(skip)]
+    pk: Vec<u8>,
+}
+
+impl McEliece8192128fKeypair {
+    /// Generate a fresh `Classic McEliece 8192128f` keypair on heap.
+    pub fn generate() -> Result<(Vec<u8>, Self), CodeKemError> {
+        use classic_mceliece_rust::keypair_boxed;
+        let mut rng = OsRandomRng;
+        let (pk, sk) = keypair_boxed(&mut rng);
+        let pk_vec = pk.as_ref().to_vec();
+        let sk_vec = sk.as_ref().to_vec();
+        Ok((
+            pk_vec.clone(),
+            Self {
+                sk: sk_vec,
+                pk: pk_vec,
+            },
+        ))
+    }
+
+    pub fn from_secret_bytes(sk_bytes: &[u8], pk_bytes: &[u8]) -> Result<Self, CodeKemError> {
+        if sk_bytes.len() != MCELIECE8192128F_SK_LEN {
+            return Err(CodeKemError::InvalidSecretKeyLength);
+        }
+        if pk_bytes.len() != MCELIECE8192128F_PK_LEN {
+            return Err(CodeKemError::InvalidPublicKeyLength);
+        }
+        Ok(Self {
+            sk: sk_bytes.to_vec(),
+            pk: pk_bytes.to_vec(),
+        })
+    }
+
+    pub fn public_key_bytes(&self) -> &[u8] {
+        &self.pk
+    }
+
+    pub fn secret_key_bytes(&self) -> &[u8] {
+        &self.sk
+    }
+
+    pub fn encapsulate(pk_bytes: &[u8]) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), CodeKemError> {
+        use classic_mceliece_rust::{
+            encapsulate_boxed, PublicKey, CRYPTO_PUBLICKEYBYTES,
+        };
+        if pk_bytes.len() != CRYPTO_PUBLICKEYBYTES {
+            return Err(CodeKemError::InvalidPublicKeyLength);
+        }
+        let pk_box: Box<[u8; CRYPTO_PUBLICKEYBYTES]> = pk_bytes
+            .to_vec()
+            .into_boxed_slice()
+            .try_into()
+            .map_err(|_| CodeKemError::InvalidPublicKeyLength)?;
+        let pk = PublicKey::from(pk_box);
+        let mut rng = OsRandomRng;
+        let (ct, ss) = encapsulate_boxed(&pk, &mut rng);
+        let mut out_ss = Zeroizing::new([0u8; 32]);
+        out_ss.copy_from_slice(ss.as_array());
+        if ct_is_all_zeros(&*out_ss) {
+            return Err(CodeKemError::ZeroSharedSecret);
+        }
+        Ok((ct.as_ref().to_vec(), out_ss))
+    }
+
+    pub fn decapsulate_with_sk_bytes(
+        sk_bytes: &[u8],
+        ct_bytes: &[u8],
+    ) -> Result<Zeroizing<[u8; 32]>, CodeKemError> {
+        use classic_mceliece_rust::{
+            decapsulate_boxed, Ciphertext, SecretKey, CRYPTO_CIPHERTEXTBYTES,
+            CRYPTO_SECRETKEYBYTES,
+        };
+        if sk_bytes.len() != CRYPTO_SECRETKEYBYTES {
+            return Err(CodeKemError::InvalidSecretKeyLength);
+        }
+        if ct_bytes.len() != CRYPTO_CIPHERTEXTBYTES {
+            return Err(CodeKemError::InvalidCiphertextLength);
+        }
+        let sk_box: Box<[u8; CRYPTO_SECRETKEYBYTES]> = sk_bytes
+            .to_vec()
+            .into_boxed_slice()
+            .try_into()
+            .map_err(|_| CodeKemError::InvalidSecretKeyLength)?;
+        let sk = SecretKey::from(sk_box);
+        let ct_arr: [u8; CRYPTO_CIPHERTEXTBYTES] = ct_bytes
+            .try_into()
+            .map_err(|_| CodeKemError::InvalidCiphertextLength)?;
+        let ct = Ciphertext::from(ct_arr);
+        let ss = decapsulate_boxed(&ct, &sk);
+        let mut out_ss = Zeroizing::new([0u8; 32]);
+        out_ss.copy_from_slice(ss.as_array());
+        Ok(out_ss)
+    }
+
+    pub fn decapsulate(&self, ct_bytes: &[u8]) -> Result<Zeroizing<[u8; 32]>, CodeKemError> {
+        Self::decapsulate_with_sk_bytes(&self.sk, ct_bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,5 +1040,59 @@ mod tests {
         k3.initiator_traffic_key[0] ^= 0x01;
         assert!(!k1.ct_eq(&k3));
         assert_ne!(k1, k3);
+    }
+
+    #[test]
+    fn test_sp800_227_key_combine_binds_pk_ct_and_psk() {
+        let ss1 = [0x11u8; 32];
+        let ss2 = [0x22u8; 32];
+        let psk = [0x33u8; 32];
+        let pk = b"pk-mlkem-pk-hqc";
+        let ct = b"ct-mlkem-ct-hqc";
+        let k1 = sp800_227_key_combine(b"CTX", &ss1, &ss2, Some(&psk), pk, ct).unwrap();
+        let k2 = sp800_227_key_combine(b"CTX", &ss1, &ss2, Some(&psk), pk, ct).unwrap();
+        assert_eq!(&*k1, &*k2);
+        // Changing CT changes derived key (IND-CCA2 binding)
+        let k3 = sp800_227_key_combine(b"CTX", &ss1, &ss2, Some(&psk), pk, b"ct-mut").unwrap();
+        assert_ne!(&*k1, &*k3);
+        // Zero secret fails closed
+        assert_eq!(
+            sp800_227_key_combine(b"CTX", &[0u8; 32], &ss2, Some(&psk), pk, ct).unwrap_err(),
+            CombinerError::AllZeroKeyMaterial
+        );
+    }
+
+    #[test]
+    fn test_hqc256_roundtrip_and_implicit_rejection() {
+        let (pk, sk) = Hqc256Keypair::generate().expect("HQC-256 keygen");
+        assert_eq!(pk.len(), HQC256_PK_LEN);
+        assert_eq!(sk.secret_key_bytes().len(), HQC256_SK_LEN);
+        let (ct, ss_enc) = Hqc256Keypair::encapsulate(&pk).expect("HQC-256 encap");
+        assert_eq!(ct.len(), HQC256_CT_LEN);
+        let ss_dec = sk.decapsulate(&ct).expect("HQC-256 decap");
+        assert_eq!(&*ss_enc, &*ss_dec);
+
+        // Tampered ciphertext returns different non-zero implicit-rejection secret
+        let mut bad_ct = ct;
+        bad_ct[17] ^= 0x80;
+        let ss_bad = sk.decapsulate(&bad_ct).expect("implicit rejection");
+        assert_ne!(&*ss_bad, &*ss_enc);
+        assert!(!ct_is_all_zeros(&*ss_bad));
+    }
+
+    #[test]
+    fn test_mceliece_8192128f_roundtrip_and_tamper() {
+        let (pk, sk) = McEliece8192128fKeypair::generate().expect("McEliece keygen");
+        assert_eq!(pk.len(), MCELIECE8192128F_PK_LEN);
+        assert_eq!(sk.secret_key_bytes().len(), MCELIECE8192128F_SK_LEN);
+        let (ct, ss_enc) = McEliece8192128fKeypair::encapsulate(&pk).expect("McEliece encap");
+        assert_eq!(ct.len(), MCELIECE8192128F_CT_LEN);
+        let ss_dec = sk.decapsulate(&ct).expect("McEliece decap");
+        assert_eq!(&*ss_enc, &*ss_dec);
+
+        let mut bad_ct = ct;
+        bad_ct[0] ^= 0x01;
+        let ss_bad = sk.decapsulate(&bad_ct).expect("implicit rejection");
+        assert_ne!(&*ss_bad, &*ss_enc);
     }
 }

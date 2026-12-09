@@ -1,66 +1,66 @@
 {
   "audit_version": "ST2027-EVAL-V1",
-  "commit": "c1d926da0f1f1ac06778a5725c57aa7c4f08aa81",
+  "commit": "3681852a4333dfd976bd7ef88d5c772c9b3e485f",
   "gates": [
     {
-      "details": "359 core + 9 tor tests passed (--offline); 0 compiler warnings",
-      "duration_ms": 29222.82,
+      "details": "376 core + 11 tor tests passed (--offline); 0 compiler warnings",
+      "duration_ms": 35235.81,
       "gate_id": "1.1",
       "name": "Rust Data-Plane & Tor Strict Clippy & Test Battery",
       "status": "PASS"
     },
     {
       "details": "0 warnings; ts_rt & sel4_mils tests + validate_mils --strict PASSED",
-      "duration_ms": 600.17,
+      "duration_ms": 624.85,
       "gate_id": "2.1",
       "name": "ts_rt & seL4 MILS Clippy, Test & Invariant Verification",
       "status": "PASS"
     },
     {
       "details": "ML-KEM-1024, ML-DSA-87, AES-256-GCM KATs verified",
-      "duration_ms": 330.94,
+      "duration_ms": 397.49,
       "gate_id": "3.1",
       "name": "CNSA Suite 2.0 KATs & Algorithm Purity",
       "status": "PASS"
     },
     {
-      "details": "2/2 models proven; inj-event & secrecy conclude TRUE",
-      "duration_ms": 31235.74,
+      "details": "3/3 models proven; event/inj-event & secrecy conclude TRUE",
+      "duration_ms": 29665.82,
       "gate_id": "4.1",
       "name": "ProVerif 2.05 Symbolic Handshake & PCS Proofs",
       "status": "PASS"
     },
     {
       "details": "RFC 6479 decoupled window & atomic monotonic state pass",
-      "duration_ms": 1721.13,
+      "duration_ms": 1729.54,
       "gate_id": "5.1",
       "name": "Active Exploit Defenses (Replay DoS & Nonce Reuse)",
       "status": "PASS"
     },
     {
       "details": "Unsigned waivers & unverified records fail closed",
-      "duration_ms": 2229.29,
+      "duration_ms": 2306.22,
       "gate_id": "6.1",
       "name": "Platform Gating (Signed ML-DSA-87 Waivers)",
       "status": "PASS"
     },
     {
       "details": "Ed25519 & SHA-384 embedded pins; Merkle root verified",
-      "duration_ms": 370.21,
+      "duration_ms": 384.9,
       "gate_id": "7.1",
       "name": "SLSA Level 3+ Supply Chain & DLL Pinning",
       "status": "PASS"
     },
     {
       "details": "Purged badges; exact Kani bounds; 0 buzzwords; 0 emojis",
-      "duration_ms": 5108.31,
+      "duration_ms": 5896.74,
       "gate_id": "8.1",
       "name": "Truth-in-Claims & Linguistic Purity",
       "status": "PASS"
     },
     {
       "details": "In-memory loopback roundtrip, CER, and zeroization verified",
-      "duration_ms": 5425.76,
+      "duration_ms": 4782.74,
       "gate_id": "9.1",
       "name": "In-Process Single-Command Operator Self-Test",
       "status": "PASS"
@@ -76,6 +76,6 @@
   "overall_status": "PASS",
   "score": "10/10",
   "signer_pk_sha3_256": "f3c0ae0d5b6c20299791d3ca6d9cfd5d8fa2f5f54e406a7cefd7bcd9e24268f4",
-  "timestamp_utc": "2026-12-08T17:21:45.324082+00:00",
-  "tree_merkle_root": "cd3a5cc994c491c1b7d597b79fe654fef326d10b"
+  "timestamp_utc": "2026-12-09T15:27:20.178040+00:00",
+  "tree_merkle_root": "db5c401da227dc451eb935cd4b408374b4fe4f21"
 }

@@ -200,9 +200,13 @@ def main():
             return f"tests/{test_name}"
         return test_name
 
+    import tempfile
+    audit_basetemp = Path(tempfile.mkdtemp(prefix="st2027_audit_pytest_"))
+    basetemp_flag = f"--basetemp={audit_basetemp}"
+
     # Gate 4: Symbolic Formal Verification (ProVerif 2.05)
     print("\n[*] Gate 4: Auditing Symbolic Formal Verification Models...")
-    code, out, dur = run_cmd([sys.executable, "-m", "pytest", resolve_test_path("test_proverif_st2027.py"), "-q"])
+    code, out, dur = run_cmd([sys.executable, "-m", "pytest", resolve_test_path("test_proverif_st2027.py"), basetemp_flag, "-q"])
     import re
     passed_m = re.search(r"(\d+)\s+passed", out)
     skipped_m = re.search(r"(\d+)\s+skipped", out)
@@ -210,7 +214,7 @@ def main():
     skipped_cnt = int(skipped_m.group(1)) if skipped_m else 0
     passed = (code == 0 and passed_cnt >= 2 and skipped_cnt == 0 and "failed" not in out.lower() and "error" not in out.lower())
     card.record_gate("4.1", "ProVerif 2.05 Symbolic Handshake & PCS Proofs", passed, dur,
-                     "2/2 models proven; inj-event & secrecy conclude TRUE" if passed else f"ProVerif verification failed or skipped (passed={passed_cnt}, skipped={skipped_cnt})")
+                     f"{passed_cnt}/{passed_cnt} models proven; event/inj-event & secrecy conclude TRUE" if passed else f"ProVerif verification failed or skipped (passed={passed_cnt}, skipped={skipped_cnt})")
 
     # Gate 5: Active Exploit Regression Battery
     print("\n[*] Gate 5: Executing Active Exploit Regression Battery...")
@@ -218,6 +222,7 @@ def main():
         sys.executable, "-m", "pytest",
         resolve_test_path("test_exploit_regressions.py"),
         resolve_test_path("test_exploit_nonce_state.py"),
+        basetemp_flag,
         "-q"
     ])
     passed = (code == 0)
@@ -230,6 +235,7 @@ def main():
         sys.executable, "-m", "pytest",
         resolve_test_path("test_ts_runtime.py"),
         "-k", "unsigned_waiver or unsigned_sel4 or sign_waiver",
+        basetemp_flag,
         "-q"
     ])
     passed = (code == 0)
@@ -250,6 +256,7 @@ def main():
         resolve_test_path("test_docs_truth_in_claims.py"),
         resolve_test_path("test_no_marketing_buzzwords_property.py"),
         resolve_test_path("test_no_emoji_property.py"),
+        basetemp_flag,
         "-q"
     ])
     passed = (code == 0)

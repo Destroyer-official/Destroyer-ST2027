@@ -974,6 +974,117 @@ pub fn verify_initiator(
     vk.verify(DOMAIN_SIG_INITIATOR, transcript, sig)
 }
 
+/// FIPS 205 SLH-DSA-SHA2-256s verifying key size (bytes).
+pub const SLHDSA256S_PK: usize = 64;
+/// FIPS 205 SLH-DSA-SHA2-256s signing key size (bytes).
+pub const SLHDSA256S_SK: usize = 128;
+/// FIPS 205 SLH-DSA-SHA2-256s signature size (bytes).
+pub const SLHDSA256S_SIG: usize = 29_792;
+const SLHDSA_CONTEXT_DOMAIN: &[u8] = b"ST2027-SLH-DSA-SHA2-256s-v1";
+
+/// Stateless hash-based FIPS 205 `SLH-DSA-SHA2-256s` signing key (`ZeroizeOnDrop`).
+/// Enforces Verify-After-Sign fault-attack checking before returning any signature.
+pub struct SlhDsa256sSigningKey {
+    inner: slh_dsa::SigningKey<slh_dsa::Sha2_256s>,
+}
+
+impl SlhDsa256sSigningKey {
+    /// Generate a fresh CSPRNG-seeded `SLH-DSA-SHA2-256s` keypair.
+    pub fn generate() -> Result<(Self, SlhDsa256sVerifyingKey), CoreError> {
+        use zeroize::Zeroizing;
+        let mut seeds = Zeroizing::new([0u8; 96]);
+        getrandom::fill(&mut *seeds).map_err(|_| CoreError::OsRandom)?;
+        let inner = slh_dsa::SigningKey::<slh_dsa::Sha2_256s>::slh_keygen_internal(
+            &seeds[..32],
+            &seeds[32..64],
+            &seeds[64..96],
+        );
+        let sk = Self { inner };
+        let vk = sk.verifying_key();
+        Ok((sk, vk))
+    }
+
+    /// Reconstruct from 128 raw private key bytes (`sk_seed || sk_prf || pk_seed || pk_root`).
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CoreError> {
+        if bytes.len() != SLHDSA256S_SK {
+            return Err(CoreError::Malformed);
+        }
+        let inner = slh_dsa::SigningKey::<slh_dsa::Sha2_256s>::try_from(bytes)
+            .map_err(|_| CoreError::Malformed)?;
+        Ok(Self { inner })
+    }
+
+    pub fn to_bytes(&self) -> zeroize::Zeroizing<Vec<u8>> {
+        zeroize::Zeroizing::new(self.inner.to_bytes().as_slice().to_vec())
+    }
+
+    pub fn verifying_key(&self) -> SlhDsa256sVerifyingKey {
+        let sk_bytes = self.inner.to_bytes();
+        let vk = slh_dsa::VerifyingKey::<slh_dsa::Sha2_256s>::try_from(&sk_bytes[64..128])
+            .expect("SLH-DSA verifying key embedded in signing key");
+        SlhDsa256sVerifyingKey { inner: vk }
+    }
+
+    /// Sign `domain || message` with hedged CSPRNG randomness + Verify-After-Sign check.
+    pub fn sign(&self, domain: &[u8], message: &[u8]) -> Result<Vec<u8>, CoreError> {
+        let mut opt_rand = [0u8; 32];
+        getrandom::fill(&mut opt_rand).map_err(|_| CoreError::OsRandom)?;
+        let mut m = Vec::with_capacity(domain.len() + message.len());
+        m.extend_from_slice(domain);
+        m.extend_from_slice(message);
+        let sig = self
+            .inner
+            .try_sign_with_context(&m, SLHDSA_CONTEXT_DOMAIN, Some(&opt_rand))
+            .map_err(|_| CoreError::BadSignature)?;
+        let sig_bytes = sig.to_bytes().as_slice().to_vec();
+        if sig_bytes.len() != SLHDSA256S_SIG {
+            return Err(CoreError::Malformed);
+        }
+        // Mandatory Verify-After-Sign check to catch transient bit-flip / fault injection.
+        self.verifying_key().verify(domain, message, &sig_bytes)?;
+        Ok(sig_bytes)
+    }
+}
+
+/// Stateless hash-based FIPS 205 `SLH-DSA-SHA2-256s` verifying key (64 bytes).
+#[derive(Debug, Clone)]
+pub struct SlhDsa256sVerifyingKey {
+    inner: slh_dsa::VerifyingKey<slh_dsa::Sha2_256s>,
+}
+
+impl SlhDsa256sVerifyingKey {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CoreError> {
+        if bytes.len() != SLHDSA256S_PK {
+            return Err(CoreError::Malformed);
+        }
+        let inner = slh_dsa::VerifyingKey::<slh_dsa::Sha2_256s>::try_from(bytes)
+            .map_err(|_| CoreError::Malformed)?;
+        Ok(Self { inner })
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.inner.to_bytes().as_slice().to_vec()
+    }
+
+    pub fn verify(&self, domain: &[u8], message: &[u8], sig_bytes: &[u8]) -> Result<(), CoreError> {
+        if sig_bytes.len() != SLHDSA256S_SIG {
+            return Err(CoreError::Malformed);
+        }
+        let sig = slh_dsa::Signature::<slh_dsa::Sha2_256s>::try_from(sig_bytes)
+            .map_err(|_| CoreError::Malformed)?;
+        let mut m = Vec::with_capacity(domain.len() + message.len());
+        m.extend_from_slice(domain);
+        m.extend_from_slice(message);
+        self.inner
+            .try_verify_with_context(&m, SLHDSA_CONTEXT_DOMAIN, &sig)
+            .map_err(|_| CoreError::BadSignature)
+    }
+
+    pub fn ct_pin_eq(&self, enrolled_bytes: &[u8]) -> bool {
+        ct_eq(&self.to_bytes(), enrolled_bytes)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1100,5 +1211,28 @@ mod tests {
                 "non-production lab mode may still permit {alg}"
             );
         }
+    }
+
+    #[test]
+    fn slh_dsa_256s_roundtrip_and_tamper_rejected() {
+        let (sk, vk) = SlhDsa256sSigningKey::generate().expect("SLH-DSA keygen");
+        assert_eq!(vk.to_bytes().len(), SLHDSA256S_PK);
+        assert_eq!(sk.to_bytes().len(), SLHDSA256S_SK);
+
+        let domain = b"ST2027-BP7AN2-INNER";
+        let msg = b"top-secret-directive-payload";
+        let sig = sk.sign(domain, msg).expect("SLH-DSA sign");
+        assert_eq!(sig.len(), SLHDSA256S_SIG);
+
+        vk.verify(domain, msg, &sig).expect("SLH-DSA verify");
+
+        // Wrong domain or tampered msg rejected
+        assert_eq!(vk.verify(b"WRONG", msg, &sig).unwrap_err(), CoreError::BadSignature);
+        assert_eq!(vk.verify(domain, b"tampered", &sig).unwrap_err(), CoreError::BadSignature);
+
+        // Reload key from raw bytes
+        let sk2 = SlhDsa256sSigningKey::from_bytes(&sk.to_bytes()).expect("reparse");
+        let sig2 = sk2.sign(domain, msg).expect("sign reloaded");
+        vk.verify(domain, msg, &sig2).expect("verify reloaded");
     }
 }

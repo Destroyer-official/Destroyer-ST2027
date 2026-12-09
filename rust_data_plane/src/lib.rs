@@ -78,6 +78,7 @@ pub mod pacing;
 pub mod pad;
 pub mod pipeline;
 pub mod pir;
+pub mod pir_byzantine;
 pub mod pki;
 pub mod policy;
 pub mod pq_zkp;

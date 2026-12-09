@@ -122,5 +122,15 @@ def test_proverif_pcs_healing_and_control(tmp_path):
                   "negative control (compromise must take effect)")
 
 
+def test_proverif_bp7an2_stmix2_proves():
+    """Verify BP7AN2 SP 800-227 KeyCombine secrecy, sender metadata hiding, and authentic correspondence."""
+    model = REPO_ROOT / "docs" / "formal" / "st2027_bp7an2_stmix2.pv"
+    out = run_proverif(model)
+    _assert_query(out, r"not attacker\(bp7an2_directive", True, "BP7AN2 directive secrecy")
+    _assert_query(out, r"not attacker\(mldsa_pk\(sk_mldsa_sender", True, "BP7AN2 ML-DSA identity privacy")
+    _assert_query(out, r"not attacker\(slh_pk\(sk_slh_sender", True, "BP7AN2 SLH-DSA identity privacy")
+    _assert_query(out, r"event\(RecipOpened\(msg_1,ct\)\) ==> event\(SenderSealed", True, "BP7AN2 authentic origin")
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))

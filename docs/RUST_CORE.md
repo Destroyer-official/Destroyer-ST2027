@@ -40,7 +40,7 @@ interpreter copies, `panic="abort"` + LTO release profile.
 | Threshold MPC NC3 | `nc3_threshold_mpc.py` | `nc3_mpc.rs` / `nc3.rs` — 2-round blinded `FROST_P384_V2` P-384 threshold Schnorr validation, Feldman VSS (`NC3-CEREMONY-COMMIT-CERT-V3` pinned silo ML-DSA-87 keys), per-silo ML-DSA-87 quorum signatures, and length-framed `NC3-DIRECTIVE-HASH-V2` under DoD S-5210.41M |
 | Simplex Optical Diode | `optical_diode_controller.py` | `diode.rs` — Cauchy-Reed-Solomon erasure coding ($K=8, M=4$), pre-signature sender pinning check, 33% packet loss immunity, unidirectional simplex |
 | Chameleon Traffic Morpher | `network/traffic_morpher.py` | `chameleon.rs` — WebRTC Voice Engine DTX, QUIC v1 header camouflage, Gaussian jitter pacing |
-| Asynchronous DTN Mesh | `network/dtn_mesh_router.py` | `dtn_bundle.rs` — RFC 9171 BPv7, 0-RTT ML-KEM-1024 + ML-DSA-87 envelopes (`open_0rtt` refused in prod in favor of `open_0rtt_pinned`), `BP7AN1` Key-Private buckets |
+| Asynchronous DTN Mesh | `network/dtn_mesh_router.py` | `dtn_bundle.rs` — RFC 9171 BPv7, 0-RTT ML-KEM-1024 + ML-DSA-87 envelopes (`open_0rtt` refused in prod in favor of `open_0rtt_pinned`), `BP7AN1` (`>=16 KiB`) & `BP7AN2` (`96 KiB` `ML-KEM-1024` + `HQC-256` SP 800-227 + `SLH-DSA-256s` + `ML-DSA-87` + EtM + optional OTP) |
 | PQ Zero-Knowledge Identity | `identity/pq_zkp_verifier.py` | `pq_zkp.rs` — `PQZKP2` Ristretto255 bLSAG ring signatures (`verify_strict_pq` refuses classical-only in strict PQ mode) + depth-8 SHA3-256 Merkle helper |
 | Tactical SDR DSSS Waveform | `tactical_sdr_controller.py` | `sdr_dsss.rs` — Gold/m-sequence baseband I/Q synthesis, sub-thermal noise recovery at $\text{SNR} \le -15\text{ dB}$, CS16 PCM export |
 | Blinded Cross-Domain Guard | `cjadc2_blinded_guard.py` | `blinded_cds.rs` — Bell-LaPadula MLS clearance dominance, blinded dirty-word / regex filtering on ciphertext, `CDS_EGRESS_ATTESTATION_V2` signed egress tokens |
@@ -48,16 +48,12 @@ interpreter copies, `panic="abort"` + LTO release profile.
 | FSO Visual Airgap Transceiver | `hardware/visual_airgap_diode.py` | `fso_transceiver.rs` — Rateless Luby Transform peeling decoder, 60 FPS visual framing, TEMPEST Level A scrambling |
 | FFI | `liboqs_wrapper.py` ctypes | `ffi.rs` — thin control-plane bindings (`CoreHs*`, `CoreTransport`, `CoreRatchet`, `CoreAttestStore`, `CoreCookieGate`, `CoreAcdEngine`, `CoreZeroTrustEngine`, `CoreMemoryGuard`, `CoreSdrDsss`, `CorePqZkp`, `CoreDtnBundle`, `CoreDiode*`, `CoreTripleKex`, `CoreChameleonEngine`, `CoreBlindedCds`, `CoreFormalProofs`, `CoreFsoTransceiver`, TBS/derive helpers) |
 | Optional backend | (canonical modules above) | `rust_backend.py` — additive shim exposing native Rust secure-core with zero edits to Python reference path |
-| Framing/AEAD/replay | `transport_anonymity.py`, `secure_message_serializer.py` | existing `aead.rs`/`frame.rs`/`replay.rs`/`net.rs` + `stream_transport.rs` (constant-quantum Tamaraw-paced in-stream `Noise_XXhfs` `PacedKexConfig`, zero `.key` files), `shaper.rs` (`TamarawShaper` `496B`/`994B` Tor-aligned cells, `--poisson`, `--burst-only`, `--pre-cover-ticks`/`--post-cover-ticks`, `--min-session-cells`, `--tor-circuits`), `mixnet.rs` (`STMIX1` `1..=4`-hop fixed `32,768B` PQ ML-KEM-1024 layered onion + Stop-and-Go Poisson `mix-relay` with persistent `--replay-db` **SHA-384** cache), `pir.rs` (`PIRQ1`/`PIRR1` `2..=8`-server branchless constant-mask IT-XOR-PIR + live TCP `pir-server`/`pir-fetch` daemons), `dtn_bundle.rs` (`dtn-keygen`/`dtn-seal [--anonymous]`/`dtn-open [--anonymous]`/`dtn-decoy` 0-RTT pinned bundles + `BP7AN1` Key-Private sealed-sender fixed-bucket envelopes), strict RFC 4648 base64 (`doc_transfer.rs`), `production-check` pre-flight posture gate (verified against SoftHSM2 `libsofthsm2.so` PKCS#11 in CI), and `os_hardening.rs` (ACG/ExtensionPointDisable/crash-dump suppression) |
+| Framing/AEAD/replay | `transport_anonymity.py`, `secure_message_serializer.py` | `aead.rs` (`AES-256-GCM` + CNSA 2.0 `AES-256-CTR + HMAC-SHA-384` EtM with independent CSPRNG nonce header PRF & `<= 10_000` frame cap), `kex_combiner.rs` (`TripleKex`, NIST SP 800-227 `KeyCombine`, `HQC-256`, `Classic McEliece 8192128f`), `auth.rs` (`ML-DSA-87` + FIPS 205 `SLH-DSA-SHA2-256s` Verify-After-Sign), `stream_transport.rs` (`Noise_XXhfs` `PacedKexConfig`), `shaper.rs` (`496B`/`994B` Tamaraw cells), `mixnet.rs` (`STMIX1` `32 KiB` + `STMIX2` `128 KiB` 5-hop PQ Outfox + `Stmix2EpochBatcher` DP/loopback defense), `pir.rs` & `pir_byzantine.rs` (`PIRQ1`/`PIRR1` XOR-PIR + `PIRQ2`/`PIRR2` branchless $\mathrm{GF}(2^{16})$ Shamir Byzantine IT-PIR + `--ring`), `dtn_bundle.rs` (`BP7AN1`/`BP7AN2`), `production-check`, `os_hardening.rs`, `--strategic-mode` lockdown |
 | Privilege-separated Tor | (native sibling crate `tor_transport`) | `tor_transport/src/main.rs` (`secure-transmit-tor`) — embedded Arti 0.48.0 Tor v3 ephemeral onion (`ArtiEphemeralKeystore`, `ClientAuthV3` Restricted Discovery auto-enforced under `P2P_PRODUCTION=1`, `vanguards = Full`, `native-tls`, 60s published-circuit reachability fail-closed guard, `--tor-circuits 1..=4` Conflux multipath striping via `TorClient::isolated_client()` with `conflux_seq` `BTreeMap` reordering, MILS `--quantum` pipe guard, Win32 ACG/ExtensionPoint + Linux `PR_SET_NO_NEW_PRIVS`, `icacls` owner-only secret file ACLs, zero disk state) |
 
 ## Research grounding (fetched Oct 2026)
 
-* NIST FIPS 203/204/205 final (Aug 2024) — deploy ML-KEM + ML-DSA now;
-  FN-DSA/FIPS 206 (Falcon) draft, final ~late 2026/early 2027; HQC
-  selected Mar 2025, draft ~2026, final ~2027. DECISION: Falcon/HQC stay
-  OUT of the Rust core (draft/unstandardized) and remain quarantined
-  agility reserves on the Python side only.
+* NIST FIPS 203/204/205 final (Aug 2024) + HQC (selected Mar 2025) + Classic McEliece 8192128f: primary CNSA 2.0 `ML-KEM-1024` + `ML-DSA-87` deployed across all paths, hedged via NIST SP 800-227 `KeyCombine` with pure-Rust code-based KEMs (`hqc-kem` / `classic-mceliece-rust`) and FIPS 205 `slh-dsa` (`SLH-DSA-SHA2-256s`) inside `BP7AN2` / `STMIX2` for lattice-break resilience; FN-DSA/Falcon remains out until finalized.
 * RFC 10024 hybrids; OpenSSL 3.5 hybrid-by-default (`X25519MLKEM768`,
   `SecP384r1MLKEM1024`); IETF draft-ietf-hpke-pq / MLS PQ ciphersuites
   (Mar 2026): MLKEM1024-P384 is the NIST 192-bit hybrid — the handshake's
@@ -110,8 +106,8 @@ interpreter copies, `panic="abort"` + LTO release profile.
 ```bash
 # 1. Native Rust Core & Sibling Crate Cargo Tests + Supply-Chain Gates
 cargo check --manifest-path rust_data_plane/Cargo.toml --no-default-features
-cargo test  --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 359 passed on Windows (295 lib + 12 dudect_ct + 49 kani_harness + 2 MTU + 1 doctest)
-cargo test  --manifest-path tor_transport/Cargo.toml --locked                         # 9 passed, 0 failed
+cargo test  --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features  # 375 passed on Windows (--lib --tests: 307 lib + 15 dudect_ct + 51 kani_harness + 2 MTU)
+cargo test  --manifest-path tor_transport/Cargo.toml --locked                         # 11 passed, 0 failed
 cargo test  --manifest-path ts_rt/Cargo.toml --locked                                 # 3 passed, 0 failed
 cargo test  --manifest-path sel4_mils_appliance/Cargo.toml --locked                   # 21 passed, 0 failed (8+7+6)
 cargo deny  --manifest-path rust_data_plane/Cargo.toml check                          # clean across all 4 crates

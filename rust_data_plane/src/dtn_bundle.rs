@@ -980,6 +980,323 @@ pub fn generate_anonymous_decoy(bucket_bytes: usize) -> Result<Vec<u8>, CoreErro
     Ok(out)
 }
 
+/// Wire magic for hardened 2027+ `BP7AN2` dual-KEM + dual-PQ-sig fixed 96 KiB sealed bundle.
+pub const DTN_ANON_V2_MAGIC: &[u8; 6] = b"BP7AN2";
+/// Uniform fixed wire container size for `BP7AN2` (`96 KiB = 98,304 B`).
+pub const DTN_ANON_V2_BUCKET_BYTES: usize = 98_304;
+const BP7AN2_ETM_OVERHEAD: usize =
+    crate::aead::ETM_NONCE_LEN + crate::aead::ETM_TAG_LEN;
+const BP7AN2_INNER_HDR_BYTES: usize = 1
+    + 4
+    + MLDSA87_PK
+    + MLDSA87_SIG
+    + crate::auth::SLHDSA256S_PK
+    + crate::auth::SLHDSA256S_SIG;
+const BP7AN2_PLAINTEXT_FRAME_BYTES: usize = DTN_ANON_V2_BUCKET_BYTES
+    - 6
+    - MLKEM_CT
+    - crate::kex_combiner::HQC256_CT_LEN
+    - BP7AN2_ETM_OVERHEAD;
+/// Maximum canonical `DtnBundle` bytes inside a single fixed 96 KiB `BP7AN2` container.
+pub const BP7AN2_MAX_INNER_BUNDLE_BYTES: usize =
+    BP7AN2_PLAINTEXT_FRAME_BYTES - BP7AN2_INNER_HDR_BYTES;
+const BP7AN2_FLAG_OTP_MASKED: u8 = 0x01;
+const BP7AN2_SIGN_DOMAIN: &[u8] = b"ST2027-BP7AN2-INNER-SIGN-v1";
+
+impl DtnBundle {
+    /// Construct an unsealed plaintext `DtnBundle` (ready for inner `BP7AN2` envelope sealing).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_plaintext(
+        source_eid: &str,
+        destination_eid: &str,
+        report_to_eid: &str,
+        creation_time_ms: u64,
+        sequence: u64,
+        lifetime_ms: u64,
+        hop_limit: u32,
+        payload: &[u8],
+    ) -> Result<Self, CoreError> {
+        if hop_limit == 0 || lifetime_ms == 0 {
+            return Err(CoreError::Malformed);
+        }
+        Ok(Self {
+            primary: DtnPrimaryBlock {
+                version: BP_VERSION_7,
+                flags: FLAG_NOT_FRAGMENTED,
+                crc_type: 0,
+                destination_eid: destination_eid.to_string(),
+                source_eid: source_eid.to_string(),
+                report_to_eid: report_to_eid.to_string(),
+                creation_time: DtnCreationTimestamp {
+                    time_ms: creation_time_ms,
+                    sequence,
+                },
+                lifetime_ms,
+            },
+            hop_count: DtnHopCountBlock {
+                hop_limit,
+                hop_count: 0,
+            },
+            bundle_age: DtnBundleAgeBlock { age_ms: 0 },
+            previous_node: None,
+            security: None,
+            payload: Some(payload.to_vec()),
+        })
+    }
+
+    /// Seal a plaintext `DtnBundle` into an exact uniform `98,304 B` (`96 KiB`) `BP7AN2` envelope:
+    /// - Inner dual signatures: `ML-DSA-87` + FIPS 205 `SLH-DSA-SHA2-256s` (`Sign-then-Encrypt`).
+    /// - Optional physical One-Time Pad (`otp_pad`) XOR-masking over the inner bundle.
+    /// - Dual KEM (`ML-KEM-1024` + NIST Level 5 `HQC-256`) + optional 32+ byte OOB PSK combined
+    ///   via NIST SP 800-227 IND-CCA2 `KeyCombine`.
+    /// - Symmetric framing: Encrypt-then-MAC `AES-256-CTR + HMAC-SHA-384`.
+    pub fn seal_anonymous_v2(
+        &self,
+        recipient_mlkem_ek: &[u8],
+        recipient_hqc_ek: &[u8],
+        sender_mldsa_signer: &crate::auth::AuthSigner,
+        sender_slh_sk: &crate::auth::SlhDsa256sSigningKey,
+        psk_oob: Option<&[u8]>,
+        otp_pad: Option<&[u8]>,
+    ) -> Result<Vec<u8>, CoreError> {
+        use zeroize::Zeroizing;
+
+        if self.security.is_some() || self.payload.is_none() {
+            return Err(CoreError::Malformed);
+        }
+        let inner_wire = self.try_to_bytes()?;
+        if inner_wire.len() > BP7AN2_MAX_INNER_BUNDLE_BYTES {
+            return Err(CoreError::Oversize);
+        }
+
+        let mldsa_pk_vec = sender_mldsa_signer.verifying_bytes();
+        if mldsa_pk_vec.len() != MLDSA87_PK {
+            return Err(CoreError::Malformed);
+        }
+        let mldsa_sig = sender_mldsa_signer.sign(BP7AN2_SIGN_DOMAIN, &inner_wire)?;
+        if mldsa_sig.len() != MLDSA87_SIG {
+            return Err(CoreError::Malformed);
+        }
+
+        let slh_vk = sender_slh_sk.verifying_key().to_bytes();
+        if slh_vk.len() != crate::auth::SLHDSA256S_PK {
+            return Err(CoreError::Malformed);
+        }
+        let slh_sig = sender_slh_sk.sign(BP7AN2_SIGN_DOMAIN, &inner_wire)?;
+        if slh_sig.len() != crate::auth::SLHDSA256S_SIG {
+            return Err(CoreError::Malformed);
+        }
+
+        let mut flags = 0u8;
+        let mut stored_inner = Zeroizing::new(inner_wire);
+        if let Some(otp) = otp_pad {
+            if otp.len() < stored_inner.len() {
+                return Err(CoreError::Malformed);
+            }
+            flags |= BP7AN2_FLAG_OTP_MASKED;
+            for (b, k) in stored_inner.iter_mut().zip(otp.iter()) {
+                *b ^= *k;
+            }
+        }
+
+        let mut frame = Zeroizing::new(vec![0u8; BP7AN2_PLAINTEXT_FRAME_BYTES]);
+        frame[0] = flags;
+        frame[1..5].copy_from_slice(&(stored_inner.len() as u32).to_be_bytes());
+        let mut off = 5;
+        frame[off..off + MLDSA87_PK].copy_from_slice(&mldsa_pk_vec);
+        off += MLDSA87_PK;
+        frame[off..off + MLDSA87_SIG].copy_from_slice(&mldsa_sig);
+        off += MLDSA87_SIG;
+        frame[off..off + crate::auth::SLHDSA256S_PK].copy_from_slice(&slh_vk);
+        off += crate::auth::SLHDSA256S_PK;
+        frame[off..off + crate::auth::SLHDSA256S_SIG].copy_from_slice(&slh_sig);
+        off += crate::auth::SLHDSA256S_SIG;
+        frame[off..off + stored_inner.len()].copy_from_slice(&stored_inner);
+        off += stored_inner.len();
+        if off < BP7AN2_PLAINTEXT_FRAME_BYTES {
+            getrandom::fill(&mut frame[off..]).map_err(|_| CoreError::OsRandom)?;
+        }
+
+        let (mlkem_ct, ss_mlkem) = crate::kem::encapsulate_mlkem(recipient_mlkem_ek)
+            .map_err(|_| CoreError::Malformed)?;
+        if mlkem_ct.len() != MLKEM_CT {
+            return Err(CoreError::Malformed);
+        }
+        let (hqc_ct, ss_hqc) = crate::kex_combiner::Hqc256Keypair::encapsulate(recipient_hqc_ek)
+            .map_err(|_| CoreError::Malformed)?;
+        if hqc_ct.len() != crate::kex_combiner::HQC256_CT_LEN {
+            return Err(CoreError::Malformed);
+        }
+
+        let mut pk_bind = Vec::with_capacity(recipient_mlkem_ek.len() + recipient_hqc_ek.len());
+        pk_bind.extend_from_slice(recipient_mlkem_ek);
+        pk_bind.extend_from_slice(recipient_hqc_ek);
+        let mut ct_bind = Vec::with_capacity(mlkem_ct.len() + hqc_ct.len());
+        ct_bind.extend_from_slice(&mlkem_ct);
+        ct_bind.extend_from_slice(&hqc_ct);
+
+        let okm = crate::kex_combiner::sp800_227_key_combine(
+            b"BP7AN2-SEALING-v1",
+            ss_mlkem.as_slice(),
+            &*ss_hqc,
+            psk_oob,
+            &pk_bind,
+            &ct_bind,
+        )
+        .map_err(|_| CoreError::Malformed)?;
+        let mut etm_key = Zeroizing::new([0u8; 32]);
+        etm_key.copy_from_slice(&okm[..32]);
+
+        let etm_blob = crate::aead::seal_etm_blob(&etm_key, &ct_bind, &frame)
+            .map_err(|_| CoreError::Malformed)?;
+
+        let mut out = Vec::with_capacity(DTN_ANON_V2_BUCKET_BYTES);
+        out.extend_from_slice(DTN_ANON_V2_MAGIC);
+        out.extend_from_slice(&mlkem_ct);
+        out.extend_from_slice(&hqc_ct);
+        out.extend_from_slice(&etm_blob);
+        if out.len() != DTN_ANON_V2_BUCKET_BYTES {
+            return Err(CoreError::Malformed);
+        }
+        Ok(out)
+    }
+
+    /// Open and fail-closed verify a `98,304 B` (`96 KiB`) `BP7AN2` envelope with pinned keys.
+    ///
+    /// Executes BOTH `ML-KEM-1024` and `HQC-256` decapsulation + SP 800-227 `KeyCombine` +
+    /// constant-time `HMAC-SHA-384` verification before revealing whether authentication passed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_anonymous_v2_pinned(
+        wire: &[u8],
+        recipient_mlkem_dk: &DecapsulationKey<MlKem1024>,
+        recipient_mlkem_ek: &[u8],
+        recipient_hqc_sk: &crate::kex_combiner::Hqc256Keypair,
+        sender_mldsa_pk_pin: &[u8],
+        sender_slh_pk_pin: &[u8],
+        psk_oob: Option<&[u8]>,
+        otp_pad: Option<&[u8]>,
+    ) -> Result<(Self, Vec<u8>), CoreError> {
+        use zeroize::Zeroizing;
+
+        if wire.len() != DTN_ANON_V2_BUCKET_BYTES || !ct_eq(&wire[..6], DTN_ANON_V2_MAGIC) {
+            return Err(CoreError::Malformed);
+        }
+        if sender_mldsa_pk_pin.len() != MLDSA87_PK
+            || sender_slh_pk_pin.len() != crate::auth::SLHDSA256S_PK
+            || recipient_mlkem_ek.len() != crate::kem::MLKEM_PK
+        {
+            return Err(CoreError::Malformed);
+        }
+
+        let mlkem_ct = &wire[6..6 + MLKEM_CT];
+        let hqc_ct = &wire[6 + MLKEM_CT..6 + MLKEM_CT + crate::kex_combiner::HQC256_CT_LEN];
+        let etm_blob = &wire[6 + MLKEM_CT + crate::kex_combiner::HQC256_CT_LEN..];
+
+        // Constant-order dual KEM decapsulation: run both even when one might reject implicitly.
+        let mlkem_ct_arr: [u8; MLKEM_CT] = mlkem_ct.try_into().map_err(|_| CoreError::Malformed)?;
+        let mlkem_ct_typed: Ciphertext<MlKem1024> = mlkem_ct_arr.into();
+        let ss_mlkem: SharedKey<MlKem1024> = recipient_mlkem_dk.decapsulate(&mlkem_ct_typed);
+        let ss_hqc = recipient_hqc_sk
+            .decapsulate(hqc_ct)
+            .map_err(|_| CoreError::Malformed)?;
+
+        let recipient_hqc_ek = recipient_hqc_sk.public_key_bytes();
+        let mut pk_bind = Vec::with_capacity(recipient_mlkem_ek.len() + recipient_hqc_ek.len());
+        pk_bind.extend_from_slice(recipient_mlkem_ek);
+        pk_bind.extend_from_slice(&recipient_hqc_ek);
+        let mut ct_bind = Vec::with_capacity(mlkem_ct.len() + hqc_ct.len());
+        ct_bind.extend_from_slice(mlkem_ct);
+        ct_bind.extend_from_slice(hqc_ct);
+
+        let okm = crate::kex_combiner::sp800_227_key_combine(
+            b"BP7AN2-SEALING-v1",
+            ss_mlkem.as_slice(),
+            &*ss_hqc,
+            psk_oob,
+            &pk_bind,
+            &ct_bind,
+        )
+        .map_err(|_| CoreError::Malformed)?;
+        let mut etm_key = Zeroizing::new([0u8; 32]);
+        etm_key.copy_from_slice(&okm[..32]);
+
+        let frame = Zeroizing::new(
+            crate::aead::open_etm_blob(&etm_key, &ct_bind, etm_blob)
+                .map_err(|_| CoreError::BadSignature)?,
+        );
+        if frame.len() != BP7AN2_PLAINTEXT_FRAME_BYTES {
+            return Err(CoreError::Malformed);
+        }
+
+        let flags = frame[0];
+        let inner_len = u32::from_be_bytes(
+            frame[1..5]
+                .try_into()
+                .map_err(|_| CoreError::Malformed)?,
+        ) as usize;
+        if inner_len == 0 || inner_len > BP7AN2_MAX_INNER_BUNDLE_BYTES {
+            return Err(CoreError::Malformed);
+        }
+
+        let mut off = 5;
+        let mldsa_pk = &frame[off..off + MLDSA87_PK];
+        off += MLDSA87_PK;
+        let mldsa_sig = &frame[off..off + MLDSA87_SIG];
+        off += MLDSA87_SIG;
+        let slh_pk = &frame[off..off + crate::auth::SLHDSA256S_PK];
+        off += crate::auth::SLHDSA256S_PK;
+        let slh_sig = &frame[off..off + crate::auth::SLHDSA256S_SIG];
+        off += crate::auth::SLHDSA256S_SIG;
+
+        if !ct_eq(mldsa_pk, sender_mldsa_pk_pin) || !ct_eq(slh_pk, sender_slh_pk_pin) {
+            return Err(CoreError::BadSignature);
+        }
+
+        let mut inner_wire = Zeroizing::new(frame[off..off + inner_len].to_vec());
+        if (flags & BP7AN2_FLAG_OTP_MASKED) != 0 {
+            let otp = otp_pad.ok_or(CoreError::AuthRequired)?;
+            if otp.len() < inner_wire.len() {
+                return Err(CoreError::Malformed);
+            }
+            for (b, k) in inner_wire.iter_mut().zip(otp.iter()) {
+                *b ^= *k;
+            }
+        }
+
+        let mldsa_vk = crate::auth::Mldsa87VerifyingKey::from_bytes(mldsa_pk)?;
+        mldsa_vk.verify(BP7AN2_SIGN_DOMAIN, &inner_wire, mldsa_sig)?;
+        let slh_vk = crate::auth::SlhDsa256sVerifyingKey::from_bytes(slh_pk)?;
+        slh_vk.verify(BP7AN2_SIGN_DOMAIN, &inner_wire, slh_sig)?;
+
+        let bundle = DtnBundle::from_bytes(&inner_wire)?;
+        if bundle.security.is_some() {
+            return Err(CoreError::Malformed);
+        }
+        let payload = bundle.payload.clone().ok_or(CoreError::Malformed)?;
+        Ok((bundle, payload))
+    }
+}
+
+/// Generate a uniform `98,304 B` (`96 KiB`) `BP7AN2` decoy envelope computationally
+/// indistinguishable from a real dual-KEM `BP7AN2` sealed bundle.
+pub fn generate_anonymous_v2_decoy() -> Result<Vec<u8>, CoreError> {
+    let ephem_ml = DtnMlKemKeypair::generate()?;
+    let (mlkem_ct, _) =
+        crate::kem::encapsulate_mlkem(&ephem_ml.ek_bytes).map_err(|_| CoreError::Malformed)?;
+    let (hqc_ek, _) =
+        crate::kex_combiner::Hqc256Keypair::generate().map_err(|_| CoreError::Malformed)?;
+    let (hqc_ct, _) = crate::kex_combiner::Hqc256Keypair::encapsulate(&hqc_ek)
+        .map_err(|_| CoreError::Malformed)?;
+    let mut out = vec![0u8; DTN_ANON_V2_BUCKET_BYTES];
+    out[0..6].copy_from_slice(DTN_ANON_V2_MAGIC);
+    out[6..6 + MLKEM_CT].copy_from_slice(&mlkem_ct);
+    out[6 + MLKEM_CT..6 + MLKEM_CT + crate::kex_combiner::HQC256_CT_LEN]
+        .copy_from_slice(&hqc_ct);
+    getrandom::fill(&mut out[6 + MLKEM_CT + crate::kex_combiner::HQC256_CT_LEN..])
+        .map_err(|_| CoreError::OsRandom)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1321,5 +1638,124 @@ mod tests {
         let mut bad_sec_flag = wire;
         bad_sec_flag[pn_flag_off + 1] = 2;
         assert!(DtnBundle::from_bytes(&bad_sec_flag).is_err());
+    }
+
+    #[test]
+    fn bp7an2_seal_open_roundtrip_otp_and_tamper_guards() {
+        let recipient_ml = DtnMlKemKeypair::generate().unwrap();
+        let recipient_ml2 = DtnMlKemKeypair::generate().unwrap();
+        let (hqc_ek, hqc_sk) = crate::kex_combiner::Hqc256Keypair::generate().unwrap();
+        let (sender_mldsa_sk, sender_mldsa_vk) = Mldsa87SigningKey::generate().unwrap();
+        let signer = AuthSigner::SoftwareOrTpmUnsealed(sender_mldsa_sk);
+        let (sender_slh_sk, sender_slh_vk) = crate::auth::SlhDsa256sSigningKey::generate().unwrap();
+        let (_, attacker_slh_vk) = crate::auth::SlhDsa256sSigningKey::generate().unwrap();
+        let psk = [0x9Au8; 32];
+        let otp = [0x5Cu8; 1024];
+
+        let bundle = DtnBundle::new_plaintext(
+            "dtn://secret-silo-01",
+            "dtn://secret-sub-09",
+            "dtn://secret-silo-01",
+            1_700_000_000_000,
+            7,
+            60_000,
+            8,
+            b"STRATEGIC-EAM-2027-V2",
+        )
+        .unwrap();
+
+        let wire = bundle
+            .seal_anonymous_v2(
+                &recipient_ml.ek_bytes,
+                &hqc_ek,
+                &signer,
+                &sender_slh_sk,
+                Some(&psk),
+                Some(&otp),
+            )
+            .unwrap();
+        assert_eq!(wire.len(), DTN_ANON_V2_BUCKET_BYTES);
+        assert!(wire.starts_with(DTN_ANON_V2_MAGIC));
+        assert!(!wire.windows(16).any(|w| w == b"dtn://secret-sil"));
+        assert!(!wire.windows(32).any(|w| w == &sender_slh_vk.to_bytes()[..32]));
+
+        let (opened, pt) = DtnBundle::open_anonymous_v2_pinned(
+            &wire,
+            &recipient_ml.dk,
+            &recipient_ml.ek_bytes,
+            &hqc_sk,
+            &sender_mldsa_vk.to_bytes(),
+            &sender_slh_vk.to_bytes(),
+            Some(&psk),
+            Some(&otp),
+        )
+        .unwrap();
+        assert_eq!(pt, b"STRATEGIC-EAM-2027-V2");
+        assert_eq!(opened.primary.source_eid, "dtn://secret-silo-01");
+
+        // Wrong OTP fails parsing/signature
+        assert!(DtnBundle::open_anonymous_v2_pinned(
+            &wire,
+            &recipient_ml.dk,
+            &recipient_ml.ek_bytes,
+            &hqc_sk,
+            &sender_mldsa_vk.to_bytes(),
+            &sender_slh_vk.to_bytes(),
+            Some(&psk),
+            None,
+        )
+        .is_err());
+
+        // Wrong PSK fails MAC
+        assert!(DtnBundle::open_anonymous_v2_pinned(
+            &wire,
+            &recipient_ml.dk,
+            &recipient_ml.ek_bytes,
+            &hqc_sk,
+            &sender_mldsa_vk.to_bytes(),
+            &sender_slh_vk.to_bytes(),
+            Some(&[0x11u8; 32]),
+            Some(&otp),
+        )
+        .is_err());
+
+        // Wrong recipient ML-KEM dk or wrong SLH-DSA pin fails closed
+        assert!(DtnBundle::open_anonymous_v2_pinned(
+            &wire,
+            &recipient_ml2.dk,
+            &recipient_ml2.ek_bytes,
+            &hqc_sk,
+            &sender_mldsa_vk.to_bytes(),
+            &sender_slh_vk.to_bytes(),
+            Some(&psk),
+            Some(&otp),
+        )
+        .is_err());
+        assert!(DtnBundle::open_anonymous_v2_pinned(
+            &wire,
+            &recipient_ml.dk,
+            &recipient_ml.ek_bytes,
+            &hqc_sk,
+            &sender_mldsa_vk.to_bytes(),
+            &attacker_slh_vk.to_bytes(),
+            Some(&psk),
+            Some(&otp),
+        )
+        .is_err());
+
+        // Decoy fails closed identically to tampered ciphertext
+        let decoy = generate_anonymous_v2_decoy().unwrap();
+        assert_eq!(decoy.len(), DTN_ANON_V2_BUCKET_BYTES);
+        assert!(DtnBundle::open_anonymous_v2_pinned(
+            &decoy,
+            &recipient_ml.dk,
+            &recipient_ml.ek_bytes,
+            &hqc_sk,
+            &sender_mldsa_vk.to_bytes(),
+            &sender_slh_vk.to_bytes(),
+            Some(&psk),
+            Some(&otp),
+        )
+        .is_err());
     }
 }

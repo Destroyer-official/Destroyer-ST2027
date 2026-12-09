@@ -233,3 +233,125 @@ fn dudect_rust_leaky_comparator_detected_as_positive_control() {
         t.abs()
     );
 }
+
+#[test]
+fn dudect_rust_gf16_mul_passes_statistical_timing() {
+    let mut rng: u64 = 0xA1B2C3D4E5F60718;
+    let mut pairs: Vec<((u16, u16), (u16, u16))> = Vec::with_capacity(64);
+    for _ in 0..64 {
+        let a0 = (xorshift64(&mut rng) & 0x0003) as u16;
+        let b0 = (xorshift64(&mut rng) & 0x0001) as u16;
+        let a1 = 0xFFFF ^ ((xorshift64(&mut rng) & 0x00FF) as u16);
+        let b1 = 0xFFFF ^ ((xorshift64(&mut rng) & 0x00FF) as u16);
+        pairs.push(((a0, b0), (a1, b1)));
+    }
+    let t = measure_pair_t_statistic(&pairs, &mut rng, |&(a, b)| {
+        let mut acc = 0u16;
+        for _ in 0..16 {
+            acc ^= destroyer_core::pir_byzantine::gf16_mul(black_box(a), black_box(b));
+        }
+        black_box(acc) != 0
+    });
+    println!(
+        "[DudeCT-Rust] gf16_mul (sparse vs dense): |t| = {:.4} (Threshold = 4.5)",
+        t.abs()
+    );
+    assert!(
+        t.abs() < 4.5,
+        "gf16_mul leaked timing! |t| = {}",
+        t.abs()
+    );
+}
+
+#[test]
+fn dudect_rust_ct_is_all_zeros_passes_statistical_timing() {
+    let mut rng: u64 = 0x55AA33CC77EE1199;
+    let mut pairs: Vec<([u8; 32], [u8; 32])> = Vec::with_capacity(64);
+    for _ in 0..64 {
+        let mut non_zero = [0u8; 32];
+        non_zero[0] = ((xorshift64(&mut rng) & 0xFE) | 1) as u8;
+        pairs.push(([0u8; 32], non_zero));
+    }
+    let t = measure_pair_t_statistic(&pairs, &mut rng, |cand| {
+        destroyer_core::kex_combiner::ct_is_all_zeros(black_box(cand))
+    });
+    println!(
+        "[DudeCT-Rust] ct_is_all_zeros: |t| = {:.4} (Threshold = 4.5)",
+        t.abs()
+    );
+    assert!(
+        t.abs() < 4.5,
+        "ct_is_all_zeros leaked timing! |t| = {}",
+        t.abs()
+    );
+}
+
+#[test]
+fn dudect_rust_pq_kem_decap_implicit_rejection_timing() {
+    let mut rng: u64 = 0x9988776655443322;
+    let recip_ml = destroyer_core::dtn_bundle::DtnMlKemKeypair::generate().unwrap();
+    let (hqc_ek, hqc_sk) = destroyer_core::kex_combiner::Hqc256Keypair::generate().unwrap();
+    let (valid_hqc_ct, _) =
+        destroyer_core::kex_combiner::Hqc256Keypair::encapsulate(&hqc_ek).unwrap();
+    let mut bad_hqc_ct = valid_hqc_ct.clone();
+    bad_hqc_ct[17] ^= 0x80;
+
+    let (valid_ml_ct, _) = destroyer_core::kem::encapsulate_mlkem(&recip_ml.ek_bytes).unwrap();
+    let mut bad_ml_ct = valid_ml_ct.clone();
+    bad_ml_ct[11] ^= 0x40;
+
+    let mut samples0 = Vec::with_capacity(200);
+    let mut samples1 = Vec::with_capacity(200);
+    for k in 0..40 {
+        let c = if k & 1 == 0 { &valid_hqc_ct } else { &bad_hqc_ct };
+        black_box(hqc_sk.decapsulate(black_box(c)).unwrap());
+    }
+    for _ in 0..320 {
+        let coin = (xorshift64(&mut rng) & 1) == 0;
+        let c = if coin { &valid_hqc_ct } else { &bad_hqc_ct };
+        let t0 = Instant::now();
+        let ss = hqc_sk.decapsulate(black_box(c)).unwrap();
+        let elapsed = t0.elapsed().as_nanos() as f64;
+        black_box(&*ss);
+        if coin {
+            samples0.push(elapsed);
+        } else {
+            samples1.push(elapsed);
+        }
+    }
+    let t_hqc = cropped_welch_t_statistic(&samples0, &samples1);
+    println!(
+        "[DudeCT-Rust] HQC-256 decapsulate (valid vs implicit reject): |t| = {:.4} (Threshold = 4.5)",
+        t_hqc.abs()
+    );
+    assert!(t_hqc.abs() < 4.5, "HQC-256 decap timing oracle! |t| = {}", t_hqc.abs());
+
+    // Verify ML-KEM-1024 FO implicit rejection executes without fast-fail
+    use ml_kem::kem::Decapsulate;
+    use ml_kem::{Ciphertext, MlKem1024};
+    let ml_valid_arr: [u8; destroyer_core::kem::MLKEM_CT] = valid_ml_ct.try_into().unwrap();
+    let ml_bad_arr: [u8; destroyer_core::kem::MLKEM_CT] = bad_ml_ct.try_into().unwrap();
+    let ml_c0: Ciphertext<MlKem1024> = ml_valid_arr.into();
+    let ml_c1: Ciphertext<MlKem1024> = ml_bad_arr.into();
+    let mut ml_s0 = Vec::with_capacity(200);
+    let mut ml_s1 = Vec::with_capacity(200);
+    for _ in 0..400 {
+        let coin = (xorshift64(&mut rng) & 1) == 0;
+        let c = if coin { &ml_c0 } else { &ml_c1 };
+        let t0 = Instant::now();
+        let ss = recip_ml.dk.decapsulate(black_box(c));
+        let elapsed = t0.elapsed().as_nanos() as f64;
+        black_box(ss.as_slice());
+        if coin {
+            ml_s0.push(elapsed);
+        } else {
+            ml_s1.push(elapsed);
+        }
+    }
+    let t_ml = cropped_welch_t_statistic(&ml_s0, &ml_s1);
+    println!(
+        "[DudeCT-Rust] ML-KEM-1024 decapsulate (valid vs implicit reject): |t| = {:.4} (Threshold = 4.5)",
+        t_ml.abs()
+    );
+    assert!(t_ml.abs() < 4.5, "ML-KEM-1024 decap timing oracle! |t| = {}", t_ml.abs());
+}
