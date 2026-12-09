@@ -118,14 +118,13 @@ def pytest_sessionstart(session):
             except Exception:
                 pass
 
-        # 4. Build rust_data_plane (secure-transmit and cdylib)
-        data_plane_debug = repo_root / "rust_data_plane" / "target" / "debug" / ("secure-transmit.exe" if os.name == "nt" else "secure-transmit")
-        if not data_plane_debug.exists():
-            try:
-                subprocess.run([cargo, "build", "--manifest-path", str(repo_root / "rust_data_plane" / "Cargo.toml"), "--offline", "--features", "lab-surfaces", "--bin", "secure-transmit"],
-                               check=True, timeout=120, capture_output=True)
-            except Exception:
-                pass
+        # 4. Build rust_data_plane debug binary with lab-surfaces enabled (even if
+        # an earlier `--no-default-features` cargo test overwrote target/debug/secure-transmit).
+        try:
+            subprocess.run([cargo, "build", "--manifest-path", str(repo_root / "rust_data_plane" / "Cargo.toml"), "--locked", "--offline", "--features", "lab-surfaces", "--bin", "secure-transmit"],
+                           check=True, timeout=120, capture_output=True)
+        except Exception:
+            pass
 
         # 5. Build and install destroyer_core via pip/maturin or provide _native extension
         try:
