@@ -31,9 +31,10 @@ use sha2::{Sha384, Sha512};
 use sha3::Digest;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::auth::Mldsa87VerifyingKey;
 use crate::dtn_bundle::DtnMlKemKeypair;
 use crate::kem::{encapsulate_mlkem, MLKEM_CT, MLKEM_PK};
-use crate::policy::CoreError;
+use crate::policy::{CoreError, MLDSA87_PK, MLDSA87_SIG};
 
 /// Wire magic identifying a fixed-size Post-Quantum Sphinx/Outfox mix packet.
 pub const MIX_MAGIC: &[u8; 6] = b"STMIX1";
@@ -1038,6 +1039,225 @@ impl Stmix2EpochBatcher {
     }
 }
 
+/// Wire magic for signed Quorum Epoch Manifest (`ST2027EP`).
+pub const EPOCH_MANIFEST_MAGIC: &[u8; 8] = b"ST2027EP";
+/// ML-DSA-87 signature domain for Quorum Epoch Manifests.
+pub const EPOCH_MANIFEST_DOMAIN: &[u8] = b"ST2027-EPOCH-MANIFEST-v1";
+const EPOCH_MANIFEST_MAX_SIGS: usize = 32;
+
+/// Cryptographically signed Quorum Epoch Manifest anchoring synchronous `STMIX2` rounds
+/// without trusting raw wall-clock NTP responses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpochManifest {
+    pub epoch: u64,
+    pub epoch_duration_ms: u64,
+    pub issued_unix_ms: u64,
+    pub expires_unix_ms: u64,
+    /// Pairs of `(SHA-256(signer_mldsa87_pk), ML-DSA-87 signature over canonical_bytes)`.
+    pub signatures: Vec<([u8; 32], Vec<u8>)>,
+}
+
+impl EpochManifest {
+    pub fn new(
+        epoch: u64,
+        epoch_duration_ms: u64,
+        issued_unix_ms: u64,
+        expires_unix_ms: u64,
+    ) -> Result<Self, CoreError> {
+        if epoch_duration_ms == 0 || expires_unix_ms <= issued_unix_ms {
+            return Err(CoreError::Malformed);
+        }
+        Ok(Self {
+            epoch,
+            epoch_duration_ms,
+            issued_unix_ms,
+            expires_unix_ms,
+            signatures: Vec::new(),
+        })
+    }
+
+    fn canonical_body(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(40);
+        out.extend_from_slice(EPOCH_MANIFEST_MAGIC);
+        out.extend_from_slice(&self.epoch.to_be_bytes());
+        out.extend_from_slice(&self.epoch_duration_ms.to_be_bytes());
+        out.extend_from_slice(&self.issued_unix_ms.to_be_bytes());
+        out.extend_from_slice(&self.expires_unix_ms.to_be_bytes());
+        out
+    }
+
+    pub fn sign_append(&mut self, signer: &crate::auth::AuthSigner) -> Result<(), CoreError> {
+        use sha2::{Digest, Sha256};
+
+        if self.signatures.len() >= EPOCH_MANIFEST_MAX_SIGS {
+            return Err(CoreError::Oversize);
+        }
+        let pk = signer.verifying_bytes();
+        if pk.len() != MLDSA87_PK {
+            return Err(CoreError::Malformed);
+        }
+        let pk_hash: [u8; 32] = Sha256::digest(&pk).into();
+        let body = self.canonical_body();
+        let sig = signer.sign(EPOCH_MANIFEST_DOMAIN, &body)?;
+        self.signatures.push((pk_hash, sig));
+        Ok(())
+    }
+
+    /// Verify freshness (`issued_unix_ms <= now_unix_ms <= expires_unix_ms`) and at least
+    /// `threshold` distinct pinned quorum authority `ML-DSA-87` signatures.
+    pub fn verify_quorum(
+        &self,
+        pinned_pks: &[Vec<u8>],
+        threshold: usize,
+        now_unix_ms: u64,
+    ) -> Result<(), CoreError> {
+        use sha2::{Digest, Sha256};
+
+        if self.epoch_duration_ms == 0
+            || threshold == 0
+            || pinned_pks.len() < threshold
+            || now_unix_ms < self.issued_unix_ms
+            || now_unix_ms > self.expires_unix_ms
+        {
+            return Err(CoreError::Stale);
+        }
+
+        let body = self.canonical_body();
+        let mut valid_signers: Vec<[u8; 32]> = Vec::new();
+        for pk_bytes in pinned_pks {
+            if pk_bytes.len() != MLDSA87_PK {
+                return Err(CoreError::Malformed);
+            }
+            let vk = Mldsa87VerifyingKey::from_bytes(pk_bytes)?;
+            let pk_hash: [u8; 32] = Sha256::digest(pk_bytes).into();
+            if valid_signers.iter().any(|seen| crate::ct::ct_eq(seen, &pk_hash)) {
+                continue;
+            }
+            for (sig_pk_hash, sig) in &self.signatures {
+                if crate::ct::ct_eq(sig_pk_hash, &pk_hash)
+                    && vk.verify(EPOCH_MANIFEST_DOMAIN, &body, sig).is_ok()
+                {
+                    valid_signers.push(pk_hash);
+                    break;
+                }
+            }
+        }
+        if valid_signers.len() >= threshold {
+            Ok(())
+        } else {
+            Err(CoreError::AuthRequired)
+        }
+    }
+
+    pub fn to_bytes(&self) -> Result<Vec<u8>, CoreError> {
+        if self.signatures.len() > EPOCH_MANIFEST_MAX_SIGS {
+            return Err(CoreError::Oversize);
+        }
+        let mut out = self.canonical_body();
+        out.push(self.signatures.len() as u8);
+        for (pk_hash, sig) in &self.signatures {
+            if sig.len() != MLDSA87_SIG {
+                return Err(CoreError::Malformed);
+            }
+            out.extend_from_slice(pk_hash);
+            out.extend_from_slice(&(sig.len() as u16).to_be_bytes());
+            out.extend_from_slice(sig);
+        }
+        Ok(out)
+    }
+
+    pub fn from_bytes(raw: &[u8]) -> Result<Self, CoreError> {
+        if raw.len() < 41 || !crate::ct::ct_eq(&raw[..8], EPOCH_MANIFEST_MAGIC) {
+            return Err(CoreError::Malformed);
+        }
+        let epoch = u64::from_be_bytes(raw[8..16].try_into().unwrap());
+        let epoch_duration_ms = u64::from_be_bytes(raw[16..24].try_into().unwrap());
+        let issued_unix_ms = u64::from_be_bytes(raw[24..32].try_into().unwrap());
+        let expires_unix_ms = u64::from_be_bytes(raw[32..40].try_into().unwrap());
+        let sig_count = raw[40] as usize;
+        if epoch_duration_ms == 0
+            || expires_unix_ms <= issued_unix_ms
+            || sig_count > EPOCH_MANIFEST_MAX_SIGS
+        {
+            return Err(CoreError::Malformed);
+        }
+        let mut off = 41usize;
+        let mut signatures = Vec::with_capacity(sig_count);
+        for _ in 0..sig_count {
+            if raw.len().saturating_sub(off) < 34 {
+                return Err(CoreError::Malformed);
+            }
+            let mut pk_hash = [0u8; 32];
+            pk_hash.copy_from_slice(&raw[off..off + 32]);
+            off += 32;
+            let sig_len = u16::from_be_bytes(raw[off..off + 2].try_into().unwrap()) as usize;
+            off += 2;
+            if sig_len != MLDSA87_SIG || raw.len().saturating_sub(off) < sig_len {
+                return Err(CoreError::Malformed);
+            }
+            let sig = raw[off..off + sig_len].to_vec();
+            off += sig_len;
+            signatures.push((pk_hash, sig));
+        }
+        if off != raw.len() {
+            return Err(CoreError::Malformed);
+        }
+        Ok(Self {
+            epoch,
+            epoch_duration_ms,
+            issued_unix_ms,
+            expires_unix_ms,
+            signatures,
+        })
+    }
+}
+
+/// Constant-Rate `STMIX2` Epoch Transmit Scheduler: guarantees an exact fixed `quota_per_epoch`
+/// of uniform `131,072 B` packets per synchronous epoch regardless of real traffic volume.
+pub struct EpochTxScheduler {
+    pub quota_per_epoch: usize,
+    queue: std::collections::VecDeque<Vec<u8>>,
+}
+
+impl EpochTxScheduler {
+    pub fn new(quota_per_epoch: usize) -> Result<Self, CoreError> {
+        if quota_per_epoch == 0 || quota_per_epoch > 4096 {
+            return Err(CoreError::Malformed);
+        }
+        Ok(Self {
+            quota_per_epoch,
+            queue: std::collections::VecDeque::new(),
+        })
+    }
+
+    pub fn enqueue(&mut self, packet: Vec<u8>) -> Result<(), CoreError> {
+        if packet.len() != MIX2_PACKET_BYTES {
+            return Err(CoreError::Oversize);
+        }
+        self.queue.push_back(packet);
+        Ok(())
+    }
+
+    pub fn queued_len(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Pop up to `quota_per_epoch` queued real `STMIX2` packets, fill all remaining slots
+    /// with `generate_mix2_decoy()`, and CSPRNG-shuffle the outgoing epoch batch.
+    pub fn pop_epoch_batch(&mut self) -> Result<Vec<Vec<u8>>, CoreError> {
+        let mut batch = Vec::with_capacity(self.quota_per_epoch);
+        for _ in 0..self.quota_per_epoch {
+            if let Some(real_pkt) = self.queue.pop_front() {
+                batch.push(real_pkt);
+            } else {
+                batch.push(generate_mix2_decoy()?);
+            }
+        }
+        csprng_shuffle(&mut batch)?;
+        Ok(batch)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1422,5 +1642,53 @@ mod tests {
         );
         assert!(fwd_abort.is_empty());
         assert!(fin_abort.is_empty());
+    }
+
+    #[test]
+    fn test_epoch_manifest_quorum_and_constant_rate_tx_scheduler() {
+        let (sk1, vk1) = crate::auth::Mldsa87SigningKey::generate().unwrap();
+        let (sk2, vk2) = crate::auth::Mldsa87SigningKey::generate().unwrap();
+        let (_sk3, vk3) = crate::auth::Mldsa87SigningKey::generate().unwrap();
+        let s1 = crate::auth::AuthSigner::SoftwareOrTpmUnsealed(sk1);
+        let s2 = crate::auth::AuthSigner::SoftwareOrTpmUnsealed(sk2);
+
+        let mut manifest = EpochManifest::new(42, 60_000, 1_790_000_000_000, 1_790_000_120_000).unwrap();
+        manifest.sign_append(&s1).unwrap();
+        manifest.sign_append(&s2).unwrap();
+        // Duplicate signature by s1 must not count twice toward threshold
+        manifest.sign_append(&s1).unwrap();
+
+        let wire = manifest.to_bytes().unwrap();
+        let parsed = EpochManifest::from_bytes(&wire).unwrap();
+        let pins = vec![vk1.to_bytes(), vk2.to_bytes(), vk3.to_bytes()];
+
+        // Threshold 2 passes within validity window
+        parsed.verify_quorum(&pins, 2, 1_790_000_050_000).unwrap();
+        // Threshold 3 fails (only 2 distinct quorum signers signed)
+        assert!(parsed.verify_quorum(&pins, 3, 1_790_000_050_000).is_err());
+        // Expired clock fails
+        assert!(parsed.verify_quorum(&pins, 2, 1_790_000_200_000).is_err());
+        // Tampered manifest fails ML-DSA-87 verify
+        let mut corrupted = wire.clone();
+        corrupted[10] ^= 0x01;
+        let bad = EpochManifest::from_bytes(&corrupted).unwrap();
+        assert!(bad.verify_quorum(&pins, 2, 1_790_000_050_000).is_err());
+
+        // Constant-rate TX scheduler emits exact quota_per_epoch of 131,072B frames regardless of backlog
+        let mut sched = EpochTxScheduler::new(4).unwrap();
+        let real_pkt = generate_mix2_decoy().unwrap();
+        sched.enqueue(real_pkt.clone()).unwrap();
+        assert_eq!(sched.queued_len(), 1);
+
+        let batch1 = sched.pop_epoch_batch().unwrap();
+        assert_eq!(batch1.len(), 4);
+        assert!(batch1.iter().all(|p| p.len() == MIX2_PACKET_BYTES));
+        assert!(batch1.contains(&real_pkt));
+        assert_eq!(sched.queued_len(), 0);
+
+        // Idle epoch produces exact same frame count (4) & size (131,072B) filled with decoys
+        let batch2 = sched.pop_epoch_batch().unwrap();
+        assert_eq!(batch2.len(), 4);
+        assert!(batch2.iter().all(|p| p.len() == MIX2_PACKET_BYTES));
     }
 }

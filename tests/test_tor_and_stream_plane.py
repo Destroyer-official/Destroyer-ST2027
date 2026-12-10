@@ -3820,3 +3820,284 @@ def test_strategic_mode_refuses_clearnet_conflux_and_legacy_modes(tmp_path: Path
         assert "STRATEGIC REFUSAL" in r.stdout + r.stderr
 
 
+@pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
+def test_dtn_shard_and_reassemble_multi_bp7an2_cli(tmp_path: Path):
+    """Verify dtn-shard splits an 80 KiB file into fixed <=32 KiB shards, seals each
+    inside uniform 98,304 B BP7AN2 envelopes, opens them via dtn-open --v2, and
+    reassembles the exact original bytes via dtn-reassemble."""
+    import os
+    import hashlib
+
+    env = _clean_lab_env()
+    _psk, i_sk, i_pk, _r_sk, _r_pk = _provision_identity_and_psk(tmp_path, env)
+
+    rec_ml_dk, rec_ml_ek = tmp_path / "rec_ml.dk", tmp_path / "rec_ml.ek"
+    rec_hqc_dk, rec_hqc_ek = tmp_path / "rec_hqc.dk", tmp_path / "rec_hqc.ek"
+    send_slh_sk, send_slh_pk = tmp_path / "send_slh.sk", tmp_path / "send_slh.pk"
+    for cmd in (
+        [str(RUST_BIN), "dtn-keygen", "--out-dk", str(rec_ml_dk), "--out-ek", str(rec_ml_ek)],
+        [str(RUST_BIN), "hqc-keygen", "--out-dk", str(rec_hqc_dk), "--out-ek", str(rec_hqc_ek)],
+        [str(RUST_BIN), "slh-keygen", "--out-sk", str(send_slh_sk), "--out-pk", str(send_slh_pk)],
+    ):
+        subprocess.run(cmd, check=True, env=env, capture_output=True, text=True, timeout=15)
+
+    big_doc = os.urandom(80_000)
+    src_doc = tmp_path / "large_strategic_opord.bin"
+    src_doc.write_bytes(big_doc)
+
+    shard_dir = tmp_path / "shards"
+    sh_r = subprocess.run(
+        [str(RUST_BIN), "dtn-shard", "--in", str(src_doc), "--out-dir", str(shard_dir)],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert "shards=3" in sh_r.stdout
+    shard_files = sorted(shard_dir.glob("shard_*.bin"))
+    assert len(shard_files) == 3
+
+    opened_dir = tmp_path / "opened_shards"
+    opened_dir.mkdir()
+    for idx, sf in enumerate(shard_files):
+        sealed_p = tmp_path / f"sealed_{idx}.bp7an2"
+        subprocess.run(
+            [
+                str(RUST_BIN), "dtn-seal",
+                "--v2", "--anonymous",
+                "--src-eid", "dtn://red/cmd",
+                "--dst-eid", "dtn://drop/shard",
+                "--recipient-ek-file", str(rec_ml_ek),
+                "--recipient-hqc-ek-file", str(rec_hqc_ek),
+                "--auth-sk-file", str(i_sk),
+                "--slh-sk-file", str(send_slh_sk),
+                "--in", str(sf),
+                "--out", str(sealed_p),
+            ],
+            check=True, env=env, capture_output=True, text=True, timeout=20,
+        )
+        assert sealed_p.stat().st_size == 98_304
+        out_pt = opened_dir / f"open_{idx:04}.bin"
+        subprocess.run(
+            [
+                str(RUST_BIN), "dtn-open",
+                "--v2", "--anonymous",
+                "--dk-file", str(rec_ml_dk),
+                "--ek-file", str(rec_ml_ek),
+                "--hqc-dk-file", str(rec_hqc_dk),
+                "--sender-auth-pk-file", str(i_pk),
+                "--sender-slh-pk-file", str(send_slh_pk),
+                "--in", str(sealed_p),
+                "--out", str(out_pt),
+            ],
+            check=True, env=env, capture_output=True, text=True, timeout=20,
+        )
+
+    restored_doc = tmp_path / "restored_opord.bin"
+    reasm_r = subprocess.run(
+        [str(RUST_BIN), "dtn-reassemble", "--dir", str(opened_dir), "--out", str(restored_doc)],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert "shards=3 bytes=80000" in reasm_r.stdout
+    assert hashlib.sha384(restored_doc.read_bytes()).digest() == hashlib.sha384(big_doc).digest()
+
+
+@pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
+def test_epoch_manifest_quorum_and_mix_epoch_tx_cli(tmp_path: Path):
+    """Verify Quorum Epoch Manifest ML-DSA-87 threshold signing/verification and continuous
+    constant-rate mix-epoch-tx transmission (real outbox payload + cover decoys = exact quota)."""
+    env = _clean_lab_env()
+    _psk, sk1, pk1, sk2, pk2 = _provision_identity_and_psk(tmp_path, env)
+    sk3 = tmp_path / "q3.sk"
+    pk3 = tmp_path / "q3.pk"
+    subprocess.run(
+        [str(RUST_BIN), "auth-keygen", "--out-sk", str(sk3), "--out-pk", str(pk3)],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+
+    manifest_path = tmp_path / "epoch42.manifest"
+    subprocess.run(
+        [
+            str(RUST_BIN), "epoch-manifest-sign",
+            "--epoch", "42", "--epoch-ms", "200", "--ttl-ms", "120000",
+            "--auth-sk-file", f"{sk1},{sk2}",
+            "--out", str(manifest_path),
+        ],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    v_ok = subprocess.run(
+        [
+            str(RUST_BIN), "epoch-manifest-verify",
+            "--in", str(manifest_path),
+            "--quorum-pks", f"{pk1},{pk2},{pk3}",
+            "--threshold", "2",
+        ],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert "epoch=42 duration_ms=200 threshold=2/3 valid=true" in v_ok.stdout
+
+    # Threshold 3 with only 2 signers must fail closed
+    v_fail = subprocess.run(
+        [
+            str(RUST_BIN), "epoch-manifest-verify",
+            "--in", str(manifest_path),
+            "--quorum-pks", f"{pk1},{pk2},{pk3}",
+            "--threshold", "3",
+        ],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert v_fail.returncode != 0
+
+    # Launch single-hop STMIX2 relay accepting exact 2 epochs * 2 packets = 4 frames (1 real + 3 decoys)
+    ml_dk, ml_ek = tmp_path / "mix_ml.dk", tmp_path / "mix_ml.ek"
+    mc_dk, mc_ek = tmp_path / "mix_mc.dk", tmp_path / "mix_mc.ek"
+    subprocess.run(
+        [str(RUST_BIN), "mix-keygen", "--out-dk", str(ml_dk), "--out-ek", str(ml_ek)],
+        check=True, env=env, capture_output=True, text=True, timeout=15,
+    )
+    subprocess.run(
+        [str(RUST_BIN), "mceliece-keygen", "--out-dk", str(mc_dk), "--out-ek", str(mc_ek)],
+        check=True, env=env, capture_output=True, text=True, timeout=20,
+    )
+    final_dir = tmp_path / "final_drop"
+    final_dir.mkdir()
+    replay_db = tmp_path / "relay.replay"
+
+    relay = subprocess.Popen(
+        [
+            str(RUST_BIN), "mix-relay", "--v2",
+            "--dk-file", str(ml_dk),
+            "--mc-dk-file", str(mc_dk),
+            "--epoch", "42",
+            "--replay-db", str(replay_db),
+            "--bind", "127.0.0.1:0",
+            "--final-dir", str(final_dir),
+            "--require-cookie",
+            "--max-packets", "4",
+            "--timeout-ms", "15000",
+        ],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+    )
+    try:
+        relay_addr = _wait_listening_line(relay, r"mix-relay: LISTENING (\S+)")
+        outbox = tmp_path / "tx_outbox"
+        outbox.mkdir()
+        (outbox / "msg01.bin").write_bytes(b"CONSTANT-RATE-EPOCH-REAL-MESSAGE")
+
+        tx_r = subprocess.run(
+            [
+                str(RUST_BIN), "mix-epoch-tx",
+                "--to", relay_addr,
+                "--route", f"{ml_ek}+{mc_ek}@final.drop",
+                "--quota", "2", "--epochs", "2", "--epoch-ms", "50",
+                "--outbox", str(outbox),
+                "--manifest", str(manifest_path),
+                "--quorum-pks", f"{pk1},{pk2},{pk3}",
+                "--threshold", "2",
+                "--require-cookie",
+                "--allow-loopback-hops",
+                "--timeout-ms", "10000",
+            ],
+            check=True, env=env, capture_output=True, text=True, timeout=30,
+        )
+        assert "base_epoch=42 epochs=2 quota=2 real_queued=1 total_sent=4" in tx_r.stdout
+        assert list(outbox.glob("*")) == []  # Sent payload removed cleanly from outbox
+
+        relay_out, _ = relay.communicate(timeout=15)
+        assert relay.returncode == 0, relay_out
+        dropped = list(final_dir.glob("*"))
+        assert len(dropped) == 1
+        assert dropped[0].read_bytes() == b"CONSTANT-RATE-EPOCH-REAL-MESSAGE"
+    finally:
+        if relay.poll() is None:
+            relay.kill()
+            relay.wait(timeout=5)
+
+
+@pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
+def test_pir_fetch_staggered_jitter_and_stateful_lms_prod_refusal(tmp_path: Path):
+    """Verify pir-fetch --stagger-max-ms randomized dispatch & --strategic-mode refusal of
+    --stagger-max-ms 0, plus fail-closed refusal of experimental LMS/XMSS in P2P_PRODUCTION=1."""
+    import os
+    import socket
+
+    env = _clean_lab_env()
+    psk_path, i_sk, i_pk, r_sk, r_pk = _provision_identity_and_psk(tmp_path, env)
+    records = [os.urandom(128) for _ in range(4)]
+    store_p = tmp_path / "pir.store"
+    store_p.write_bytes(b"".join(records))
+
+    servers = []
+    addrs = []
+    try:
+        for _ in range(3):
+            srv = subprocess.Popen(
+                [
+                    str(RUST_BIN), "pir-server", "--byzantine",
+                    "--store", str(store_p),
+                    "--record-bytes", "128",
+                    "--psk-file", str(psk_path),
+                    "--auth-sk-file", str(r_sk),
+                    "--peer-auth-pk-file", str(i_pk),
+                    "--require-cookie",
+                    "--bind", "127.0.0.1:0",
+                    "--max-requests", "1",
+                    "--timeout-ms", "15000",
+                ],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            )
+            servers.append(srv)
+            addrs.append(_wait_listening_line(srv, r"pir-server: LISTENING (\S+)"))
+
+        out_p = tmp_path / "staggered_rec.bin"
+        r = subprocess.run(
+            [
+                str(RUST_BIN), "pir-fetch", "--byzantine",
+                "--threshold", "1", "--min-responses", "3",
+                "--mirrors", ",".join(addrs),
+                "--records", "4", "--index", "2",
+                "--psk-file", str(psk_path),
+                "--auth-sk-file", str(i_sk),
+                "--peer-auth-pk-file", str(r_pk),
+                "--require-cookie", "--quantum", "496",
+                "--stagger-max-ms", "120",
+                "--allow-loopback-mirrors",
+                "--out", str(out_p),
+                "--timeout-ms", "15000",
+            ],
+            check=True, env=env, capture_output=True, text=True, timeout=25,
+        )
+        assert "stagger_max_ms=120" in r.stdout
+        assert out_p.read_bytes() == records[2]
+    finally:
+        for s in servers:
+            if s.poll() is None:
+                s.kill()
+                s.wait(timeout=5)
+
+    # --strategic-mode refuses --stagger-max-ms 0
+    bad_strat = subprocess.run(
+        [
+            str(RUST_BIN), "pir-fetch", "--byzantine",
+            "--mirrors", "127.0.0.1:1001,127.0.0.1:1002,127.0.0.1:1003,127.0.0.1:1004,127.0.0.1:1005",
+            "--records", "4", "--index", "0", "--require-cookie",
+            "--psk-file", str(psk_path), "--auth-sk-file", str(i_sk), "--peer-auth-pk-file", str(r_pk),
+            "--stagger-max-ms", "0", "--allow-loopback-mirrors",
+            "--out", str(tmp_path / "never.bin"), "--strategic-mode",
+        ],
+        env=env, capture_output=True, text=True, timeout=10,
+    )
+    assert bad_strat.returncode != 0
+    assert "STRATEGIC REFUSAL" in bad_strat.stdout + bad_strat.stderr
+
+    # Experimental custom Python LMS/XMSS must refuse even with P2P_ENABLE_EXPERIMENTAL=1 when P2P_PRODUCTION=1
+    prod_env = env.copy()
+    prod_env["P2P_PRODUCTION"] = "1"
+    prod_env["P2P_ENABLE_EXPERIMENTAL"] = "1"
+    prod_env.pop("P2P_LAB_MODE", None)
+    lms_r = subprocess.run(
+        [sys.executable, "stateful_artifact_signing.py", "keygen", "--alg", "lms", "--key-dir", str(tmp_path / "lms_k")],
+        env=prod_env, capture_output=True, text=True, timeout=15,
+    )
+    assert lms_r.returncode != 0
+    assert "PRODUCTION REFUSAL" in lms_r.stdout + lms_r.stderr
+
+
+

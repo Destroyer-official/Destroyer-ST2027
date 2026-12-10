@@ -28,6 +28,10 @@ use core::ptr;
 use core::sync::atomic::{compiler_fence, fence, AtomicU32, Ordering};
 use zeroize::Zeroize;
 
+#[allow(dead_code)]
+#[path = "../../../rust_data_plane/src/nostd_microcore.rs"]
+mod nostd_microcore;
+
 // =============================================================================
 // Memory Mapping Constants (from sel4_mils_appliance/system.xml)
 // =============================================================================
@@ -1060,5 +1064,19 @@ mod tests {
         assert!(!win.check(200)); // Old seq now far behind
         assert!(win.check(1_000_000 - 127));
         assert!(!win.check(1_000_000 - 128));
+    }
+
+    #[test]
+    fn test_sel4_shares_destroyer_core_nostd_microcore_framing() {
+        use subtle::ConstantTimeEq;
+        let mut buf = nostd_microcore::StackFrameBuffer::<{ nostd_microcore::NOSTD_MAX_FRAME_SIZE }>::new();
+        let payload = b"SEL4-CRYPTO-DOMAIN-MICROCORE-LINK";
+        let tag = [0x3Cu8; nostd_microcore::NOSTD_TAG_LEN];
+        let written = nostd_microcore::encode_stack_frame(&mut buf, 99, 0x01, 0x00, payload, 16, &tag).unwrap();
+        assert_eq!(written, nostd_microcore::NOSTD_OVERHEAD + payload.len() + 16);
+        let parsed = nostd_microcore::parse_stack_frame_in_place(buf.as_slice()).unwrap();
+        assert_eq!(parsed.seq, 99);
+        assert_eq!(parsed.payload, payload);
+        assert!(bool::from(parsed.tag.ct_eq(&tag)));
     }
 }

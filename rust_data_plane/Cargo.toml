@@ -58,6 +58,9 @@ extension-module = ["python-ffi", "pyo3/extension-module"]
 # feature by default (`default = []`) so simulated command surfaces are absent
 # from release artifacts at compile time. Explicitly opt in only with `--features lab-surfaces`.
 lab-surfaces = []
+# Hardware optical/serial diode boundary build: compiles out UDP helpers in diode.rs
+# so cross-domain data diodes run exclusively over unidirectional byte streams/rings.
+serial-diode = []
 
 [profile.release]
 lto = true

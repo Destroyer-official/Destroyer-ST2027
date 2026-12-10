@@ -1287,7 +1287,7 @@ pub fn generate_anonymous_v2_decoy() -> Result<Vec<u8>, CoreError> {
         crate::kex_combiner::Hqc256Keypair::generate().map_err(|_| CoreError::Malformed)?;
     let (hqc_ct, _) = crate::kex_combiner::Hqc256Keypair::encapsulate(&hqc_ek)
         .map_err(|_| CoreError::Malformed)?;
-    let mut out = vec![0u8; DTN_ANON_V2_BUCKET_BYTES];
+        let mut out = vec![0u8; DTN_ANON_V2_BUCKET_BYTES];
     out[0..6].copy_from_slice(DTN_ANON_V2_MAGIC);
     out[6..6 + MLKEM_CT].copy_from_slice(&mlkem_ct);
     out[6 + MLKEM_CT..6 + MLKEM_CT + crate::kex_combiner::HQC256_CT_LEN]
@@ -1295,6 +1295,115 @@ pub fn generate_anonymous_v2_decoy() -> Result<Vec<u8>, CoreError> {
     getrandom::fill(&mut out[6 + MLKEM_CT + crate::kex_combiner::HQC256_CT_LEN..])
         .map_err(|_| CoreError::OsRandom)?;
     Ok(out)
+}
+
+/// Wire magic for authenticated multi-epoch `BP7AN2` payload shards.
+pub const DTN_V2_SHARD_MAGIC: &[u8; 8] = b"BP2SHARD";
+/// Plaintext chunk capacity per `BP7AN2` shard (`32 KiB`, leaving >12 KiB EID headroom inside 96 KiB bundle).
+pub const DTN_V2_SHARD_DATA_CAP: usize = 32_768;
+/// Header layout: `magic(8) | transfer_id(16) | idx(4) | total_shards(4) | total_len(8) | sha384(48)`.
+pub const DTN_V2_SHARD_HDR_BYTES: usize = 8 + 16 + 4 + 4 + 8 + 48;
+/// Maximum shards supported per transfer (256 MiB logical cap per transfer).
+pub const DTN_V2_MAX_SHARDS: usize = 8192;
+
+/// Split an arbitrary-size payload into fixed-capacity authenticated shard payloads suitable
+/// for independent `98,304 B` `BP7AN2` sealing across consecutive mix epochs.
+pub fn shard_payload_v2(payload: &[u8]) -> Result<Vec<Vec<u8>>, CoreError> {
+    use sha2::{Digest, Sha384};
+
+    let mut transfer_id = [0u8; 16];
+    getrandom::fill(&mut transfer_id).map_err(|_| CoreError::OsRandom)?;
+
+    let mut h = Sha384::new();
+    h.update(payload);
+    let digest: [u8; 48] = h.finalize().into();
+
+    let total_shards = payload.len().max(1).div_ceil(DTN_V2_SHARD_DATA_CAP);
+    if total_shards > DTN_V2_MAX_SHARDS {
+        return Err(CoreError::Oversize);
+    }
+    let total_len = payload.len() as u64;
+
+    let mut out = Vec::with_capacity(total_shards);
+    for idx in 0..total_shards {
+        let start = idx * DTN_V2_SHARD_DATA_CAP;
+        let end = (start + DTN_V2_SHARD_DATA_CAP).min(payload.len());
+        let chunk = &payload[start..end];
+        let mut frame = Vec::with_capacity(DTN_V2_SHARD_HDR_BYTES + chunk.len());
+        frame.extend_from_slice(DTN_V2_SHARD_MAGIC);
+        frame.extend_from_slice(&transfer_id);
+        frame.extend_from_slice(&(idx as u32).to_be_bytes());
+        frame.extend_from_slice(&(total_shards as u32).to_be_bytes());
+        frame.extend_from_slice(&total_len.to_be_bytes());
+        frame.extend_from_slice(&digest);
+        frame.extend_from_slice(chunk);
+        out.push(frame);
+    }
+    Ok(out)
+}
+
+/// Verify shard headers, deduplicate/check completeness, reassemble in order, and verify
+/// the whole-payload SHA-384 digest in constant time.
+pub fn reassemble_shards_v2(shards: &[Vec<u8>]) -> Result<Vec<u8>, CoreError> {
+    use sha2::{Digest, Sha384};
+
+    if shards.is_empty() || shards.len() > DTN_V2_MAX_SHARDS {
+        return Err(CoreError::Malformed);
+    }
+    let first = &shards[0];
+    if first.len() < DTN_V2_SHARD_HDR_BYTES || &first[..8] != DTN_V2_SHARD_MAGIC {
+        return Err(CoreError::Malformed);
+    }
+    let transfer_id = &first[8..24];
+    let total_shards = u32::from_be_bytes(first[28..32].try_into().unwrap()) as usize;
+    let total_len = u64::from_be_bytes(first[32..40].try_into().unwrap()) as usize;
+    let expected_digest = &first[40..88];
+
+    if total_shards == 0
+        || total_shards > DTN_V2_MAX_SHARDS
+        || shards.len() != total_shards
+        || total_len > DTN_V2_MAX_SHARDS * DTN_V2_SHARD_DATA_CAP
+    {
+        return Err(CoreError::Malformed);
+    }
+
+    let mut ordered: Vec<Option<&[u8]>> = vec![None; total_shards];
+    for shard in shards {
+        if shard.len() < DTN_V2_SHARD_HDR_BYTES || &shard[..8] != DTN_V2_SHARD_MAGIC {
+            return Err(CoreError::Malformed);
+        }
+        if !ct_eq(&shard[8..24], transfer_id)
+            || u32::from_be_bytes(shard[28..32].try_into().unwrap()) as usize != total_shards
+            || u64::from_be_bytes(shard[32..40].try_into().unwrap()) as usize != total_len
+            || !ct_eq(&shard[40..88], expected_digest)
+        {
+            return Err(CoreError::Malformed);
+        }
+        let idx = u32::from_be_bytes(shard[24..28].try_into().unwrap()) as usize;
+        if idx >= total_shards || ordered[idx].is_some() {
+            return Err(CoreError::Malformed);
+        }
+        ordered[idx] = Some(&shard[DTN_V2_SHARD_HDR_BYTES..]);
+    }
+
+    let mut restored = Vec::with_capacity(total_len);
+    for slot in ordered {
+        let chunk = slot.ok_or(CoreError::Malformed)?;
+        if chunk.len() > DTN_V2_SHARD_DATA_CAP {
+            return Err(CoreError::Oversize);
+        }
+        restored.extend_from_slice(chunk);
+    }
+    if restored.len() != total_len {
+        return Err(CoreError::Malformed);
+    }
+    let mut h = Sha384::new();
+    h.update(&restored);
+    let actual_digest: [u8; 48] = h.finalize().into();
+    if !ct_eq(&actual_digest, expected_digest) {
+        return Err(CoreError::BadSignature);
+    }
+    Ok(restored)
 }
 
 #[cfg(test)]
@@ -1757,5 +1866,59 @@ mod tests {
             Some(&otp),
         )
         .is_err());
+    }
+
+    #[test]
+    fn test_bp7an2_shard_and_reassemble_large_file() {
+        let mut big_doc = vec![0u8; 75_000];
+        getrandom::fill(&mut big_doc).unwrap();
+        let shards = shard_payload_v2(&big_doc).unwrap();
+        assert_eq!(shards.len(), 3); // ceil(75000 / 32768) = 3
+
+        let recipient_ml = DtnMlKemKeypair::generate().unwrap();
+        let (hqc_ek, hqc_sk) = crate::kex_combiner::Hqc256Keypair::generate().unwrap();
+        let (s_mldsa_sk, s_mldsa_vk) = Mldsa87SigningKey::generate().unwrap();
+        let signer = crate::auth::AuthSigner::SoftwareOrTpmUnsealed(s_mldsa_sk);
+        let (s_slh_sk, s_slh_vk) = crate::auth::SlhDsa256sSigningKey::generate().unwrap();
+
+        let mut opened_shards = Vec::new();
+        for (idx, shard) in shards.iter().enumerate().rev() {
+            let bundle = DtnBundle::new_plaintext(
+                "dtn://red/doc",
+                "dtn://drop/shard",
+                "dtn://red/rep",
+                1_790_000_000_000,
+                idx as u64 + 1,
+                3_600_000,
+                5,
+                shard,
+            )
+            .unwrap();
+            let sealed = bundle
+                .seal_anonymous_v2(&recipient_ml.ek_bytes, &hqc_ek, &signer, &s_slh_sk, None, None)
+                .unwrap();
+            assert_eq!(sealed.len(), DTN_ANON_V2_BUCKET_BYTES);
+            let (_b, pt) = DtnBundle::open_anonymous_v2_pinned(
+                &sealed,
+                &recipient_ml.dk,
+                &recipient_ml.ek_bytes,
+                &hqc_sk,
+                &s_mldsa_vk.to_bytes(),
+                &s_slh_vk.to_bytes(),
+                None,
+                None,
+            )
+            .unwrap();
+            opened_shards.push(pt);
+        }
+
+        let restored = reassemble_shards_v2(&opened_shards).unwrap();
+        assert_eq!(restored, big_doc);
+
+        // Missing shard or tampered byte fails closed
+        assert!(reassemble_shards_v2(&opened_shards[..2]).is_err());
+        let mut tampered = opened_shards.clone();
+        tampered[0][DTN_V2_SHARD_HDR_BYTES] ^= 0x5A;
+        assert!(reassemble_shards_v2(&tampered).is_err());
     }
 }

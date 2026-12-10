@@ -355,3 +355,138 @@ fn dudect_rust_pq_kem_decap_implicit_rejection_timing() {
     );
     assert!(t_ml.abs() < 4.5, "ML-KEM-1024 decap timing oracle! |t| = {}", t_ml.abs());
 }
+
+#[test]
+fn dudect_classic_mceliece_bp7an2_stmix2_timing() {
+    let mut rng: u64 = 0xCAFEBABE12345678;
+    let (mc_ek, mc_sk) =
+        destroyer_core::kex_combiner::McEliece8192128fKeypair::generate().unwrap();
+    let (mc_valid, _) = destroyer_core::kex_combiner::McEliece8192128fKeypair::encapsulate(&mc_ek).unwrap();
+    let mut mc_bad = mc_valid.clone();
+    mc_bad[5] ^= 0x5A;
+
+    for k in 0..8 {
+        let c = if k & 1 == 0 { &mc_valid } else { &mc_bad };
+        black_box(mc_sk.decapsulate(black_box(c)).unwrap());
+    }
+    let mut mc0 = Vec::with_capacity(60);
+    let mut mc1 = Vec::with_capacity(60);
+    for _ in 0..120 {
+        let coin = (xorshift64(&mut rng) & 1) == 0;
+        let c = if coin { &mc_valid } else { &mc_bad };
+        let t0 = Instant::now();
+        let ss = mc_sk.decapsulate(black_box(c)).unwrap();
+        let elapsed = t0.elapsed().as_nanos() as f64;
+        black_box(&*ss);
+        if coin {
+            mc0.push(elapsed);
+        } else {
+            mc1.push(elapsed);
+        }
+    }
+    let t_mc = cropped_welch_t_statistic(&mc0, &mc1);
+    println!(
+        "[DudeCT-Rust] Classic McEliece 8192128f decap (valid vs implicit reject): |t| = {:.4} (Threshold = 4.5)",
+        t_mc.abs()
+    );
+    assert!(t_mc.abs() < 4.5, "Classic McEliece timing oracle! |t| = {}", t_mc.abs());
+
+    // BP7AN2 open_anonymous_v2_pinned rejection invariance (corrupted KEM CT vs corrupted AEAD tag)
+    let recip_ml = destroyer_core::dtn_bundle::DtnMlKemKeypair::generate().unwrap();
+    let (hqc_ek, hqc_sk) = destroyer_core::kex_combiner::Hqc256Keypair::generate().unwrap();
+    let (s_ml_sk, s_ml_vk) = destroyer_core::auth::Mldsa87SigningKey::generate().unwrap();
+    let signer = destroyer_core::auth::AuthSigner::SoftwareOrTpmUnsealed(s_ml_sk);
+    let (s_slh_sk, s_slh_vk) = destroyer_core::auth::SlhDsa256sSigningKey::generate().unwrap();
+    let bundle = destroyer_core::dtn_bundle::DtnBundle::new_plaintext(
+        "dtn://a/x",
+        "dtn://b/y",
+        "dtn://a/r",
+        1_790_000_000_000,
+        1,
+        60_000,
+        4,
+        b"DUDECT-BP7AN2-PROBE",
+    )
+    .unwrap();
+    let base_v2 = bundle
+        .seal_anonymous_v2(&recip_ml.ek_bytes, &hqc_ek, &signer, &s_slh_sk, None, None)
+        .unwrap();
+    let mut bad_kem = base_v2.clone();
+    bad_kem[10] ^= 0xFF;
+    let mut bad_tag = base_v2;
+    let last = bad_tag.len() - 1;
+    bad_tag[last] ^= 0xFF;
+
+    for k in 0..8 {
+        let p = if k & 1 == 0 { &bad_kem } else { &bad_tag };
+        let _ = black_box(destroyer_core::dtn_bundle::DtnBundle::open_anonymous_v2_pinned(
+            p,
+            &recip_ml.dk,
+            &recip_ml.ek_bytes,
+            &hqc_sk,
+            &s_ml_vk.to_bytes(),
+            &s_slh_vk.to_bytes(),
+            None,
+            None,
+        ));
+    }
+    let mut b0 = Vec::with_capacity(60);
+    let mut b1 = Vec::with_capacity(60);
+    for _ in 0..120 {
+        let coin = (xorshift64(&mut rng) & 1) == 0;
+        let p = if coin { &bad_kem } else { &bad_tag };
+        let t0 = Instant::now();
+        let r = destroyer_core::dtn_bundle::DtnBundle::open_anonymous_v2_pinned(
+            black_box(p),
+            &recip_ml.dk,
+            &recip_ml.ek_bytes,
+            &hqc_sk,
+            &s_ml_vk.to_bytes(),
+            &s_slh_vk.to_bytes(),
+            None,
+            None,
+        );
+        let elapsed = t0.elapsed().as_nanos() as f64;
+        assert!(r.is_err());
+        if coin {
+            b0.push(elapsed);
+        } else {
+            b1.push(elapsed);
+        }
+    }
+    let t_bp2 = cropped_welch_t_statistic(&b0, &b1);
+    println!(
+        "[DudeCT-Rust] BP7AN2 open_pinned (KEM tamper vs EtM tag tamper): |t| = {:.4} (Threshold = 4.5)",
+        t_bp2.abs()
+    );
+    assert!(t_bp2.abs() < 4.5, "BP7AN2 open timing oracle! |t| = {}", t_bp2.abs());
+
+    // STMIX2 mix2_peel_hop_verified rejection invariance
+    let decoy_a = destroyer_core::mixnet::generate_mix2_decoy().unwrap();
+    let decoy_b = destroyer_core::mixnet::generate_mix2_decoy().unwrap();
+    let mut m0 = Vec::with_capacity(40);
+    let mut m1 = Vec::with_capacity(40);
+    for _ in 0..80 {
+        let coin = (xorshift64(&mut rng) & 1) == 0;
+        let p = if coin { &decoy_a } else { &decoy_b };
+        let t0 = Instant::now();
+        let r = destroyer_core::mixnet::mix2_peel_hop_verified(
+            black_box(p),
+            &recip_ml.dk,
+            mc_sk.secret_key_bytes(),
+        );
+        let elapsed = t0.elapsed().as_nanos() as f64;
+        assert!(r.is_err());
+        if coin {
+            m0.push(elapsed);
+        } else {
+            m1.push(elapsed);
+        }
+    }
+    let t_mix2 = cropped_welch_t_statistic(&m0, &m1);
+    println!(
+        "[DudeCT-Rust] STMIX2 mix2_peel_hop_verified (decoy rejection): |t| = {:.4} (Threshold = 4.5)",
+        t_mix2.abs()
+    );
+    assert!(t_mix2.abs() < 4.5, "STMIX2 peel timing oracle! |t| = {}", t_mix2.abs());
+}

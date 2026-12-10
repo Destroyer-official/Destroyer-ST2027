@@ -100,7 +100,19 @@ def _env_enabled(name: str) -> bool:
         "1", "true", "yes", "enabled")
 
 
+def _ensure_not_production() -> None:
+    """Block unaudited custom Python LMS/XMSS in production (requires HSM RFC 8554 / ML-DSA-87)."""
+    import production_gate
+
+    if production_gate.is_production():
+        raise PermissionError(
+            "PRODUCTION REFUSAL: custom Python EnhancedLMS/EnhancedXMSS is prohibited in "
+            "production; use hardware HSM SP 800-208 RFC 8554 LMS + CNSA 2.0 ML-DSA-87."
+        )
+
+
 def _alg_obj(alg: str, parameter_set: Optional[str] = None):
+    _ensure_not_production()
     if alg not in _ALGS:
         raise StatefulSigningError(
             f"unknown algorithm {alg!r}; expected one of {sorted(_ALGS)}")

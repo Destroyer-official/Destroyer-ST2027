@@ -2034,6 +2034,7 @@ impl CoreDiodeSender {
         Ok((tx_id.to_vec(), packets))
     }
 
+    #[cfg(not(feature = "serial-diode"))]
     #[pyo3(signature = (payload, target_addr, k=None, m=None, delay_ms=0.5))]
     pub fn send_simplex_udp(
         &self,
@@ -2090,6 +2091,7 @@ impl CoreDiodeReceiver {
             .map_err(|e| PyValueError::new_err(format!("diode receive error: {e}")))
     }
 
+    #[cfg(not(feature = "serial-diode"))]
     #[pyo3(signature = (bind_addr, timeout_seconds=5.0))]
     pub fn listen_simplex_udp(
         &mut self,

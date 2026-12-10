@@ -8,6 +8,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::io::{Read, Write};
+#[cfg(not(feature = "serial-diode"))]
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
@@ -427,8 +429,30 @@ impl DiodeSender {
         Ok((transfer_id, packets))
     }
 
-    /// Unidirectional simplex blast over UDP broadcast / unicast.
+    /// Unidirectional simplex transfer over a raw optical/serial `Write` stream (no network socket).
+    /// Frames each chunk with `SimplexFrameCodec` (`sync || len || sha256_tag[..8] || ODD1_pkt`).
+    pub fn send_simplex_stream<W: Write>(
+        &self,
+        writer: &mut W,
+        payload: &[u8],
+        k_override: Option<usize>,
+        m_override: Option<usize>,
+        burst_delay: Duration,
+    ) -> Result<[u8; 16], DiodeError> {
+        let (transfer_id, packets) = self.prepare_packets(payload, k_override, m_override)?;
+        for packet in &packets {
+            SimplexFrameCodec::write_frame(writer, packet)?;
+            writer.flush()?;
+            if !burst_delay.is_zero() {
+                std::thread::sleep(burst_delay);
+            }
+        }
+        Ok(transfer_id)
+    }
+
+    /// Unidirectional simplex blast over UDP broadcast / unicast (compiled out under `--features serial-diode`).
     /// Strictly opens ONLY an ephemeral transmit socket (never binds a listener, never calls recv).
+    #[cfg(not(feature = "serial-diode"))]
     pub fn send_simplex_udp(
         &self,
         payload: &[u8],
@@ -621,8 +645,30 @@ impl DiodeReceiver {
         Ok(None)
     }
 
-    /// Listen on UDP socket until complete payload reassembly or timeout.
+    /// Receive simplex chunks from a raw unidirectional serial/optical `Read` stream (no UDP socket).
+    /// Silently discards corrupted/tampered frames and reconstructs payload once K valid chunks arrive.
+    pub fn listen_simplex_stream<R: Read>(&mut self, reader: &mut R) -> Result<Vec<u8>, DiodeError> {
+        loop {
+            match SimplexFrameCodec::read_frame(reader) {
+                Ok(Some(pkt)) => {
+                    if let Ok(Some(payload)) = self.process_packet(&pkt) {
+                        return Ok(payload);
+                    }
+                }
+                Ok(None) => return Err(DiodeError::Timeout),
+                Err(DiodeError::Io(ref e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Err(DiodeError::Timeout);
+                }
+                Err(_) => {
+                    // Fail-closed simplex drop: never transmit NACKs back across the diode.
+                }
+            }
+        }
+    }
+
+    /// Listen on UDP socket until complete payload reassembly or timeout (compiled out under `--features serial-diode`).
     /// Strictly NEVER calls send/sendto. Zero reverse channel.
+    #[cfg(not(feature = "serial-diode"))]
     pub fn listen_simplex_udp(
         &mut self,
         bind_addr: &str,
@@ -656,6 +702,59 @@ impl DiodeReceiver {
         }
 
         Err(DiodeError::Timeout)
+    }
+}
+
+/// Sync delimiter for raw optical/serial unidirectional diode links (`0xAA 0x55 0xF0 0x0F`).
+pub const DIODE_STREAM_SYNC: &[u8; 4] = &[0xAA, 0x55, 0xF0, 0x0F];
+/// Maximum byte length of a single raw framed `ODD1` chunk packet on a serial/optical link.
+pub const DIODE_MAX_STREAM_FRAME_BYTES: usize = DIODE_HEADER_LEN + 65_536;
+
+/// Zero-network raw framing codec for physical simplex serial / optical transceiver streams:
+/// `[sync: 4B | len_be: 4B | sha256_tag: 8B | packet_bytes]`.
+pub struct SimplexFrameCodec;
+
+impl SimplexFrameCodec {
+    pub fn write_frame<W: Write>(writer: &mut W, packet: &[u8]) -> Result<(), DiodeError> {
+        if packet.len() < DIODE_HEADER_LEN || packet.len() > DIODE_MAX_STREAM_FRAME_BYTES {
+            return Err(DiodeError::PayloadTooLarge);
+        }
+        let tag = Sha256::digest(packet);
+        writer.write_all(DIODE_STREAM_SYNC)?;
+        writer.write_all(&(packet.len() as u32).to_be_bytes())?;
+        writer.write_all(&tag[..8])?;
+        writer.write_all(packet)?;
+        Ok(())
+    }
+
+    pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, DiodeError> {
+        let mut sync_window = [0u8; 4];
+        if reader.read_exact(&mut sync_window).is_err() {
+            return Ok(None);
+        }
+        while &sync_window != DIODE_STREAM_SYNC {
+            let mut next = [0u8; 1];
+            if reader.read_exact(&mut next).is_err() {
+                return Ok(None);
+            }
+            sync_window.copy_within(1..4, 0);
+            sync_window[3] = next[0];
+        }
+        let mut len_buf = [0u8; 4];
+        reader.read_exact(&mut len_buf)?;
+        let frame_len = u32::from_be_bytes(len_buf) as usize;
+        if !(DIODE_HEADER_LEN..=DIODE_MAX_STREAM_FRAME_BYTES).contains(&frame_len) {
+            return Err(DiodeError::MalformedPacket("serial diode frame length out of bounds"));
+        }
+        let mut expected_tag = [0u8; 8];
+        reader.read_exact(&mut expected_tag)?;
+        let mut packet = vec![0u8; frame_len];
+        reader.read_exact(&mut packet)?;
+        let actual_tag = Sha256::digest(&packet);
+        if !crate::ct::ct_eq(&actual_tag[..8], &expected_tag) {
+            return Err(DiodeError::MalformedPacket("serial diode frame tag mismatch"));
+        }
+        Ok(Some(packet))
     }
 }
 
@@ -826,5 +925,23 @@ mod tests {
         // Wrong sender key must be rejected against pinned verifying key.
         let (_, rogue_pkts) = rogue.prepare_packets(payload, Some(4), Some(2)).unwrap();
         assert!(receiver.process_packet(&rogue_pkts[0]).is_err());
+    }
+
+    #[test]
+    fn test_diode_serial_simplex_stream_roundtrip_and_loss() {
+        let sender = DiodeSender::generate().unwrap();
+        let mut receiver = DiodeReceiver::new(Some(sender.verifying_key_bytes().to_vec()));
+        let msg = b"SERIAL-OPTICAL-DIODE-BOUNDARY-TOP-SECRET-2027";
+
+        let mut pipe_buf = Vec::new();
+        sender
+            .send_simplex_stream(&mut pipe_buf, msg, Some(4), Some(2), Duration::ZERO)
+            .unwrap();
+
+        // Corrupt a byte in the very first serialized frame header tag and confirm recovery from remaining 5 chunks
+        pipe_buf[10] ^= 0xFF;
+        let mut cursor = std::io::Cursor::new(pipe_buf);
+        let restored = receiver.listen_simplex_stream(&mut cursor).unwrap();
+        assert_eq!(restored, msg);
     }
 }
