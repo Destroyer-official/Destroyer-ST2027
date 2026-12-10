@@ -158,12 +158,14 @@ posture policy ok (all assertions passed).
    `CoreTransport`, TBS/derive helpers), additive `rust_backend.py` shim,
    and live cross-implementation proof (`tests/test_rust_interop.py`,
    7 test functions — no stub vectors, real randomness both sides).
-4. DONE — full **50-subcommand** standalone CLI exposure in `secure-transmit` (`auth-keygen`,
+4. DONE — full standalone CLI exposure in `secure-transmit` (`auth-keygen`,
    `auth-sign`, `auth-verify`, `auth-tpm-seal`, `auth-tpm-unseal`, `hsm-probe`,
    `kex-listen`, `kex-connect`, `node`, `terminal`, `channel`, `stream-chaff`,
-   `send`/`recv`, `send-file`/`recv-file`, `diode-send`/`diode-recv`,
-   `doc-seal`/`doc-open`, `dtn-*`, `mix-*`, `pir-*`, `cookie-*`,
-   `eam-auth-hw`/`eam-verify-hw`/`nc3-safety-gate`, `threat-eval`,
+   `send`/`recv`, `send-file`/`recv-file`, `diode-send`/`diode-recv` + `--features serial-diode`,
+   `doc-seal`/`doc-open`, `hqc-keygen`/`mceliece-keygen`/`slh-keygen`,
+   `dtn-*` incl. `dtn-shard`/`dtn-reassemble`, `epoch-manifest-sign`/`verify`,
+   `mix-*` incl. `mix-epoch-tx`, `pir-*` incl. `--byzantine`/`--mirror-bridges`/`--stagger-max-ms`,
+   `cookie-*`, `eam-auth-hw`/`eam-verify-hw`/`nc3-safety-gate`, `threat-eval`,
    `zero-trust-eval`, `production-check`, `zeroize`/`purge`, `selftest`, plus
    `[lab-surfaces only]` `cot-beacon`, `tactical-msg`, `eam-auth`).
 5. DONE — top-level package export in `rust_data_plane/python/destroyer_core/__init__.py`:

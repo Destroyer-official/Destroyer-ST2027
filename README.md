@@ -1396,18 +1396,24 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | `dtn-keygen` | DTN Dead-Drop | Generates 0-RTT ML-KEM-1024 recipient identity keypair (`0600` seed DK + EK). |
 | `dtn-seal` | DTN Dead-Drop | Seals RFC 9171 0-RTT bundle (`ML-KEM-1024` + pinned `ML-DSA-87`); `--anonymous` emits `BP7AN1` Key-Private sealed-sender buckets (`>= 16 KiB`). |
 | `dtn-open` | DTN Dead-Drop | Verifies pinned sender `ML-DSA-87` and lifetime, then opens `BP7AN1`/`BP7PQC` (`--anonymous` rejects unsealed `BP7PQC` downgrades). |
-| `dtn-decoy` | DTN Dead-Drop | Generates wire-indistinguishable `BP7AN1` CSPRNG decoy envelopes (`>= 16 KiB` or custom `--bucket-bytes`). |
-| `mix-keygen` | PQ Mixnet | Generates ML-KEM-1024 relay keypair (`0600` seed DK + `1568B` EK) for `STMIX1` onion routing. |
-| `mix-seal` | PQ Mixnet | Wraps payload (including `BP7AN1` bundles) in a fixed `32 KiB` `1..4`-hop PQ Sphinx/Outfox packet with Poisson delays. |
-| `mix-peel` | PQ Mixnet | Decapsulates one `STMIX1` onion layer with persistent **SHA-384** replay checks (`--replay-db`) and outputs next hop or plaintext. |
-| `mix-decoy` | PQ Mixnet | Generates fixed `32 KiB` `STMIX1` cover decoy packet indistinguishable from live multi-hop traffic. |
-| `mix-relay` | PQ Mixnet | Runs async Stop-and-Go TCP mix relay daemon peeling `STMIX1` hops (`--replay-db` required in `P2P_PRODUCTION=1`), sleeping sampled delays, and forwarding. |
-| `pir-query` | IT-XOR-PIR | Splits target record index into `2..=8` uniform CSPRNG XOR-PIR shares (`PIRQ1`). |
-| `pir-serve` | IT-XOR-PIR | Evaluates `PIRQ1` query across fixed-size store using constant-mask scans (`PIRR1`). |
-| `pir-recover` | IT-XOR-PIR | Recovers target record by XORing responses from `>= 2` non-colluding mirrors. |
-| `pir-pack` | IT-XOR-PIR | Packs uniform DTN/mixnet artifacts (`--in` or `--dir`) into flat PIR store (`<= 64 MiB`). |
-| `pir-server` | IT-XOR-PIR | Runs live TCP XOR-PIR mirror daemon serving constant-mask `PIRQ1` -> `PIRR1` queries. |
-| `pir-fetch` | IT-XOR-PIR | Concurrently queries `>= 2` distinct `pir-server` TCP mirrors and recovers the target record. |
+| `dtn-decoy` | DTN Dead-Drop | Generates wire-indistinguishable `BP7AN1` (`>= 16 KiB`) or `BP7AN2` (`98,304 B`) CSPRNG decoy envelopes (`--v2`). |
+| `dtn-shard` | DTN Sharding | Splits large payloads into fixed `<= 32 KiB` authenticated `BP2SHARD` chunks with `SHA-384` root digest for multi-epoch `BP7AN2` transfer. |
+| `dtn-reassemble` | DTN Sharding | Verifies `BP2SHARD` headers and constant-time `SHA-384` root digest, then reassembles opened shards into original file. |
+| `epoch-manifest-sign` | Epoch Quorum | Creates or co-signs signed Quorum Epoch Manifests (`ST2027EP`, `ML-DSA-87`) replacing raw NTP wall-clock reliance (`--auth-sk-file` refused in prod). |
+| `epoch-manifest-verify` | Epoch Quorum | Verifies signed Quorum Epoch Manifest freshness window and `>= threshold` distinct pinned `ML-DSA-87` quorum signatures. |
+| `mix-keygen` | PQ Mixnet | Generates ML-KEM-1024 relay keypair (`0600` seed DK + `1568B` EK); pair with `mceliece-keygen` for `STMIX2`. |
+| `mix-seal` | PQ Mixnet | Wraps payload (including `BP7AN1`/`BP7AN2` bundles) in a fixed `32 KiB` `1..4`-hop `STMIX1` or `128 KiB` `5`-hop `STMIX2` Outfox onion (`--v2 --epoch N`). |
+| `mix-peel` | PQ Mixnet | Decapsulates one `STMIX1`/`STMIX2` onion layer with persistent **SHA-384** replay checks (`--replay-db`) and outputs next hop or plaintext. |
+| `mix-decoy` | PQ Mixnet | Generates fixed `32 KiB` `STMIX1` or `128 KiB` `STMIX2` (`--v2`) cover decoy packet indistinguishable from live multi-hop traffic. |
+| `mix-relay` | PQ Mixnet | Runs async mix relay daemon (`STMIX1` Stop-and-Go or `STMIX2` `--v2` epoch batching, DP dummies, loopback `$n-1$` blending abort; `--replay-db` required in prod). |
+| `mix-send` | PQ Mixnet | One-shot onion sender over Tor/stream (`--v2 --dtn-v2 --strategic-mode`). |
+| `mix-epoch-tx` | PQ Mixnet | Runs constant-rate `STMIX2` epoch scheduler (`--quota K --epochs N --epoch-ms MS`), draining `--outbox` and filling idle slots with CSPRNG-shuffled decoys. |
+| `pir-query` | IT-PIR | Splits target record index into `2..=8` uniform CSPRNG XOR-PIR shares (`PIRQ1`) or `--byzantine` $\mathrm{GF}(2^{16})$ Shamir shares (`PIRQ2`). |
+| `pir-serve` | IT-PIR | Evaluates `PIRQ1`/`PIRQ2` query across fixed-size store using constant-mask scans (`PIRR1`/`PIRR2`). |
+| `pir-recover` | IT-PIR | Recovers target record via XOR (`PIRR1`) or DGH Byzantine $\mathrm{GF}(2^{16})$ coalition consensus (`PIRR2 --byzantine`). |
+| `pir-pack` | IT-PIR | Packs uniform DTN/mixnet artifacts (`--in` or `--dir`) into flat or rolling `--ring --max-records K` PIR store (`<= 64 MiB`). |
+| `pir-server` | IT-PIR | Runs live TCP/Tor IT-PIR mirror daemon serving constant-mask `PIRQ1`/`PIRQ2` (`--byzantine`, `--strategic-mode`) queries. |
+| `pir-fetch` | IT-PIR | Queries `2..=8` distinct `pir-server` mirrors with `--byzantine`, `--mirror-bridges B1,B2,...`, and CSPRNG staggered jitter (`--stagger-max-ms MS`). |
 | `stream-chaff` | Anti-SIGINT | Emits continuous CSPRNG chaff cells with CBR, Poisson pacing, or tactical profiles (`--poisson`, `--tactical-profile`). |
 | `channel` | Enclave Link | Full-duplex paced link with directional nonces, in-band CER ratchets, and tactical profiles. |
 | `terminal` | Tactical C2 | Interactive tactical operator terminal with FIFO keystroke decoupling and ANSI anti-forensic screen wipe. |
@@ -2018,9 +2024,10 @@ The platform includes automated verification suites across Python, native Rust (
 python -m pytest tests/ -q -m "not live"
 python -m pytest tests/ -q -m live
 
-# 2. Native Rust Data-Plane & Tor Transport Bridge Suites (375 pure-Rust --no-default-features tests in --lib --tests: 307 lib + 15 dudect_ct + 51 kani_harness + 2 MTU; 11 tor_transport tests; plus cargo-deny advisory/license gates; see test-results/TEST_AND_BUILD_REPORT.md):
+# 2. Native Rust Data-Plane & Tor Transport Bridge Suites (379 pure-Rust --no-default-features tests in --lib --tests: 310 lib + 16 dudect_ct + 51 kani_harness + 2 MTU, plus 7 serial-diode feature tests; 11 tor_transport tests; plus cargo-deny advisory/license gates; see test-results/TEST_AND_BUILD_REPORT.md):
 cargo clippy --all-targets --manifest-path rust_data_plane/Cargo.toml -- -D warnings
 cargo test --manifest-path rust_data_plane/Cargo.toml --locked --no-default-features
+cargo test --manifest-path rust_data_plane/Cargo.toml --locked --features serial-diode --lib -- diode::tests
 cargo clippy --all-targets --manifest-path tor_transport/Cargo.toml -- -D warnings
 cargo test --manifest-path tor_transport/Cargo.toml --locked
 cargo deny --manifest-path rust_data_plane/Cargo.toml check
@@ -2031,7 +2038,7 @@ cargo deny --manifest-path sel4_mils_appliance/Cargo.toml check
 # 3. Stream, Embedded Tor Bridge Gates & Encrypted /doc Delivery Suite (plus 6-file tactical suite = 83 tests):
 pytest tests/test_tor_and_stream_plane.py -v
 
-# 4. Volatile-Memory Security Core & seL4 MILS Spec Verification (ts_rt: 3 tests; seL4: 21 tests + --strict checks):
+# 4. Volatile-Memory Security Core & seL4 MILS Spec Verification (ts_rt: 3 tests; seL4: 29 unit tests + AArch64 bare-metal ELF compilation + --strict checks):
 cargo test --manifest-path ts_rt/Cargo.toml
 cargo test --manifest-path sel4_mils_appliance/Cargo.toml
 python sel4_mils_appliance/validate_mils.py --strict
@@ -2039,7 +2046,7 @@ python sel4_mils_appliance/validate_mils.py --strict
 # 5. Standalone Native Executable Integration Battery:
 pytest tests/test_rust_standalone_binary.py -v
 
-# 6. DudeCT Constant-Time Side-Channel Timing Verification (Rust: 15 tests including gf16_mul, HQC-256, ML-KEM-1024, ct_is_all_zeros; |t| < 4.5):
+# 6. DudeCT Constant-Time Side-Channel Timing Verification (Rust: 16 tests including gf16_mul, HQC-256, ML-KEM-1024, Classic McEliece, BP7AN2/STMIX2 rejection invariance, ct_is_all_zeros; |t| < 4.5):
 cargo test --manifest-path rust_data_plane/Cargo.toml --test dudect_ct
 pytest tests/test_dudect_timing_analysis.py -v
 
