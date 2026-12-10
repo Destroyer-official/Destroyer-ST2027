@@ -4100,4 +4100,111 @@ def test_pir_fetch_staggered_jitter_and_stateful_lms_prod_refusal(tmp_path: Path
     assert "PRODUCTION REFUSAL" in lms_r.stdout + lms_r.stderr
 
 
+@pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
+def test_baseline_2027_selftest_post_and_strategic_pt_rules(tmp_path: Path):
+    """Verify expanded 2027+ POST selftest line, --strategic-mode webtunnel-only PT
+    enforcement in tor_transport, and --strategic-mode --loopback-route requirement."""
+    env = _clean_lab_env()
+    post = subprocess.run(
+        [str(RUST_BIN), "production-check"],
+        env=env, capture_output=True, text=True, timeout=20,
+    )
+    assert post.returncode == 0, post.stdout + post.stderr
+    assert "selftest: sp800-227 ok, etm-ctr-hmac ok, bp7an2-shard ok, stmix2-epoch ok, gf16-byz-pir ok" in post.stderr
+
+    # mix-relay --strategic-mode with --epoch-ms > 0 must require --loopback-route.
+    dk = tmp_path / "m_ml.dk"
+    ek = tmp_path / "m_ml.ek"
+    mdk = tmp_path / "m_mc.dk"
+    mek = tmp_path / "m_mc.ek"
+    subprocess.run([str(RUST_BIN), "mix-keygen", "--out-dk", str(dk), "--out-ek", str(ek)], check=True, env=env, timeout=15)
+    subprocess.run([str(RUST_BIN), "mceliece-keygen", "--out-dk", str(mdk), "--out-ek", str(mek)], check=True, env=env, timeout=25)
+    no_lb = subprocess.run(
+        [
+            str(RUST_BIN), "mix-relay", "--v2",
+            "--dk-file", str(dk), "--mc-dk-file", str(mdk),
+            "--bind", "127.0.0.1:0", "--replay-db", str(tmp_path / "lb.replay"),
+            "--require-cookie", "--epoch", "10", "--epoch-ms", "200",
+            "--strategic-mode",
+        ],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert no_lb.returncode != 0
+    assert "STRATEGIC REFUSAL" in no_lb.stdout + no_lb.stderr
+
+    if TOR_BIN.exists():
+        dummy_pt = tmp_path / ("dummy_pt.exe" if sys.platform == "win32" else "dummy_pt")
+        dummy_pt.write_bytes(b"PT-PLACEHOLDER")
+        bad_pt = subprocess.run(
+            [
+                str(TOR_BIN),
+                "--mode", "initiator",
+                "--to", "2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion:443",
+                "--pt-binary", str(dummy_pt),
+                "--pt-type", "obfs4",
+                "--pt-bridge", "obfs4 198.51.100.1:443 cert=AAAA iat-mode=0",
+                "--strategic-mode",
+            ],
+            env=env, capture_output=True, text=True, timeout=15,
+        )
+        assert bad_pt.returncode != 0
+        assert "STRATEGIC REFUSAL" in bad_pt.stdout + bad_pt.stderr
+
+
+@pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
+def test_stmix2_loopback_probe_roundtrip_and_blending_abort(tmp_path: Path):
+    """Verify STMIX2 mix-relay automatic loopback heartbeats succeed cleanly when
+    delivered and fail-closed with exit code 4 on missing probe (n-1 blending attack)."""
+    env = _clean_lab_env()
+    dk = tmp_path / "lb_ml.dk"
+    ek = tmp_path / "lb_ml.ek"
+    mdk = tmp_path / "lb_mc.dk"
+    mek = tmp_path / "lb_mc.ek"
+    subprocess.run([str(RUST_BIN), "mix-keygen", "--out-dk", str(dk), "--out-ek", str(ek)], check=True, env=env, timeout=15)
+    subprocess.run([str(RUST_BIN), "mceliece-keygen", "--out-dk", str(mdk), "--out-ek", str(mek)], check=True, env=env, timeout=25)
+
+    final_clean = tmp_path / "final_clean"
+    final_clean.mkdir()
+    route_self = f"{ek}+{mek}@dtn://loopback-probe"
+    clean_r = subprocess.run(
+        [
+            str(RUST_BIN), "mix-relay", "--v2",
+            "--dk-file", str(dk), "--mc-dk-file", str(mdk),
+            "--bind", "127.0.0.1:0",
+            "--replay-db", str(tmp_path / "clean.replay"),
+            "--final-dir", str(final_clean),
+            "--require-cookie", "--cookie-difficulty", "6",
+            "--quantum", "496", "--epoch", "88", "--epoch-ms", "300",
+            "--loopback-route", route_self,
+            "--max-packets", "1", "--timeout-ms", "15000",
+            "--strategic-mode",
+        ],
+        env=env, capture_output=True, text=True, timeout=25,
+    )
+    assert clean_r.returncode == 0, clean_r.stdout + clean_r.stderr
+    assert "STMIX2_EPOCH_FLUSH forwarded=0 delivered=0" in clean_r.stdout
+    assert list(final_clean.glob("mix_*.bin")) == []
+
+    # Drop probe via closed loopback port -> expected probe missing -> exit code 4
+    abort_r = subprocess.run(
+        [
+            str(RUST_BIN), "mix-relay", "--v2",
+            "--dk-file", str(dk), "--mc-dk-file", str(mdk),
+            "--bind", "127.0.0.1:0",
+            "--replay-db", str(tmp_path / "abort.replay"),
+            "--require-cookie", "--cookie-difficulty", "6",
+            "--quantum", "496", "--epoch", "89", "--epoch-ms", "200",
+            "--loopback-route", route_self,
+            "--loopback-entry", "127.0.0.1:9",
+            "--allow-loopback-hops",
+            "--timeout-ms", "400",
+            "--strategic-mode",
+        ],
+        env=env, capture_output=True, text=True, timeout=20,
+    )
+    assert abort_r.returncode == 4, abort_r.stdout + abort_r.stderr
+    assert "STMIX2 EPOCH_ABORT missing_probes=1" in abort_r.stderr
+
+
+
 

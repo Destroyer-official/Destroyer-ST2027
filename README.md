@@ -15,7 +15,7 @@ Cryptographic Roots   : NIST FIPS 203 (ML-KEM-1024), NIST FIPS 204 (ML-DSA-87), 
 Transport Profile     : Fixed 1232B Wire Cells, 50ms Constant-Rate Traffic Pacing (20.0 Hz)
 Hardware Trust Base   : Discrete TPM 2.0 (ISO/IEC 11889) + PKCS#11 v2.40 Hardware Silicon
 Dual-Authorization    : DoD Directive 5210.41M / CJCSI 3260.01E Two-Person Integrity (TPI)
-Operational Release   : Baseline 2027.2 (Pre-Evaluation Controlled Baseline)
+Operational Release   : Baseline 2027.3+ (Pre-Evaluation Controlled Baseline)
 Evaluation Status     : CONTROLLED PRE-EVALUATION ENGINEERING BASELINE (Software/CI Gates Verified; Not Lab-Certified or Accredited; Laboratory Submittal Packet Prepared)
 ```
 
@@ -25,6 +25,7 @@ Evaluation Status     : CONTROLLED PRE-EVALUATION ENGINEERING BASELINE (Software
 
 | Baseline | Scope & Engineering Changes | Control Authority |
 | :--- | :--- | :--- |
+| `Baseline 2027.3+` (`2026-12-10`) | **Hardening Finalization:** Wired `mix-relay --v2 --loopback-route` / `--loopback-entry` active `$n-1$` loopback heartbeats with fail-closed `exit(4)` on `BlendingAttackAbort` (required under `--strategic-mode --epoch-ms`); refactored `Hqc256Keypair` to deterministic `Zeroize`/`ZeroizeOnDrop`; expanded `cmd_selftest()`/`production-check` POST for `sp800_227_key_combine`, `Hqc256Keypair`, `FrameKeyEtM`, `shard_payload_v2`, `EpochManifest`/`Stmix2EpochBatcher`, and `pir_byzantine`; enforced `--pt-type webtunnel` when `--pt-binary` is passed under `--strategic-mode` in `tor_transport` (`obfs4` refused); verified `2,098 passed, 28 skipped, 0 failed` across `2,126` `pytest` checks. | Pre-Evaluation Engineering Control Board |
 | `Baseline 2027.3` (`2026-12-09`) | **2027–2030+ Maximum-Assurance Upgrade:** Added pure-Rust code-based KEM hedging (`HQC-256` & `Classic McEliece 8192128f`), NIST SP 800-227 IND-CCA2 `KeyCombine` (`kex_combiner.rs`), FIPS 205 `SLH-DSA-SHA2-256s` stateless hash-based signatures (`auth.rs`), CNSA 2.0 `AES-256-CTR + HMAC-SHA-384` Encrypt-then-MAC with independent CSPRNG nonce header masking and `<= 10_000` frame cap (`aead.rs`), uniform `96 KiB BP7AN2` dual-KEM/dual-sig envelopes with optional `--otp-pad-file` (`dtn_bundle.rs`), synchronous 5-hop `128 KiB STMIX2` Outfox mixnet with DP dummy batching and `$n-1$` loopback probe abort (`mixnet.rs`), branchless constant-time $\mathrm{GF}(2^{16})$ Byzantine IT-PIR `PIRQ2`/`PIRR2` with Devet-Goldberg-Heninger coalition consensus (`pir_byzantine.rs`), `--strategic-mode` lockdown (`--tor-circuits 1`, no clearnet/chameleon, mandatory `STMIX2`/Byzantine PIR), expanded DudeCT tests, and ProVerif `st2027_bp7an2_stmix2.pv`. | Pre-Evaluation Engineering Control Board |
 | `Baseline 2027.2+` (`2026-12-08`) | Completed live two-terminal Stream (`192.168.31.182`, `Tamaraw-L=8`, Poisson pacing, signed `/rekey`, SHA-384 `/doc`, NSA RTB ingress block, NC3 gate) & Tor v3 (`ClientAuthV3`) verification; fixed `cmd_stream_node` signed `ML-DSA-87` `/rekey` and Tamaraw `L`-batch exit/EOF tail padding (`align_tamaraw_tail`), aligned `CorePqZkp` Ristretto255 FFI verifier, upgraded `blinded_cds` (`SHA-384`/`HMAC-SHA-384`), `CAExchange` (`AES-256-GCM`+`HKDF-SHA384`), witnessed key ceremony (`ML-DSA-87`), and WinSCard/OpenSC dual-token card-presence filtering (`verify_hardware_tokens.py`); normalized GitHub Markdown display math blocks across docs. | Pre-Evaluation Engineering Control Board |
 | `Baseline 2027.2+` (`607b792`) | Enforced universal `--production` CLI promotion & `reject_forbidden_cli` at dispatch (`main.rs`), fail-closed `dumps_suppressed` checks across 16+ secret-handling commands, Verify-Before-Decapsulate ordering in `kex-listen`, bounded non-symlink file I/O & `ct::ct_eq` root digest verification; added `cnsa2_policy_engine.py` 2027–2031 phase milestones & SP 800-208 firmware rules, `crypto_agility_2027.py` `AEADProvider`, `AES-256-GCM` across CJADC2/Onion/Multi-Device/TLS, `ENC_SHARE\x03` SHA-384 & audit HMAC-SHA384 upgrades, `Hkdf::<Sha384>`, web mTLS `do_GET()`, and `cargo deny check` across all 4 crates. | Pre-Evaluation Engineering Control Board |
@@ -1405,7 +1406,7 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | `mix-seal` | PQ Mixnet | Wraps payload (including `BP7AN1`/`BP7AN2` bundles) in a fixed `32 KiB` `1..4`-hop `STMIX1` or `128 KiB` `5`-hop `STMIX2` Outfox onion (`--v2 --epoch N`). |
 | `mix-peel` | PQ Mixnet | Decapsulates one `STMIX1`/`STMIX2` onion layer with persistent **SHA-384** replay checks (`--replay-db`) and outputs next hop or plaintext. |
 | `mix-decoy` | PQ Mixnet | Generates fixed `32 KiB` `STMIX1` or `128 KiB` `STMIX2` (`--v2`) cover decoy packet indistinguishable from live multi-hop traffic. |
-| `mix-relay` | PQ Mixnet | Runs async mix relay daemon (`STMIX1` Stop-and-Go or `STMIX2` `--v2` epoch batching, DP dummies, loopback `$n-1$` blending abort; `--replay-db` required in prod). |
+| `mix-relay` | PQ Mixnet | Runs async mix relay daemon (`STMIX1` Stop-and-Go or `STMIX2` `--v2` epoch batching, DP dummies, `--loopback-route` / `--loopback-entry` `$n-1$` blending abort `exit(4)`; `--replay-db` required in prod). |
 | `mix-send` | PQ Mixnet | One-shot onion sender over Tor/stream (`--v2 --dtn-v2 --strategic-mode`). |
 | `mix-epoch-tx` | PQ Mixnet | Runs constant-rate `STMIX2` epoch scheduler (`--quota K --epochs N --epoch-ms MS`), draining `--outbox` and filling idle slots with CSPRNG-shuffled decoys. |
 | `pir-query` | IT-PIR | Splits target record index into `2..=8` uniform CSPRNG XOR-PIR shares (`PIRQ1`) or `--byzantine` $\mathrm{GF}(2^{16})$ Shamir shares (`PIRQ2`). |
@@ -2020,7 +2021,7 @@ In-repo audit reviews ([`docs/archive/AUDIT_REPORT_ST2027.md`](docs/archive/AUDI
 The platform includes automated verification suites across Python, native Rust (`--no-default-features` and `--features lab-surfaces`), `tor_transport`, `ts_rt`, `sel4_mils_appliance`, DudeCT statistical timing tests, ProVerif symbolic models, and Linux Kani CBMC CI gates. Verified baseline targets (subject to local host hardware availability for `@live` tests):
 
 ```bash
-# 1. Full Non-Live Python Verification Suite & @live Hardware Probe Suite (run both on target host):
+# 1. Full Non-Live Python Verification Suite & @live Hardware Probe Suite (`2,098 passed, 28 skipped, 0 failed` = `2,072` non-live + `26` live across `2,126` tests):
 python -m pytest tests/ -q -m "not live"
 python -m pytest tests/ -q -m live
 

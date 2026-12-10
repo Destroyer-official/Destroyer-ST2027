@@ -175,7 +175,7 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          mix-seal   --route EK@HOP[,...] (--msg TEXT | --in PATH) --out PATH [--delay-mean-ms MS] [--v2 --epoch N]  wrap 32 KiB STMIX1 or 128 KiB 5-hop STMIX2 Outfox onion\n\
          mix-peel   --dk-file PATH --in PATH --out PATH [--replay-db PATH] [--v2 --mc-dk-file PATH]  peel one STMIX1/STMIX2 PQ onion hop (anti-replay + AEAD/EtM)\n\
          mix-decoy  --out PATH [--v2]                                                   generate 32 KiB STMIX1 or 128 KiB STMIX2 cover decoy packet\n\
-         mix-relay  --dk-file PATH (--bind ADDR | --tor) [--v2 --mc-dk-file PATH --epoch N --epoch-ms MS --dp-dummies N --dummy-targets A,B] [--replay-db PATH] [--final-dir DIR] [--allowed-next-hops A,B] [--allow-loopback-hops] [--min-delay-ms MS] [--max-packets N] [--timeout-ms MS] [--require-cookie] [--strategic-mode]\n\
+         mix-relay  --dk-file PATH (--bind ADDR | --tor) [--v2 --mc-dk-file PATH --epoch N --epoch-ms MS --dp-dummies N --dummy-targets A,B --loopback-route ML+MC@HOP,... --loopback-entry ADDR] [--replay-db PATH] [--final-dir DIR] [--allowed-next-hops A,B] [--allow-loopback-hops] [--min-delay-ms MS] [--max-packets N] [--timeout-ms MS] [--require-cookie] [--strategic-mode]\n\
          mix-send   --to ADDR|ONION:PORT --route EK@HOP[,...] (--msg TEXT | --in PATH) [--v2 --epoch N --dtn-v2 --dtn-recipient-hqc-ek-file PATH --slh-sk-file PATH] [--dtn-recipient-ek-file PATH] [--auth-sk-file PATH] [--require-cookie] [--tor] [--strategic-mode]\n\
          mix-epoch-tx --to ADDR|ONION:PORT --route EK@HOP[,...] --quota K [--epochs N] [--epoch-ms MS] [--outbox DIR] [--manifest PATH --quorum-pks PK1,... --threshold T | --epoch E] [--require-cookie] [--tor] [--strategic-mode]  continuous constant-rate STMIX2 epoch sender\n\
          pir-pack   (--in P1,P2[,...] | --dir DIR) --out PATH [--record-bytes B] [--pad] [--ring --max-records K]  pack uniform DTN/mixnet artifacts into flat/ring PIR store\n\
@@ -1670,10 +1670,112 @@ fn cmd_selftest() {
     let pir_rec = destroyer_core::pir::pir_recover(&[r0, r1]).expect("pir recover");
     assert_eq!(pir_rec, vec![0x22u8; 32]);
 
+    // Baseline 2027.3+ POST: SP 800-227 Combiner + HQC-256 + EtM + BP7AN2 shard + STMIX2 + GF(2^16) PIR
+    let (hqc_ek, hqc_kp) =
+        destroyer_core::kex_combiner::Hqc256Keypair::generate().expect("selftest hqc256 keygen");
+    let (hqc_ct, hqc_ss_tx) =
+        destroyer_core::kex_combiner::Hqc256Keypair::encapsulate(&hqc_ek).expect("selftest hqc encap");
+    let hqc_ss_rx = hqc_kp.decapsulate(&hqc_ct).expect("selftest hqc decap");
+    assert_eq!(&*hqc_ss_tx, &*hqc_ss_rx);
+    let ss_ml = [0x11u8; 32];
+    let psk_post = [0x33u8; 32];
+    let comb_a = destroyer_core::kex_combiner::sp800_227_key_combine(
+        b"POST-SP800-227",
+        &ss_ml,
+        &*hqc_ss_rx,
+        Some(&psk_post),
+        &hqc_ek[..32],
+        &hqc_ct[..32],
+    )
+    .expect("selftest sp800_227");
+    let comb_b = destroyer_core::kex_combiner::sp800_227_key_combine(
+        b"POST-SP800-227",
+        &ss_ml,
+        &*hqc_ss_rx,
+        None,
+        &hqc_ek[..32],
+        &hqc_ct[..32],
+    )
+    .expect("selftest sp800_227 no-psk");
+    assert_ne!(&*comb_a, &*comb_b);
+
+    let mut etm_secret = Zeroizing::new([0u8; 32]);
+    etm_secret.copy_from_slice(&comb_a[..32]);
+    let etm_key = destroyer_core::aead::FrameKeyEtM::from_slice(&etm_secret);
+    let mut etm_wire = destroyer_core::aead::seal_ctr_hmac(
+        &etm_key,
+        1,
+        destroyer_core::aead::DIR_SEND,
+        destroyer_core::frame::FTYPE_MSG,
+        b"POST-ETM-CTR-HMAC",
+    )
+    .expect("selftest seal_ctr_hmac");
+    let (etm_seq, etm_ft, etm_pt) =
+        destroyer_core::aead::open_ctr_hmac(&etm_key, destroyer_core::aead::DIR_SEND, &etm_wire)
+            .expect("selftest open_ctr_hmac");
+    assert_eq!(
+        (etm_seq, etm_ft, etm_pt.as_slice()),
+        (1, destroyer_core::frame::FTYPE_MSG, b"POST-ETM-CTR-HMAC".as_slice())
+    );
+    let etm_last = etm_wire.len() - 1;
+    etm_wire[etm_last] ^= 0x01;
+    assert!(
+        destroyer_core::aead::open_ctr_hmac(&etm_key, destroyer_core::aead::DIR_SEND, &etm_wire)
+            .is_err()
+    );
+
+    let shards_v2 = destroyer_core::dtn_bundle::shard_payload_v2(b"POST-BP7AN2-SHARD-V2")
+        .expect("selftest shard_v2");
+    let reasm_v2 = destroyer_core::dtn_bundle::reassemble_shards_v2(&shards_v2)
+        .expect("selftest reassemble_v2");
+    assert_eq!(reasm_v2, b"POST-BP7AN2-SHARD-V2");
+
+    let (mf_sk, mf_vk) = Mldsa87SigningKey::generate().expect("selftest mldsa keygen");
+    let mf_signer = AuthSigner::SoftwareOrTpmUnsealed(mf_sk);
+    let mf_pk = mf_vk.to_bytes();
+    let mut mf = destroyer_core::mixnet::EpochManifest::new(9, 60_000, 1_790_000_000_000, 1_790_000_060_000)
+        .expect("selftest EpochManifest");
+    mf.sign_append(&mf_signer).expect("selftest sign manifest");
+    let mf_wire = mf.to_bytes().expect("selftest encode manifest");
+    let mf_parsed =
+        destroyer_core::mixnet::EpochManifest::from_bytes(&mf_wire).expect("selftest decode manifest");
+    mf_parsed
+        .verify_quorum(&[mf_pk], 1, 1_790_000_010_000)
+        .expect("selftest verify manifest");
+    let mut batcher_chk = destroyer_core::mixnet::Stmix2EpochBatcher::new(9, 0, 0, 1.0);
+    batcher_chk.register_expected_probe(&destroyer_core::mixnet::Stmix2LoopbackProbe {
+        epoch: 9,
+        nonce: [0xA5u8; 32],
+    });
+    let (abort_status, _, _) = batcher_chk.flush_batch(&[]).expect("selftest flush abort");
+    assert!(matches!(
+        abort_status,
+        destroyer_core::mixnet::EpochFlushStatus::BlendingAttackAbort { missing_probes: 1 }
+    ));
+
+    let mut pir2_store = vec![0x41u8; 96];
+    pir2_store[32..64].fill(0x5A);
+    let pir2_qs = destroyer_core::pir_byzantine::pir2_generate_queries(3, 1, 5, 1)
+        .expect("selftest pir2 queries");
+    let mut pir2_rs: Vec<Vec<u8>> = pir2_qs
+        .iter()
+        .map(|q| {
+            destroyer_core::pir_byzantine::pir2_eval_store(&pir2_store, 32, q)
+                .expect("selftest pir2 eval")
+        })
+        .collect();
+    let bad_idx = pir2_rs[4].len() - 1;
+    pir2_rs[4][bad_idx] ^= 0xFF;
+    let pir2_rec = destroyer_core::pir_byzantine::pir2_recover_byzantine(&pir2_rs)
+        .expect("selftest pir2 recover");
+    assert_eq!(pir2_rec.record, vec![0x5Au8; 32]);
+    assert_eq!(pir2_rec.corrupt_servers, vec![5]);
+
     eprintln!("selftest: fec-cauchy ok, pacing-chaff ok, mlkem-1024-kex ok, zeroize-sp800-88 ok");
     eprintln!("selftest: mldsa-87 ok, noise-xxhfs ok, spqr-ratchet ok, threshold-pki ok");
     eprintln!("selftest: cookie-gate ok, acd-defense ok, zero-trust ok, memory-guard ok");
     eprintln!("selftest: bp7an1-dtn ok, mixnet-stmix1 ok, it-xor-pir ok");
+    eprintln!("selftest: sp800-227 ok, etm-ctr-hmac ok, bp7an2-shard ok, stmix2-epoch ok, gf16-byz-pir ok");
 }
 
 fn cmd_send_file(args: &[String]) {
@@ -8896,6 +8998,23 @@ fn cmd_mix_relay(args: &[String]) {
     if is_strategic_mode(args) && !require_cookie {
         fail("STRATEGIC REFUSAL: --strategic-mode requires --require-cookie on mix-relay");
     }
+    let loopback_route_spec = get_flag(args, "--loopback-route");
+    let loopback_entry_flag = get_flag(args, "--loopback-entry");
+    if is_strategic_mode(args) && epoch_ms > 0 && loopback_route_spec.is_none() {
+        fail("STRATEGIC REFUSAL: mix-relay --strategic-mode with --epoch-ms requires --loopback-route ML_EK+MC_EK@HOP,...");
+    }
+    if loopback_route_spec.is_some() && !(v2_mode && epoch_ms > 0) {
+        fail("mix-relay --loopback-route requires --v2 --epoch-ms MS");
+    }
+    let loopback_probe_opt = loopback_route_spec.map(|spec| {
+        let lb_hops = parse_mix2_route_hops(&spec, mix2_epoch);
+        let (probe, pkt) =
+            destroyer_core::mixnet::Stmix2LoopbackProbe::build_packet(mix2_epoch, &lb_hops)
+                .unwrap_or_else(|e| fail(&format!("mix-relay loopback probe build failed: {e:?}")));
+        (probe, pkt, loopback_entry_flag.clone())
+    });
+    let blending_aborted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let blending_aborted_rt = std::sync::Arc::clone(&blending_aborted);
     let final_dir = get_flag(args, "--final-dir");
     let allow_loopback = has_flag(args, "--allow-loopback-hops");
     let allowed_next_hops: Option<AllowedMixNextHops> =
@@ -9010,6 +9129,46 @@ fn cmd_mix_relay(args: &[String]) {
             println!("mix-relay: LISTENING {local_addr}");
             let _ = std::io::stdout().flush();
             tcp_listener = Some(listener);
+        }
+
+        if let Some((probe, probe_pkt, lb_entry_opt)) = loopback_probe_opt {
+            if let Some(ref b_arc) = batcher_opt {
+                let mut guard = b_arc.lock().await;
+                guard.register_expected_probe(&probe);
+            }
+            let auto_self_target = lb_entry_opt.is_none();
+            let lb_entry = lb_entry_opt
+                .or_else(|| tor_mux.as_ref().map(|m| m.onion_addr.clone()))
+                .or_else(|| {
+                    tcp_listener
+                        .as_ref()
+                        .and_then(|l| l.local_addr().ok().map(|a| a.to_string()))
+                })
+                .unwrap_or_else(|| fail("mix-relay --loopback-entry target unavailable"));
+            let lb_args = std::sync::Arc::clone(&args_arc);
+            let lb_allowed = if auto_self_target {
+                None
+            } else {
+                allowed_arc.clone()
+            };
+            let lb_next_sk = next_sk_arc.clone();
+            let lb_allow_loopback = allow_loopback || auto_self_target;
+            let lb_cookie = forward_cookie || require_cookie;
+            tokio::spawn(async move {
+                forward_mix_hop(
+                    &lb_args,
+                    &lb_entry,
+                    &probe_pkt,
+                    lb_allowed.as_deref(),
+                    lb_allow_loopback,
+                    0,
+                    lb_next_sk.as_deref().map(|s| s.as_str()),
+                    quantum,
+                    lb_cookie,
+                    true,
+                )
+                .await;
+            });
         }
 
         let start = std::time::Instant::now();
@@ -9370,6 +9529,7 @@ fn cmd_mix_relay(args: &[String]) {
                         missing_probes,
                     } => {
                         eprintln!("mix-relay: STMIX2 EPOCH_ABORT missing_probes={missing_probes}");
+                        blending_aborted_rt.store(true, std::sync::atomic::Ordering::Release);
                     }
                     destroyer_core::mixnet::EpochFlushStatus::Clean {
                         forwarded,
@@ -9407,6 +9567,9 @@ fn cmd_mix_relay(args: &[String]) {
             mux.shutdown_graceful().await;
         }
     });
+    if blending_aborted.load(std::sync::atomic::Ordering::Acquire) {
+        std::process::exit(4);
+    }
 }
 
 fn cmd_mix_send(args: &[String]) {

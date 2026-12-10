@@ -665,16 +665,11 @@ pub fn sp800_227_key_combine(
 }
 
 /// Pure-Rust `HQC-256` decapsulation key wrapper (`ZeroizeOnDrop`).
-#[derive(Clone)]
+#[derive(Clone, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub struct Hqc256Keypair {
-    sk: hqc_kem::hqc256::DecapsulationKey,
-}
-
-impl Drop for Hqc256Keypair {
-    fn drop(&mut self) {
-        // Explicit zeroize best-effort on serialized scratch paths; hqc_kem types hold fixed buffers.
-        let _ = &self.sk;
-    }
+    sk_bytes: Vec<u8>,
+    #[zeroize(skip)]
+    pk_bytes: Vec<u8>,
 }
 
 impl Hqc256Keypair {
@@ -683,7 +678,9 @@ impl Hqc256Keypair {
         let mut seed = Zeroizing::new([0u8; 32]);
         getrandom::fill(&mut *seed).map_err(|_| CodeKemError::RandomnessFailed)?;
         let (ek, dk) = hqc_kem::hqc256::generate_key_deterministic(&seed);
-        Ok((ek.as_ref().to_vec(), Self { sk: dk }))
+        let pk_bytes = ek.as_ref().to_vec();
+        let sk_bytes = dk.as_ref().to_vec();
+        Ok((pk_bytes.clone(), Self { sk_bytes, pk_bytes }))
     }
 
     pub fn from_bytes(sk_bytes: &[u8]) -> Result<Self, CodeKemError> {
@@ -692,15 +689,19 @@ impl Hqc256Keypair {
         }
         let dk = hqc_kem::hqc256::DecapsulationKey::try_from(sk_bytes)
             .map_err(|_| CodeKemError::InvalidSecretKeyLength)?;
-        Ok(Self { sk: dk })
+        let pk_bytes = dk.encapsulation_key().as_ref().to_vec();
+        Ok(Self {
+            sk_bytes: sk_bytes.to_vec(),
+            pk_bytes,
+        })
     }
 
     pub fn public_key_bytes(&self) -> Vec<u8> {
-        self.sk.encapsulation_key().as_ref().to_vec()
+        self.pk_bytes.clone()
     }
 
     pub fn secret_key_bytes(&self) -> Zeroizing<Vec<u8>> {
-        Zeroizing::new(self.sk.as_ref().to_vec())
+        Zeroizing::new(self.sk_bytes.clone())
     }
 
     pub fn encapsulate(pk_bytes: &[u8]) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), CodeKemError> {
@@ -730,7 +731,9 @@ impl Hqc256Keypair {
         }
         let ct = hqc_kem::hqc256::Ciphertext::try_from(ct_bytes)
             .map_err(|_| CodeKemError::InvalidCiphertextLength)?;
-        let ss = self.sk.decapsulate(&ct);
+        let dk = hqc_kem::hqc256::DecapsulationKey::try_from(self.sk_bytes.as_slice())
+            .map_err(|_| CodeKemError::InvalidSecretKeyLength)?;
+        let ss = dk.decapsulate(&ct);
         let mut out_ss = Zeroizing::new([0u8; 32]);
         out_ss.copy_from_slice(&ss.as_ref()[..32]);
         Ok(out_ss)

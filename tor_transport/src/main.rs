@@ -569,6 +569,11 @@ fn build_tor_config(
         let pt_type = get_flag(args, "--pt-type").ok_or_else(|| {
             "--pt-type <webtunnel|obfs4> is required with --pt-binary".to_string()
         })?;
+        if is_strategic_mode(args) && pt_type != "webtunnel" {
+            return Err(format!(
+                "STRATEGIC REFUSAL: --strategic-mode requires --pt-type webtunnel (got '{pt_type}')"
+            ));
+        }
         let bridge_line = get_flag(args, "--pt-bridge")
             .ok_or_else(|| "--pt-bridge <bridge-line> is required with --pt-binary".to_string())?;
 

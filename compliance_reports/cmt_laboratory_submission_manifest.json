@@ -1,8 +1,8 @@
 {
   "cmt_laboratory_submittal_manifest": {
-    "manifest_id": "CMT-SUBMITTAL-4640262b-f75b-4ed9-81a0-51ba6dc60870",
+    "manifest_id": "CMT-SUBMITTAL-bb9662ae-8f74-42fa-97a2-148c032c3d9b",
     "schema_version": "2027.1.0-CNSA2-MIL",
-    "published_utc": "2026-12-10T04:31:49.902476+00:00",
+    "published_utc": "2026-12-10T15:10:26.873769+00:00",
     "submittal_type": "Cryptographic Module Testing (CMT) Laboratory Evaluation Dossier & Authorizing Official (AO) Authorization Package",
     "module_identification": {
       "module_name": "Secure P2P Sovereign Cryptographic Module",
