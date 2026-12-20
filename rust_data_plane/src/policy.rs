@@ -143,40 +143,21 @@ pub const ROLLOVER_PACKET_THRESHOLD: u64 = 10_000;
 /// Default byte threshold for automatic in-band epoch rollover (M = 10 MB = 10,485,760 bytes).
 pub const ROLLOVER_BYTE_THRESHOLD: u64 = 10 * 1024 * 1024;
 
-/// Canonical truthy set for production posture. Keep in sync with Python `production_gate.TRUTHY`.
-/// Any spelling accepted by Python is accepted here.
+fn requests_production(value: &std::ffi::OsStr) -> bool {
+    // Treat misspellings and non-Unicode data as strict. Never log raw values.
+    value.to_str().is_none_or(|s| {
+        !matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "no" | "off"
+        )
+    })
+}
+
+/// Match the production and strict deployment switches across native processes.
 pub fn is_production_env() -> bool {
-    const PROD_VARS: [&str; 2] = ["P2P_PRODUCTION", "SECURE_P2P_PRODUCTION"];
-    for var in PROD_VARS {
-        if let Ok(val) = std::env::var(var) {
-            let norm = val.trim().to_lowercase();
-            if norm == "1"
-                || norm == "true"
-                || norm == "yes"
-                || norm == "on"
-                || norm == "t"
-                || norm == "y"
-                || norm == "2"
-                || norm == "enabled"
-                || norm == "enable"
-                || norm == "prod"
-                || norm == "production"
-                || norm == "true prod"
-            {
-                return true;
-            }
-            if norm == "0" || norm == "false" || norm == "no" || norm == "off" || norm.is_empty() {
-                continue;
-            }
-            // Fail-closed on any unrecognized non-empty value (F-11 remediation)
-            eprintln!(
-                "[CRITICAL] rust_data_plane: {} has unrecognized value {:?}. Treating as PRODUCTION (fail-closed).",
-                var, val
-            );
-            return true;
-        }
-    }
-    false
+    ["P2P_PRODUCTION", "SECURE_P2P_PRODUCTION", "P2P_TS_MODE"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| requests_production(&v)))
 }
 
 #[cfg(test)]
@@ -218,28 +199,17 @@ mod tests {
     }
 
     #[test]
-    fn test_is_production_env_canonical_parsing() {
-        // Test truthy values
-        for val in &["1", "true", "yes", "on", "enabled", "production", "prod", "TRUE", "Yes", "ON"] {
-            std::env::set_var("P2P_PRODUCTION", val);
-            assert!(is_production_env(), "Failed for value {}", val);
-            std::env::remove_var("P2P_PRODUCTION");
-
-            std::env::set_var("SECURE_P2P_PRODUCTION", val);
-            assert!(is_production_env(), "Failed for SECURE_P2P_PRODUCTION {}", val);
-            std::env::remove_var("SECURE_P2P_PRODUCTION");
+    fn production_only_accepts_explicit_opt_outs() {
+        for value in ["", "  ", " 0", "Off", "NO", "false"] {
+            assert!(!requests_production(value.as_ref()));
         }
-
-        // Test falsey values
-        for val in &["0", "false", "no", "off", "", "FALSE", "NO", "Off"] {
-            std::env::set_var("P2P_PRODUCTION", val);
-            assert!(!is_production_env(), "Should be false for value {}", val);
-            std::env::remove_var("P2P_PRODUCTION");
+        for value in ["1", "on", "true", "yes", "prod", "enabled", "typo", "2"] {
+            assert!(requests_production(value.as_ref()));
         }
-
-        // Test unrecognized non-empty value (fail-closed)
-        std::env::set_var("P2P_PRODUCTION", "some_typo_value");
-        assert!(is_production_env(), "Unrecognized non-empty must fail closed to true");
-        std::env::remove_var("P2P_PRODUCTION");
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert!(requests_production(std::ffi::OsStr::from_bytes(&[0xff])));
+        }
     }
 }

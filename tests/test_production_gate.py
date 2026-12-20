@@ -40,7 +40,7 @@ def _clean_gate():
     pg.reset_for_tests()
 
 
-@pytest.mark.parametrize("var", BOTH_VARS)
+@pytest.mark.parametrize("var", BOTH_VARS + ("P2P_TS_MODE",))
 @pytest.mark.parametrize("value", TRUTHY)
 def test_gate_true_for_all_truthy_spellings(var, value, monkeypatch):
     monkeypatch.setenv(var, value)
@@ -48,13 +48,23 @@ def test_gate_true_for_all_truthy_spellings(var, value, monkeypatch):
     assert pg.is_ts_mode() is True
 
 
-@pytest.mark.parametrize("var", BOTH_VARS)
+@pytest.mark.parametrize("var", BOTH_VARS + ("P2P_TS_MODE",))
 @pytest.mark.parametrize("value", FALSEY)
 def test_gate_false_for_falsey_values(var, value, monkeypatch):
     monkeypatch.delenv("P2P_PRODUCTION", raising=False)
     monkeypatch.delenv("SECURE_P2P_PRODUCTION", raising=False)
     monkeypatch.setenv(var, value)
     assert pg.is_production() is False, f"{var}={value!r} must NOT arm production gate"
+
+
+def test_strict_posture_denies_transit_without_logging_unrecognized_value(monkeypatch, caplog):
+    monkeypatch.setenv("P2P_TS_MODE", "private-invalid-setting")
+    with pytest.raises(pg.ControlPlaneBoundaryViolation):
+        pg.enforce_control_plane_boundary()
+    monkeypatch.delenv("P2P_TS_MODE")
+    with pytest.raises(pg.ControlPlaneBoundaryViolation):
+        pg.prohibit_python_key_transit()
+    assert "private-invalid-setting" not in caplog.text + pg.production_reason()
 
 
 def test_gate_false_when_unset(monkeypatch):
@@ -81,7 +91,7 @@ def test_reset_for_tests_clears_latch(monkeypatch):
     assert pg.is_production() is False
 
 
-@pytest.mark.parametrize("var", BOTH_VARS)
+@pytest.mark.parametrize("var", BOTH_VARS + ("P2P_TS_MODE",))
 def test_unknown_spelling_fails_closed_and_latches(var, monkeypatch, caplog):
     monkeypatch.delenv("P2P_PRODUCTION", raising=False)
     monkeypatch.delenv("SECURE_P2P_PRODUCTION", raising=False)
@@ -149,7 +159,7 @@ def _module_gates():
 
 
 @pytest.mark.parametrize("label,fn", _module_gates())
-@pytest.mark.parametrize("var", BOTH_VARS)
+@pytest.mark.parametrize("var", BOTH_VARS + ("P2P_TS_MODE",))
 @pytest.mark.parametrize("value", TRUTHY)
 def test_module_gates_flip_on_all_spellings(label, fn, var, value, monkeypatch):
     pg.reset_for_tests()
@@ -166,7 +176,7 @@ def test_module_gates_false_when_unset(label, fn, monkeypatch):
     assert fn() is False, f"{label} must be False when unset"
 
 
-@pytest.mark.parametrize("var", BOTH_VARS)
+@pytest.mark.parametrize("var", BOTH_VARS + ("P2P_TS_MODE",))
 @pytest.mark.parametrize("value", ("1", "true", "yes", "on", "tru"))
 def test_fresh_interpreter_arms_import_time(var, value):
     """Import-order independence: a fresh process started with the env var

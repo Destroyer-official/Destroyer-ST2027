@@ -129,12 +129,12 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
         "secure-transmit {VERSION} — standalone post-quantum secure core & data plane\n\
          \n\
          keygen [--out PATH]              print fresh 32B frame key (hex)\n\
-         auth-keygen --out-sk PATH --out-pk PATH       generate ML-DSA-87 (FIPS 204) keypair\n\
-         auth-sign   --sk-file PATH [--domain TEXT] --in PATH --out PATH  sign file with ML-DSA-87\n\
+         auth-keygen --out-sk PATH --out-pk PATH       offline lab only, generate ML-DSA-87 (FIPS 204) keypair\n\
+         auth-sign   --sk-file PATH [--domain TEXT] --in PATH --out PATH  offline lab only, sign file with ML-DSA-87\n\
          auth-verify --pk-file PATH [--domain TEXT] --in PATH --sig-file PATH verify ML-DSA-87 signature\n\
          auth-tpm-seal   --out-priv PATH --out-pub PATH [--pcrs 0,1,2,7] seal ML-DSA-87 seed to TPM 2.0\n\
          auth-tpm-unseal --in-priv PATH --in-pub PATH                    unseal TPM 2.0 key in locked RAM\n\
-         hsm-probe                                                       probe configured PKCS#11 HSM slot\n\
+         hsm-probe                                                       check PKCS#11 driver path and pin only\n\
          kex-listen  --bind ADDR --out-key PATH --psk-file PATH --auth-sk-file PATH --peer-auth-pk-file PATH [--timeout-ms MS]  negotiate SecP384r1MLKEM1024 key (listen)\n\
          kex-connect --to ADDR --out-key PATH --psk-file PATH --auth-sk-file PATH --peer-auth-pk-file PATH [--timeout-ms MS]    negotiate SecP384r1MLKEM1024 key (connect)\n\
          \n\
@@ -184,7 +184,7 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          pir-recover --in PATH1,PATH2[,...] --out PATH [--byzantine]                    XOR or DGH Byzantine GF(2^16) recovery\n\
          pir-server --store PATH --record-bytes B (--bind ADDR | --tor) [--byzantine] --psk-file PATH (--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL) --peer-auth-pk-file PATH [--require-cookie] [--max-requests N] [--timeout-ms MS] [--strategic-mode]\n\
          pir-fetch  --mirrors ADDR1,ADDR2[,...] --records N (--index I | --dummy) --out PATH [--byzantine --threshold T --min-responses M] [--mirror-bridges B1,B2,...] [--stagger-max-ms MS] [--allow-loopback-mirrors] [--require-cookie] [--tor] [--timeout-ms MS] [--strategic-mode] [--psk-file PATH ...]\n\
-         production-check [--strict-hardware] [--tor-bridge-bin PATH]                   verify CNSA 2.0 POST self-tests, build purity, OS hardening, and hardware TPM/PKCS#11 posture\n\
+         production-check [--production --strict-hardware --auth-pk-file PATH --tor-bridge-sha384 HEX] [--tor-bridge-bin PATH]                   verify CNSA 2.0 POST self-tests, build purity, OS hardening, and hardware TPM/PKCS#11 posture\n\
          zeroize --target PATH...|--state PATH|--key-file PATH  NIST SP 800-88 3-pass cryptographic media purge\n\
          selftest                        deterministic module self-checks\n\
          \n\
@@ -280,6 +280,9 @@ fn reject_forbidden_cli(args: &[String]) {
         fail("refusing --psk on command line (secret in ps argv); use --psk-file");
     }
     if destroyer_core::policy::is_production_env() {
+        if has_flag(args, "--auth-sk-file") || has_flag(args, "--sk-file") {
+            fail("production posture refuses plaintext disk --auth-sk-file / --sk-file");
+        }
         if get_flag(args, "--seed-hex").is_some() {
             fail("refusing --seed-hex on command line in production (secret in ps argv); use --in-seed-file or --seed-stdin");
         }
@@ -320,31 +323,50 @@ fn load_auth_signing_key(path: &str) -> Mldsa87SigningKey {
     sk
 }
 
+fn open_token_signer(args: &[String]) -> Result<AuthSigner, &'static str> {
+    for flag in ["--auth-pkcs11-label", "--auth-pkcs11-id", "--auth-pk-file"] {
+        if has_flag(args, flag)
+            && (args.iter().filter(|a| *a == flag).count() != 1
+                || get_flag(args, flag).is_none_or(|s| s.trim().is_empty() || s.starts_with("--")))
+        {
+            return Err("missing or ambiguous PKCS#11 selection");
+        }
+    }
+    let label = get_flag(args, "--auth-pkcs11-label");
+    let id = get_flag(args, "--auth-pkcs11-id")
+        .map(|h| decode_hex(&h).map_err(|_| "bad --auth-pkcs11-id HEX"))
+        .transpose()?;
+    let public_path = get_flag(args, "--auth-pk-file")
+        .or_else(|| std::env::var("P2P_HSM_PUBLIC_KEY_FILE").ok());
+    let public = match public_path {
+        Some(path) => {
+            let encoded = read_bounded_regular_input(&path, "--auth-pk-file", MLDSA87_PK * 2 + 2)
+                .map_err(|_| "cannot read local ML-DSA-87 public key")?;
+            let bytes = std::str::from_utf8(&encoded).ok().and_then(|s| decode_hex(s).ok())
+                .filter(|pk| pk.len() == MLDSA87_PK).ok_or("invalid local ML-DSA-87 public key")?;
+            Some(bytes)
+        }
+        None if policy::is_production_env() => return Err("production requires enrolled --auth-pk-file"),
+        None => None,
+    };
+    AuthSigner::open_pkcs11(label.as_deref(), id.as_deref(), public)
+        .map_err(|_| "PKCS#11 signing unavailable, check driver pin, token and key custody")
+}
+
 /// Load ML-DSA-87 signing authority from PKCS#11 HSM (hardware silicon),
 /// TPM 2.0 PCR-sealed custody, or (outside production ONLY) hardened disk seed file.
 fn load_auth_signing_key_from_args(args: &[String]) -> AuthSigner {
-    let pkcs11_label = get_flag(args, "--auth-pkcs11-label");
-    let pkcs11_id = get_flag(args, "--auth-pkcs11-id");
-    let pkcs11_flag = has_flag(args, "--auth-pkcs11");
+    let use_pkcs11 = ["--auth-pkcs11", "--auth-pkcs11-label", "--auth-pkcs11-id"]
+        .iter()
+        .any(|flag| has_flag(args, flag));
     let tpm_sealed = get_flag(args, "--auth-tpm-sealed").or_else(|| get_flag(args, "--tpm-sealed"));
     let sk_file = get_flag(args, "--auth-sk-file").or_else(|| get_flag(args, "--sk-file"));
 
-    if pkcs11_flag || pkcs11_label.is_some() || pkcs11_id.is_some() {
-        let id_bytes = pkcs11_id
-            .as_deref()
-            .map(|h| decode_hex(h).unwrap_or_else(|_| fail("bad --auth-pkcs11-id HEX")));
-        let pub_override = get_flag(args, "--auth-pk-file").map(|p| {
-            let hex_str = std::fs::read_to_string(&p)
-                .unwrap_or_else(|_| fail("local auth public-key file unreadable"));
-            decode_hex(&hex_str)
-                .unwrap_or_else(|_| fail("local auth public-key file is not valid hex"))
-        });
-        eprintln!(
-            "PKCS#11 HARDWARE SILICON CUSTODY: Binding ML-DSA-87 signing key (label={:?})",
-            pkcs11_label
-        );
-        return AuthSigner::open_pkcs11(pkcs11_label.as_deref(), id_bytes.as_deref(), pub_override)
-            .unwrap_or_else(|e| fail(&format!("PKCS#11 hardware signing custody failed: {e}")));
+    if use_pkcs11 {
+        if tpm_sealed.is_some() || sk_file.is_some() {
+            fail("select exactly one signing provider");
+        }
+        return open_token_signer(args).unwrap_or_else(|e| fail(e));
     }
 
     if let Some(priv_path) = tpm_sealed {
@@ -1062,6 +1084,9 @@ fn decode_hex(s: &str) -> Result<Vec<u8>, &'static str> {
 }
 
 fn cmd_auth_keygen(args: &[String]) {
+    if policy::is_production_env() {
+        fail("production refuses auth-keygen disk seed export");
+    }
     reject_forbidden_cli(args);
     let out_sk = get_flag(args, "--out-sk").unwrap_or_else(|| fail("missing --out-sk PATH"));
     let out_pk = get_flag(args, "--out-pk").unwrap_or_else(|| fail("missing --out-pk PATH"));
@@ -1083,6 +1108,9 @@ fn cmd_auth_keygen(args: &[String]) {
 }
 
 fn cmd_auth_sign(args: &[String]) {
+    if policy::is_production_env() {
+        fail("production refuses offline auth-sign with a disk seed");
+    }
     reject_forbidden_cli(args);
     let sk_file = get_flag(args, "--sk-file").unwrap_or_else(|| fail("missing --sk-file PATH"));
     let in_file = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
@@ -11487,27 +11515,54 @@ fn cmd_production_check(args: &[String]) {
         fail("PRODUCTION REFUSAL: binary compiled with --features lab-surfaces; rebuild with --no-default-features");
     }
 
-    cmd_selftest();
     let harden = destroyer_core::os_hardening::harden_process(true);
+    cmd_selftest();
     let memlock_probe = LockedKey32::new([0xA5u8; 32]);
     let memlock_supported = memlock_probe.is_locked();
     drop(memlock_probe);
     let prod_env = policy::is_production_env();
     let tpm2_present = probe_tpm2_present();
 
-    let hsm_cfg = destroyer_core::auth::HsmConfig::from_env();
-    let (pkcs11_token_present, pkcs11_serial, pkcs11_detail) =
-        match destroyer_core::auth::HsmSession::open(&hsm_cfg) {
-            Ok(sess) => (
-                true,
-                sess.token_serial().map(str::to_string),
-                format!("{:?}", sess.device_type()),
-            ),
-            Err(e) => (false, None, format!("{e}")),
-        };
-
     let tor_bin = find_tor_bridge_binary(args);
     let tor_bridge_present = tor_bin.is_file();
+    let mut tor_bridge_verified = false;
+    if strict_hw && tor_bridge_present {
+        if let Some(pin) = get_flag(args, "--tor-bridge-sha384")
+            .or_else(|| std::env::var("P2P_TOR_BRIDGE_SHA384").ok())
+        {
+            verify_binary_sha384_pin(&tor_bin, &pin, "tor bridge");
+            tor_bridge_verified = true;
+        }
+    }
+
+    // Strict mode authorizes exactly one fresh proof of possession. Do not log
+    // in, consume a PIN attempt or sign when another prerequisite already failed.
+    let (pkcs11_token_present, pkcs11_signing_verified, pkcs11_detail) = if strict_hw {
+        if !prod_env || !memlock_supported || !harden.dumps_suppressed
+            || !tpm2_present || !tor_bridge_verified
+        {
+            (false, false, "prerequisites failed, signing skipped")
+        } else {
+            match open_token_signer(args) {
+                Err(reason) => (false, false, reason),
+                Ok(signer) => {
+                    let mut challenge = [0u8; 48];
+                    getrandom::fill(&mut challenge).unwrap_or_else(|_| fail("OS RNG unavailable"));
+                    match signer.sign(b"ST2027-PKCS11-READINESS-v1", &challenge) {
+                        Ok(_) => (true, true, "verified enrolled ML-DSA-87 signer"),
+                        Err(_) => (true, false, "signing or verification failed"),
+                    }
+                }
+            }
+        }
+    } else {
+        let probe = destroyer_core::auth::HsmConfig::from_env()
+            .and_then(|cfg| destroyer_core::auth::HsmSession::open(&cfg));
+        match probe {
+            Ok(_) => (true, false, "session only"),
+            Err(_) => (false, false, "session unavailable"),
+        }
+    };
 
     let summary = serde_json::json!({
         "no_lab_surfaces": no_lab_surfaces,
@@ -11519,17 +11574,17 @@ fn cmd_production_check(args: &[String]) {
         "production_env": prod_env,
         "tpm2_present": tpm2_present,
         "pkcs11_token_present": pkcs11_token_present,
-        "pkcs11_serial": pkcs11_serial,
+        "pkcs11_signing_verified": pkcs11_signing_verified,
+        "tor_bridge_verified": tor_bridge_verified,
         "pkcs11_detail": pkcs11_detail,
         "tor_bridge_present": tor_bridge_present,
-        "tor_bridge_path": tor_bin.display().to_string(),
         "accredited_government_ato": false
     });
     println!("{summary}");
 
-    if strict_hw && (!prod_env || !memlock_supported || !tpm2_present || !pkcs11_token_present || !tor_bridge_present) {
+    if strict_hw && !pkcs11_signing_verified {
         fail(&format!(
-            "STRICT HARDWARE REFUSAL: prod_env={prod_env} memlock_supported={memlock_supported} tpm2_present={tpm2_present} pkcs11_token_present={pkcs11_token_present} tor_bridge_present={tor_bridge_present}"
+            "STRICT HARDWARE REFUSAL: prod_env={prod_env} memlock_supported={memlock_supported} tpm2_present={tpm2_present} pkcs11_signing_verified={pkcs11_signing_verified} tor_bridge_verified={tor_bridge_verified}"
         ));
     }
 }
@@ -11612,13 +11667,21 @@ fn cmd_auth_tpm_unseal(args: &[String]) {
 
 fn cmd_hsm_probe(args: &[String]) {
     reject_forbidden_cli(args);
-    let config = destroyer_core::auth::HsmConfig::from_env();
+    let config = destroyer_core::auth::HsmConfig::from_env()
+        .unwrap_or_else(|_| fail("invalid PKCS#11 configuration"));
     match config.resolve_module_path() {
         Ok(path) => {
+            if policy::is_production_env() {
+                println!("HSM Probe: driver pin verified, token and key untested");
+                return;
+            }
             println!("HSM Probe: found driver at {}", path.display());
             println!("Configured device type: {:?}", config.device_type);
         }
         Err(e) => {
+            if policy::is_production_env() {
+                fail("PKCS#11 module unavailable or P2P_PKCS11_SHA384 pin verification failed");
+            }
             println!("HSM Probe: no hardware driver detected: {e}");
             println!(
                 "Standard driver candidate paths searched for {:?}:",
@@ -11774,7 +11837,7 @@ fn cmd_eam_auth_hw(args: &[String]) {
             cfg1.module_path = Some(std::path::PathBuf::from(m));
         }
         cfg1.slot_index = Some(slot1);
-        cfg1.pin = Some(p1.to_string());
+        cfg1.pin = Some(Zeroizing::new(p1.to_string()));
         cfg1.key_label = label1;
 
         let mut cfg2 = destroyer_core::auth::HsmConfig::default();
@@ -11782,7 +11845,7 @@ fn cmd_eam_auth_hw(args: &[String]) {
             cfg2.module_path = Some(std::path::PathBuf::from(m));
         }
         cfg2.slot_index = Some(slot2);
-        cfg2.pin = Some(p2.to_string());
+        cfg2.pin = Some(Zeroizing::new(p2.to_string()));
         cfg2.key_label = label2;
 
         let hsm1 = destroyer_core::auth::HsmSession::open(&cfg1)
@@ -12175,6 +12238,9 @@ fn main() {
             explorer_interactive_launcher();
         }
         usage_with_pause(false);
+    }
+    if args[2..].iter().any(|s| s.starts_with("--production=") || s.starts_with("--strict-hardware=")) {
+        fail("use --production and --strict-hardware as standalone flags");
     }
     if !matches!(args[1].as_str(), "-h" | "--help" | "help") {
         if has_flag(&args[2..], "--production") {

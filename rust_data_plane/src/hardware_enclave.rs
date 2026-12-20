@@ -1205,7 +1205,8 @@ impl HardwareTrustAnchor for Pkcs11TrustAnchor {
         }
         let hsm_configured = std::env::var_os("P2P_PKCS11_MODULE").is_some();
         if hsm_configured || crate::policy::is_production_env() {
-            let mut cfg = crate::auth::HsmConfig::from_env();
+            let mut cfg = crate::auth::HsmConfig::from_env()
+                .map_err(|_| HardwareEnclaveError::DeviceError("Invalid PKCS#11 configuration".into()))?;
             if cfg.key_label.is_none() {
                 cfg.key_label = Some(key_id.to_string());
             }
@@ -1246,7 +1247,8 @@ impl HardwareTrustAnchor for Pkcs11TrustAnchor {
 
     fn get_public_key(&self, key_id: &str) -> Result<Vec<u8>, HardwareEnclaveError> {
         if std::env::var_os("P2P_PKCS11_MODULE").is_some() || crate::policy::is_production_env() {
-            let mut cfg = crate::auth::HsmConfig::from_env();
+            let mut cfg = crate::auth::HsmConfig::from_env()
+                .map_err(|_| HardwareEnclaveError::DeviceError("Invalid PKCS#11 configuration".into()))?;
             if cfg.key_label.is_none() {
                 cfg.key_label = Some(key_id.to_string());
             }

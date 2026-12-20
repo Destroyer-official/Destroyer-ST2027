@@ -2069,10 +2069,8 @@ def test_production_check_cli_enforces_no_lab_and_strict_hardware_fail_closed(tm
             assert lab_res.returncode != 0
 
 
-def test_deploy_production_check_only_succeeds(tmp_path: Path):
-    """Verify scripts/deploy_production.py --check-only passes with P2P_PRODUCTION=1,
-    verifies all critical_modules.hashes entries, and never claims accredited ATO.
-    """
+def test_deployment_refuses_open_acceptance_cases(tmp_path: Path):
+    """The real CLI must block missing evidence and unresolved acceptance cases."""
     import json
 
     env = _clean_lab_env()
@@ -2092,12 +2090,20 @@ def test_deploy_production_check_only_succeeds(tmp_path: Path):
         text=True,
         timeout=60,
     )
-    assert res.returncode == 0, res.stdout + res.stderr
+    assert res.returncode == 1, res.stdout + res.stderr
     assert report_path.is_file()
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    assert report["ready_for_production"] is True
+    if (ROOT / "target/stage9-evidence/original/docs/stage9/results.json").is_file():
+        assert report["acceptance_pending"] == ["V04", "V05", "V08", "V11", "V13", "V15"]
+    else:
+        assert report["acceptance_pending"] is None
+        assert report["errors"] == ["Acceptance evidence could not be verified"]
+    assert report["local_checks_complete"] is False
+    assert report["ready_for_production"] is False
+    assert report["release_authorized"] is False
     assert report["accredited_government_ato"] is False
-    assert report["checks"]["errors"] == 0
+    assert report["checks"]["errors"] == 1
+    assert report["checks"]["passed"] == 0
 
 
 @pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")

@@ -52,19 +52,18 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
+fn requests_production(value: &std::ffi::OsStr) -> bool {
+    // Treat misspellings and non-Unicode data as strict. Never log raw values.
+    value.to_str().is_none_or(|s| {
+        !matches!(s.trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "no" | "off")
+    })
+}
+
+/// Match the production and strict deployment switches across native processes.
 fn is_production_env() -> bool {
-    ["P2P_PRODUCTION", "SECURE_P2P_PRODUCTION"]
+    ["P2P_PRODUCTION", "SECURE_P2P_PRODUCTION", "P2P_TS_MODE"]
         .iter()
-        .any(|k| {
-            std::env::var(k)
-                .map(|v| {
-                    matches!(
-                        v.trim().to_ascii_lowercase().as_str(),
-                        "1" | "true" | "yes" | "on"
-                    )
-                })
-                .unwrap_or(false)
-        })
+        .any(|name| std::env::var_os(name).is_some_and(|v| requests_production(&v)))
 }
 
 fn parse_enforced_quantum(args: &[String]) -> Result<Option<usize>, String> {
@@ -1557,6 +1556,12 @@ fn suppress_core_dumps() {}
 fn main() {
     suppress_core_dumps();
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|s| s.starts_with("--production=")) {
+        fail("use --production as a standalone flag");
+    }
+    if has_flag(&args, "--production") {
+        std::env::set_var("P2P_PRODUCTION", "1");
+    }
     let mode = get_flag(&args, "--mode").unwrap_or_else(|| usage());
 
     if mode == "client-auth-keygen" {
@@ -1598,6 +1603,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_only_accepts_explicit_opt_outs() {
+        for value in ["", "  ", " 0", "Off", "NO", "false"] {
+            assert!(!requests_production(value.as_ref()));
+        }
+        for value in ["1", "on", "true", "yes", "prod", "enabled", "typo", "2"] {
+            assert!(requests_production(value.as_ref()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert!(requests_production(std::ffi::OsStr::from_bytes(&[0xff])));
+        }
+    }
+
 
     #[test]
     fn onion_v3_validation_rejects_clearnet_and_malformed() {

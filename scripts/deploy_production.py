@@ -3,7 +3,7 @@
 Production Deployment Script for Military P2P System
 
 This script prepares and validates the system for production deployment.
-Run this before deploying to ensure all security requirements are met.
+This is a preparation check. Release authorization is a separate decision.
 
 Usage:
     python deploy_production.py [--check-only] [--generate-keys]
@@ -14,6 +14,7 @@ import sys
 import json
 import shutil
 import hashlib
+import hmac
 import argparse
 # AUDITED (B404): subprocess use verified list-form argv, zero shell=True repo-wide
 import subprocess  # nosec: B404
@@ -23,6 +24,26 @@ from datetime import datetime
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+
+def _unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError("Duplicate evidence field")
+        fields[key] = value
+    return fields
+
+
+def _pinned_binary(path: Path, setting: str) -> bool:
+    pin = os.environ.get(setting, "").strip().lower()
+    if len(pin) != 96 or not pin.isascii() or not path.is_file() or path.is_symlink():
+        return False
+    digest = hashlib.sha384()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return hmac.compare_digest(digest.hexdigest(), pin)
 
 
 class ProductionDeployer:
@@ -83,6 +104,30 @@ class ProductionDeployer:
         self.errors = []
         self.warnings = []
         self.passed = []
+        self.pending_cases = None
+        self.local_checks_complete = False
+        self._verified_config = None
+
+    def check_acceptance(self) -> bool:
+        """Validate the retained evidence before performing local deployment work."""
+        self.pending_cases = None
+        try:
+            from scripts.verify_stage9_current import verify
+            pending = verify()
+            if not isinstance(pending, list) or any(
+                not isinstance(case, str) or case not in {f"V{i:02}" for i in range(1, 26)}
+                for case in pending
+            ):
+                raise ValueError("Invalid case list")
+        except Exception:
+            self.log_error("Acceptance evidence could not be verified")
+            return False
+        self.pending_cases = pending
+        if pending:
+            self.log_error("Unresolved acceptance cases " + ", ".join(pending))
+            return False
+        self.log_pass("Scoped acceptance checks complete")
+        return True
         
     def log_pass(self, message: str):
         self.passed.append(message)
@@ -132,16 +177,20 @@ class ProductionDeployer:
             in ('1', 'true', 'yes', 'on') else None
         )
         if _any_strict or prod_mode:
-            self.log_pass(f"Environment: Production mode is set ({prod_mode})")
+            self.log_pass("Environment: Production mode is set")
         else:
             self.log_error("Environment: P2P_PRODUCTION=1 / SECURE_P2P_PRODUCTION=true is NOT set (required for production fail-closed enforcement)")
             all_required = False
 
-        db_url = os.environ.get('DATABASE_URL') or 'sqlite:///p2p_secure.db'
+        for name in ("P2P_DLL_SIGNER_SHA384", "P2P_CONFIG_SIGNER_SHA384"):
+            if not os.environ.get(name, "").strip():
+                self.log_error(f"Missing trusted signer pin {name}")
+                all_required = False
+
         if os.environ.get('DATABASE_URL'):
-            self.log_pass(f"Environment: DATABASE_URL is set ({db_url})")
+            self.log_pass("Environment: DATABASE_URL is set")
         else:
-            self.log_pass(f"Environment: DATABASE_URL defaulting to local secure SQLite store ({db_url})")
+            self.log_pass("Environment: Using default local SQLite store")
         
         for var in self.RECOMMENDED_ENV_VARS:
             if os.environ.get(var):
@@ -152,12 +201,10 @@ class ProductionDeployer:
         return all_required
     
     def check_dll_signatures(self) -> bool:
-        """Verify DLL Ed25519 signatures + multi-hash integrity (fail-closed, 2028)."""
-        import hashlib
-        import hmac
-        import json
+        """Require a trusted Ed25519 signer and matching hashes for both DLLs."""
         from cryptography.hazmat.primitives import serialization
         from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
         dlls = [
             ('libsodium.dll', 'libsodium.dll.sig', 'libsodium.dll.hashes', 'libsodium.dll.pub'),
             ('oqs.dll', 'oqs.dll.sig', 'oqs.dll.hashes', 'oqs.dll.pub'),
@@ -205,9 +252,11 @@ class ProductionDeployer:
             try:
                 pub_bytes = pp.read_bytes()
                 pinned_dll_fp = os.environ.get("P2P_DLL_SIGNER_SHA384", "").strip().lower()
-                if pinned_dll_fp and not hmac.compare_digest(hashlib.sha3_384(pub_bytes).hexdigest(), pinned_dll_fp):
+                if not hmac.compare_digest(hashlib.sha3_384(pub_bytes).hexdigest(), pinned_dll_fp):
                     raise ValueError("DLL signer public key does not match P2P_DLL_SIGNER_SHA384 pin")
                 pub_key = serialization.load_pem_public_key(pub_bytes)
+                if not isinstance(pub_key, Ed25519PublicKey):
+                    raise ValueError("Invalid DLL signing algorithm")
                 pub_key.verify(sp.read_bytes(), dll_bytes)
                 self.log_pass(f"Verified signature+hashes: {dll}")
             except InvalidSignature:
@@ -235,66 +284,81 @@ class ProductionDeployer:
         return hashes
 
     def check_native_binaries_and_manifest(self) -> bool:
-        """Verify critical_modules.hashes integrity and invoke native Rust production-check when built."""
+        """Require approved release bytes and a successful hardware signing challenge."""
         ok = True
         manifest_path = ROOT / 'critical_modules.hashes'
         if not manifest_path.exists():
             self.log_error("Missing critical_modules.hashes")
             return False
         try:
-            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+            required = {"scripts/deploy_production.py", "secure_transmit_2027.py", "rust_data_plane/src/main.rs",
+                        "tor_transport/src/main.rs", "dependency_security_verifier.py", "ts_runtime.py",
+                        "rust_data_plane/src/auth.rs", "rust_data_plane/src/policy.rs",
+                        "rust_data_plane/src/hardware_enclave.rs", "production_gate.py"}
+            if not isinstance(manifest, dict) or not required.issubset(manifest):
+                self.log_error("Critical source manifest is incomplete")
+                return False
             for rel, spec in manifest.items():
                 fp = ROOT / rel
-                if not fp.is_file():
+                if not fp.resolve().is_relative_to(ROOT) or fp.is_symlink() or not fp.is_file():
                     self.log_error(f"Critical module missing: {rel}")
                     ok = False
                     continue
                 raw = fp.read_bytes()
-                raw_lf = raw.replace(b'\r\n', b'\n')
-                raw_crlf = raw_lf.replace(b'\n', b'\r\n')
-                matched = any(
-                    len(cand) == spec.get('size_bytes')
-                    and hashlib.sha512(cand).hexdigest() == spec.get('sha512')
-                    and hashlib.sha3_512(cand).hexdigest() == spec.get('sha3_512')
-                    for cand in (raw, raw_lf, raw_crlf)
+                # Git checks out source text with platform-specific line endings.
+                # Executables below always require exact byte-for-byte pins.
+                if fp.suffix in {".py", ".rs"}:
+                    raw = raw.replace(b"\r\n", b"\n")
+                matched = (
+                    len(raw) == spec.get("size_bytes")
+                    and hashlib.sha512(raw).hexdigest() == spec.get("sha512")
+                    and hashlib.sha3_512(raw).hexdigest() == spec.get("sha3_512")
                 )
                 if not matched:
                     self.log_error(f"Critical module hash mismatch: {rel}")
                     ok = False
                 else:
                     self.log_pass(f"Manifest verified: {rel}")
-        except Exception as e:
-            self.log_error(f"Failed verifying critical_modules.hashes: {e}")
+        except (OSError, ValueError, AttributeError, RuntimeError):
+            self.log_error("Failed verifying critical_modules.hashes")
             return False
 
         exe = '.exe' if sys.platform == 'win32' else ''
         rust_bin = ROOT / 'rust_data_plane' / 'target' / 'release' / f'secure-transmit{exe}'
         tor_bin = ROOT / 'tor_transport' / 'target' / 'release' / f'secure-transmit-tor{exe}'
-        if not tor_bin.is_file():
-            self.log_warn(f"Compiled Tor bridge binary not found at {tor_bin}")
-        else:
-            self.log_pass(f"Compiled Tor bridge binary present: {tor_bin.name}")
-        if not rust_bin.is_file():
-            self.log_warn(f"Compiled native data-plane binary not found at {rust_bin}")
-            return ok
+        if not ok:
+            return False
         try:
-            # AUDITED (B603): list-form argv (shell=False by default)
+            for binary, pin in ((rust_bin, "P2P_NATIVE_SHA384"), (tor_bin, "P2P_TOR_BRIDGE_SHA384")):
+                if not _pinned_binary(binary, pin):
+                    self.log_error(f"Missing or mismatched release binary pin {pin}")
+                    return False
+            public = Path(os.environ.get("P2P_HSM_PUBLIC_KEY_FILE", ""))
+            if not public.is_absolute() or public.is_symlink() or not public.is_file():
+                self.log_error("Missing enrolled P2P_HSM_PUBLIC_KEY_FILE")
+                return False
             res = subprocess.run(  # nosec: B603
-                [str(rust_bin), 'production-check'],
-                capture_output=True,
-                text=True,
-                timeout=30,
+                [str(rust_bin), "production-check", "--production", "--strict-hardware",
+                 "--tor-bridge-bin", str(tor_bin), "--auth-pk-file", str(public)],
+                capture_output=True, text=True, timeout=60, check=True,
             )
-            if res.returncode == 0:
-                self.log_pass("Native Rust binary 'secure-transmit production-check' PASSED")
-            else:
-                self.log_error(f"Native Rust binary 'production-check' FAILED: {res.stdout} {res.stderr}")
-                ok = False
-        except Exception as e:
-            self.log_error(f"Native Rust binary 'production-check' error: {e}")
-            ok = False
-        return ok
-    
+            evidence = json.loads(res.stdout, object_pairs_hook=_unique_fields)
+            checks = (
+                "production_env", "no_lab_surfaces", "crypto_selftest", "memlock_supported",
+                "os_hardening_dumps_suppressed", "tpm2_present", "pkcs11_token_present",
+                "pkcs11_signing_verified", "tor_bridge_present", "tor_bridge_verified",
+            )
+            if (not isinstance(evidence, dict) or any(evidence.get(key) is not True for key in checks)
+                    or evidence.get("accredited_government_ato") is not False):
+                self.log_error("Native strict hardware evidence incomplete")
+                return False
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self.log_error("Native strict hardware validation failed")
+            return False
+        self.log_pass("Native strict hardware and enrolled signing checks passed")
+        return True
+
     def setup_production_config(self) -> bool:
         """Verify production config signature and copy if not in check-only mode."""
         cfg_p = Path('config_production.json')
@@ -310,24 +374,33 @@ class ProductionDeployer:
             return False
 
         try:
-            import hashlib
-            import hmac
             from cryptography.hazmat.primitives.asymmetric import ed25519
             from cryptography.hazmat.primitives import serialization
             pub_bytes = pub_p.read_bytes()
             pinned_cfg_fp = os.environ.get("P2P_CONFIG_SIGNER_SHA384", "").strip().lower()
-            if pinned_cfg_fp and not hmac.compare_digest(hashlib.sha3_384(pub_bytes).hexdigest(), pinned_cfg_fp):
+            if not hmac.compare_digest(hashlib.sha3_384(pub_bytes).hexdigest(), pinned_cfg_fp):
                 raise ValueError("config_signer.pub does not match P2P_CONFIG_SIGNER_SHA384 pin")
             pub_key = serialization.load_pem_public_key(pub_bytes)
-            pub_key.verify(sig_p.read_bytes(), cfg_p.read_bytes())
+            signature, config = sig_p.read_bytes(), cfg_p.read_bytes()
+            if not isinstance(pub_key, ed25519.Ed25519PublicKey):
+                raise ValueError("Invalid configuration signing algorithm")
+            pub_key.verify(signature, config)
             self.log_pass("Verified cryptographic signature of config_production.json")
-        except Exception as e:
-            self.log_error(f"config_production.json signature verification failed: {e}")
+        except Exception:
+            self.log_error("Production configuration signature verification failed")
             return False
 
-        if self.check_only:
+        if self.check_only or not self.local_checks_complete:
+            self._verified_config = (config, signature, pub_bytes)
             self.log_pass("Production config exists and signature is valid")
             return True
+
+        if self.errors or self.pending_cases != []:
+            self.log_error("Configuration installation requires completed checks")
+            return False
+        if self._verified_config != (config, signature, pub_bytes):
+            self.log_error("Production configuration changed after validation")
+            return False
         
         # Backup existing config
         if Path('config.json').exists():
@@ -336,21 +409,19 @@ class ProductionDeployer:
             self.log_pass(f"Backed up config to {backup_name}")
         
         # Copy production config and signature
-        shutil.copy('config_production.json', 'config.json')
-        shutil.copy('config_production.json.sig', 'config.json.sig')
+        Path('config.json').write_bytes(config)
+        Path('config.json.sig').write_bytes(signature)
         self.log_pass("Installed signed production configuration")
         return True
     
     def run_security_validator(self) -> bool:
         """Run the security validator script."""
         if not Path('security_validator.py').exists():
-            self.log_warn("security_validator.py not found")
+            self.log_error("security_validator.py not found")
             return False
         
         try:
-            cmd = [sys.executable, 'security_validator.py', '--strict']
-            if self.check_only and not Path('config.json').exists() and Path('config_production.json').exists():
-                cmd.extend(['--config', 'config_production.json'])
+            cmd = [sys.executable, 'security_validator.py', '--strict', '--config', 'config_production.json']
             # AUDITED (B603): list-form argv (shell=False by default), zero shell=True repo-wide (verified)
             result = subprocess.run(  # nosec: B603
                 cmd,
@@ -364,10 +435,6 @@ class ProductionDeployer:
                 return True
             else:
                 self.log_error("Security validation failed")
-                if result.stdout:
-                    print(result.stdout)
-                if result.stderr:
-                    print(result.stderr)
                 return False
         except subprocess.TimeoutExpired:
             self.log_error("Security validation timed out")
@@ -412,7 +479,10 @@ class ProductionDeployer:
             'passed_items': self.passed,
             'warnings': self.warnings,
             'errors': self.errors,
-            'ready_for_production': len(self.errors) == 0,
+            'acceptance_pending': self.pending_cases,
+            'local_checks_complete': self.local_checks_complete,
+            'ready_for_production': self.local_checks_complete and self.pending_cases == [] and not self.errors,
+            'release_authorized': False,
             'accredited_government_ato': False,
         }
         
@@ -426,41 +496,32 @@ class ProductionDeployer:
         print("=" * 60)
         print()
         
-        print("=== Python Environment ===")
-        self.check_python_version()
-        print()
-        
-        print("=== Required Files ===")
-        self.check_required_files()
-        print()
-        
-        print("=== Environment Variables ===")
-        self.check_environment_variables()
-        print()
-        
-        print("=== DLL Signatures ===")
-        self.check_dll_signatures()
-        print()
-        
-        print("=== File Hashes ===")
-        hashes = self.compute_file_hashes()
-        print()
-        
-        print("=== Dependencies ===")
-        self.check_dependencies()
-        print()
-        
-        print("=== Configuration ===")
-        self.setup_production_config()
-        print()
-        
-        print("=== Security Validation ===")
-        self.run_security_validator()
-        print()
-
-        print("=== Native Binaries & Hash Manifest ===")
-        self.check_native_binaries_and_manifest()
-        print()
+        self.local_checks_complete = False
+        self._verified_config = None
+        if self.report_out and os.path.lexists(self.report_out):
+            raise FileExistsError("Use a new deployment report path")
+        if self.check_acceptance() and not self.errors:
+            if Path.cwd().resolve() != ROOT:
+                self.log_error("Run deployment checks from the repository root")
+            else:
+                for check in (self.check_python_version, self.check_required_files,
+                              self.check_environment_variables, self.check_dll_signatures,
+                              self.check_dependencies, self.setup_production_config,
+                              self.run_security_validator, self.check_native_binaries_and_manifest):
+                    try:
+                        passed = check()
+                    except Exception:
+                        self.log_error("Local deployment check could not complete")
+                        break
+                    if passed is not True or self.errors:
+                        if not self.errors:
+                            self.log_error("Required deployment check did not pass")
+                        break
+                else:
+                    self.compute_file_hashes()
+                    self.local_checks_complete = True
+                    if not self.check_only and self.setup_production_config() is not True:
+                        self.log_error("Configuration installation failed")
         
         # Generate report
         report = self.generate_deployment_report()
@@ -468,13 +529,13 @@ class ProductionDeployer:
         if self.report_out:
             report_file = self.report_out
             Path(report_file).parent.mkdir(parents=True, exist_ok=True)
-            with open(report_file, 'w', encoding='utf-8') as f:
+            with open(report_file, 'x', encoding='utf-8') as f:
                 json.dump(report, f, indent=2)
             print(f"Report saved to: {report_file}")
             print()
-        elif not self.check_only:
+        elif not self.check_only and self.local_checks_complete:
             report_file = f"deployment_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-            with open(report_file, 'w', encoding='utf-8') as f:
+            with open(report_file, 'x', encoding='utf-8') as f:
                 json.dump(report, f, indent=2)
             print(f"Report saved to: {report_file}")
             print()
@@ -488,8 +549,8 @@ class ProductionDeployer:
         print(f"Errors:   {len(self.errors)}")
         print()
         
-        if len(self.errors) == 0:
-            print("PASS READY FOR PRODUCTION DEPLOYMENT")
+        if report["ready_for_production"]:
+            print("PASS Deployment checks complete. Separate release authorization required.")
             return True
         else:
             print("FAIL NOT READY - Fix errors before deployment")
@@ -507,7 +568,10 @@ def main():
     args = parser.parse_args()
     
     deployer = ProductionDeployer(check_only=args.check_only, report_out=args.report_out)
-    success = deployer.deploy()
+    try:
+        success = deployer.deploy()
+    except OSError:
+        parser.error("Deployment or report I/O failed. Verify the output location and use a new report path.")
     
     sys.exit(0 if success else 1)
 
