@@ -197,18 +197,12 @@ def test_tor_production_requires_client_auth_v3_fail_closed(tmp_path: Path):
     """In production posture, Tor nodes must refuse launching without ClientAuthV3."""
     env = os.environ.copy()
     env["SECURE_P2P_PRODUCTION"] = "1"
+    env["P2P_TOR_BRIDGE_SHA384"] = "0" * 96
     env.pop("P2P_LAB_MODE", None)
     psk = tmp_path / "psk.hex"
     psk.write_text("33" * 32, encoding="utf-8")
     os.chmod(psk, 0o600)
-    sk = tmp_path / "r.sk"
     pk = tmp_path / "p.pk"
-    subprocess.run(
-        [str(RUST_BIN), "auth-keygen", "--out-sk", str(sk), "--out-pk", str(pk)],
-        check=True,
-        env=_clean_lab_env(),
-        capture_output=True,
-    )
 
     resp = subprocess.run(
         [
@@ -218,7 +212,7 @@ def test_tor_production_requires_client_auth_v3_fail_closed(tmp_path: Path):
             "--tor",
             "--zero-footprint",
             "--psk-file", str(psk),
-            "--auth-sk-file", str(sk),
+            "--auth-pkcs11-label", "offline-test",
             "--peer-auth-pk-file", str(pk),
             "--headless",
         ],
@@ -228,11 +222,7 @@ def test_tor_production_requires_client_auth_v3_fail_closed(tmp_path: Path):
     )
     assert resp.returncode != 0
     err = resp.stderr + resp.stdout
-    assert (
-        "--tor-bridge-sha384" in err
-        or "--onion-client-auth-pk" in err
-        or "plaintext disk --auth-sk-file" in err
-    )
+    assert "--onion-client-auth-pk" in err
 
 
 @pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
@@ -245,14 +235,7 @@ def test_tor_production_requires_bridge_sha384_pin_fail_closed(tmp_path: Path):
     psk = tmp_path / "psk.hex"
     psk.write_text("44" * 32, encoding="utf-8")
     os.chmod(psk, 0o600)
-    sk = tmp_path / "r.sk"
     pk = tmp_path / "p.pk"
-    subprocess.run(
-        [str(RUST_BIN), "auth-keygen", "--out-sk", str(sk), "--out-pk", str(pk)],
-        check=True,
-        env=_clean_lab_env(),
-        capture_output=True,
-    )
     resp = subprocess.run(
         [
             str(RUST_BIN),
@@ -262,7 +245,7 @@ def test_tor_production_requires_bridge_sha384_pin_fail_closed(tmp_path: Path):
             "--zero-footprint",
             "--onion-client-auth-pk", "descriptor:x25519:" + ("A" * 52),
             "--psk-file", str(psk),
-            "--auth-sk-file", str(sk),
+            "--auth-pkcs11-label", "offline-test",
             "--peer-auth-pk-file", str(pk),
             "--headless",
         ],
@@ -954,13 +937,13 @@ def test_stream_burst_only_omits_idle_chaff_after_tamaraw_batch(tmp_path: Path):
         assert resp.returncode == 0, joined
         assert "BURST-ONLY-TAMARAW" in joined
 
-        # KEX (M1 padded to multiple of 8 = 8 + M3 padded to multiple of 8 = 16 -> 24 KEX frames)
-        # + 1st batch (Advert + Msg padded to L=8 -> 8 frames) = 32 frames total for 48 active ticks!
-        # Without burst_only, 24 KEX + 48 continuous ticks = 72 frames.
+        # Count both authenticated boundary cells and the full signed advert.
+        # The 24 handshake cells plus three eight-cell batches must still be
+        # shorter than continuous cover (24 handshake + 48 active ticks).
         c2s_lens = [flen for flen, _ in records["c2s"]]
         assert all(flen == 496 for flen in c2s_lens)
         assert len(c2s_lens) % 8 == 0, f"c2s frames not Tamaraw L=8 aligned: {len(c2s_lens)}"
-        assert len(c2s_lens) < 48, f"burst_only failed to suppress idle ticks: total c2s frames={len(c2s_lens)}"
+        assert len(c2s_lens) == 48, f"burst_only failed to suppress idle ticks: total c2s frames={len(c2s_lens)}"
     finally:
         if resp.poll() is None:
             resp.kill()

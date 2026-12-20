@@ -14265,6 +14265,15 @@ def _native_bin_for_mode(lab: bool = False) -> Path:
             raise SecurityError(
                 f"PRODUCTION REFUSAL: release binary missing at {release_bin} (refusing debug fallback)."
             )
+        pin = os.environ.get("P2P_NATIVE_SHA384", "").strip().lower()
+        if len(pin) != 96 or not pin.isascii() or release_bin.is_symlink() or not release_bin.is_file():
+            raise SecurityError("Production requires a pinned regular release binary")
+        digest = hashlib.sha384()
+        with release_bin.open("rb") as binary:
+            for block in iter(lambda: binary.read(1024 * 1024), b""):
+                digest.update(block)
+        if not hmac.compare_digest(digest.hexdigest(), pin):
+            raise SecurityError("Production release SHA-384 mismatch")
         return release_bin
     if lab and debug_bin.exists():
         return debug_bin
@@ -17538,7 +17547,7 @@ def main(argv=None) -> int:
             if _production() or not _cli_lab_mode(args):
                 print(f"{RED}[PRODUCTION REFUSAL] Use the explicit production "
                       f"entry point: secure_p2p.py node --role ... --psk-file FILE "
-                      f"--auth-sk-file FILE --peer-auth-pk-file FILE{RESET}")
+                      f"--auth-pkcs11-label LABEL --auth-pk-file FILE --peer-auth-pk-file FILE{RESET}")
                 return 2
 
         lab_mode = _cli_lab_mode(args)
@@ -17602,7 +17611,7 @@ def main(argv=None) -> int:
                 return 2
             if auth_sk_file:
                 print(f"{RED}[PRODUCTION REFUSAL] Plaintext --auth-sk-file / P2P_AUTH_SK_FILE "
-                      f"is forbidden in production (F-01). Use --auth-tpm-sealed or "
+                      f"is forbidden in production (F-01). Use "
                       f"--auth-pkcs11-label / --auth-pkcs11-id.{RESET}")
                 return 2
 
@@ -17705,8 +17714,24 @@ def main(argv=None) -> int:
 
             local_chan = args.channel_port or (9060 if args.role == "responder" else 9061)
             peer_chan = args.peer_channel_port or (9061 if args.role == "responder" else 9060)
+            production_session = _production()
+            if production_session:
+                if auth_tpm_sealed or not (auth_pkcs11_label or auth_pkcs11_id):
+                    print("[PRODUCTION REFUSAL] Sessions require a non-exportable PKCS#11 identity.")
+                    return 2
+                if getattr(args, "msg", None) is not None or getattr(args, "burst_only", False):
+                    print("[PRODUCTION REFUSAL] Use stdin and continuous cover traffic.")
+                    return 2
+                if require_root_ca or node_cert_file or peer_cert_file:
+                    print("[PRODUCTION REFUSAL] Certificate policy cannot be silently ignored. Use the native PKI path.")
+                    return 2
+            try:
+                native_binary = _native_bin_for_mode()
+            except (OSError, SecurityError):
+                print("[PRODUCTION REFUSAL] Verify the installed release and P2P_NATIVE_SHA384.")
+                return 2
             native_cmd = [
-                str(NATIVE_BIN), "node",
+                str(native_binary), "node",
                 "--role", args.role,
                 "--callsign", args.name,
             ]
@@ -17723,7 +17748,9 @@ def main(argv=None) -> int:
                 native_cmd.append("--tor")
             elif transport_arg:
                 native_cmd.extend(["--transport", transport_arg])
-            if zero_footprint:
+            if production_session:
+                native_cmd.append("--production")
+            if zero_footprint or production_session:
                 native_cmd.append("--zero-footprint")
             for attr, flag in (
                 ("tor_port", "--tor-port"),
@@ -17790,8 +17817,8 @@ def main(argv=None) -> int:
                 native_cmd.extend(["--kex-timeout-ms", str(args.kex_timeout_ms)])
             elif args.kex_timeout:
                 native_cmd.extend(["--kex-timeout-ms", str(args.kex_timeout * 1000)])
-            print(f"\n{BOLD}{GREEN}[CANONICAL PRODUCTION PIPELINE] Launching standalone native Rust data plane:{RESET}")
-            print(f"  {CYAN}{' '.join(native_cmd)}{RESET}")
+            # Never echo payloads, paths, bridge configuration or other argv values.
+            print("[SESSION] Starting native transport. Await peer confirmation.")
             return subprocess.call(native_cmd)
 
         run_interactive_terminal(

@@ -170,74 +170,6 @@ from typing import Tuple, Optional
 import platform
 from ctypes.util import find_library
 
-def _ensure_liboqs_linux(repo_dir: Path) -> Optional[Path]:
-    """Ensure pinned liboqs (0.16.0) is available on Linux CI/host environments."""
-    if platform.system() != "Linux":
-        return None
-    import subprocess  # nosec: B404
-    import shutil
-    import tempfile
-
-    check_paths = [
-        Path("/usr/local/lib/liboqs.so"),
-        Path("/usr/lib/x86_64-linux-gnu/liboqs.so"),
-        Path("/usr/lib/liboqs.so"),
-        repo_dir / "liboqs.so"
-    ]
-    # Check if a candidate already meets the 0.16.0 floor
-    for p in check_paths:
-        if p.exists() and p.is_file():
-            try:
-                from dependency_security_verifier import verify_liboqs_native_version
-                _, ok = verify_liboqs_native_version(str(p.resolve()))
-                if ok:
-                    return p.resolve()
-            except Exception:
-                pass
-
-    # Pinned hermetic build from source if native tools exist
-    if shutil.which("git") and shutil.which("cmake"):
-        build_dir = None
-        try:
-            pin_sha = "5a1a854b0dc9f2141bdc771c555ee60c37950183"
-            import tempfile
-            build_dir = Path(tempfile.mkdtemp(prefix="liboqs_src_"))
-            os.chmod(build_dir, 0o700)
-            subprocess.run(["git", "clone", "--depth", "1", "--branch", "0.16.0", "https://github.com/open-quantum-safe/liboqs.git", str(build_dir)], check=True, timeout=90)  # nosec: B603, B607
-            res = subprocess.run(["git", "-C", str(build_dir), "rev-parse", "HEAD"], capture_output=True, text=True, check=True)  # nosec: B603, B607
-            if res.stdout.strip() == pin_sha:
-                cmake_b = build_dir / "build"
-                cmake_args = [
-                    "cmake", "-S", str(build_dir), "-B", str(cmake_b),
-                    "-DBUILD_SHARED_LIBS=ON", "-DOQS_BUILD_ONLY_LIB=ON",
-                    "-DCMAKE_BUILD_TYPE=Release",
-                    "-DOQS_ENABLE_KEM_CLASSIC_MCELIECE=OFF",
-                    "-DOQS_ENABLE_KEM_FRODOKEM=OFF",
-                    "-DOQS_ENABLE_KEM_NTRUPRIME=OFF",
-                    "-DOQS_ENABLE_SIG_MQOM=OFF",
-                    "-DCMAKE_INSTALL_PREFIX=/usr/local",
-                ]
-                subprocess.run(cmake_args, check=True, timeout=90)  # nosec: B603, B607
-                nproc = str(os.cpu_count() or 2)
-                subprocess.run(["cmake", "--build", str(cmake_b), f"-j{nproc}"], check=True, timeout=300)  # nosec: B603, B607
-                if shutil.which("sudo"):
-                    subprocess.run(["sudo", "cmake", "--install", str(cmake_b)], check=True, timeout=30)  # nosec: B603, B607
-                    subprocess.run(["sudo", "ldconfig"], check=True, timeout=10)  # nosec: B603, B607
-                target_so = cmake_b / "lib" / "liboqs.so"
-                if target_so.exists():
-                    shutil.copy2(target_so, repo_dir / "liboqs.so")
-        except Exception:  # nosec: B110
-            pass
-        finally:
-            if build_dir is not None and build_dir.exists():
-                shutil.rmtree(build_dir, ignore_errors=True)
-
-    for p in check_paths:
-        if p.exists() and p.is_file():
-            return p.resolve()
-    return None
-
-
 def _find_liboqs_path() -> Path:
     repo_dir = Path(__file__).resolve().parent
     candidates = []
@@ -278,26 +210,13 @@ def _find_liboqs_path() -> Path:
                     cand = Path(sys_dir) / sys_path
                     candidates.append(cand)
 
+    # Discovery must never load, download, build or install code. Version
+    # queries run only after the dependency verifier authorizes the file.
     for cand in candidates:
-        try:
-            if cand.resolve().exists() and cand.is_file():
-                if platform.system() == "Linux" and cand != repo_dir / "liboqs.so":
-                    try:
-                        from dependency_security_verifier import verify_liboqs_native_version
-                        _, ok = verify_liboqs_native_version(str(cand.resolve()))
-                        if not ok and shutil.which("cmake"):
-                            continue
-                    except Exception:
-                        pass
-                return cand.resolve()
-        # AUDITED (B110): intentional best-effort cleanup/probe fallback; no security decision swallowed (triaged 2026-09 waves)
-        except Exception:  # nosec: B110
-            pass
-
-    if platform.system() == "Linux":
-        provisioned = _ensure_liboqs_linux(repo_dir)
-        if provisioned is not None:
-            return provisioned
+        if cand.is_file():
+            if platform.system() == "Windows" and cand.is_symlink():
+                raise ImportError("Refusing symlinked crypto provider")
+            return cand.resolve(strict=True)
 
     # Fail-closed default anchored to repo directory
     return (repo_dir / ("oqs.dll" if platform.system() == "Windows" else "liboqs.so")).resolve()
@@ -344,7 +263,9 @@ try:
             if hasattr(st, 'st_mode') and (st.st_mode & 0o022):
                 raise ImportError(f"FATAL: Shared library {LIBOQS_DLL_PATH} is group/world-writable (insecure permissions)")
         from dependency_security_verifier import verify_critical_dependency
-        if not verify_critical_dependency(lib_name, str(LIBOQS_DLL_PATH)):
+        # The policy is registered under the logical provider name. The resolved
+        # path may be a versioned SONAME such as liboqs.so.0.16.0.
+        if not verify_critical_dependency("liboqs.so", str(LIBOQS_DLL_PATH)):
             raise ImportError(f"{lib_name} failed security verification - loading blocked")
         print(f"[OK] {lib_name} security verification passed")
 

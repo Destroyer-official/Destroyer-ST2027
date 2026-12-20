@@ -1,0 +1,44 @@
+# Native session lifecycle
+
+**Deployment remains blocked.** This profile is for controlled evaluation with non-operational messages. Install the same reviewed release on both peers. Older peers lack the authenticated stream close cell and can use a different rekey format. There is no compatibility downgrade.
+
+## What the session protects
+
+The native messaging path combines P-384 and ML-KEM-1024 for key establishment, ML-DSA-87 for identity signatures and a separately provisioned 32-byte pre-shared key. AES-256-GCM protects message frames. This is hybrid cryptography. The presence of algorithms described in [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) and [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) does not validate this protocol or its implementation.
+
+| Phase | Required behavior |
+| --- | --- |
+| Start | An administrator protects releases, driver files, configuration, public pins and launchers from modification. The Windows launcher checks the approved SHA-384 release digest and holds the executable open. The Python production dispatcher checks the release digest and refuses a debug fallback. Direct binary invocation assumes an independently verified executable. |
+| Connect | The native production session requires a release build without lab features, a PKCS#11 signer, a protected PSK and RAM-only session state. Stream peers use a pre-handshake cookie, distinct local and peer identities and reciprocal authenticated confirmation before the active banner. A wrong pin or PSK must stop the connection. Native UDP additionally supports the certificate path. |
+| Send and receive | The CLI refuses production message arguments. Enter messages on stdin. The receiver authenticates frames before marking the replay window. Ordered streams reject gaps, repeats and invalid cells. Terminal rendering escapes control characters. |
+| Rotate | The session keeps the original signing identity and verified peer key. Both transport paths verify ML-DSA-87 signatures on new key advertisements, steps and epoch rollovers. Application sends pause during a pending step. A failed signature, invalid rekey or expired rekey deadline ends the session. |
+| Exit | Use `/quit` to drain queued text. A normal stream exit exchanges authenticated, padded close cells (type `0x09`) after cover traffic. A broken stream or EOF without that exchange is an error. UDP exit is local and provides no delivery receipt. `/zeroize` interrupts the session without waiting for a peer. |
+
+No claim is made about message storage by the recipient, terminal history, device compromise, traffic correlation, disk remnants or complete erasure of RAM. The application deliberately displays received text. Protect the console and avoid output redirection. RAM-only mode covers session keys and replay state. Provisioned credentials and requested document output remain separate. Emergency exit cannot establish that a peer has erased anything.
+
+## Windows station evaluation
+
+Follow the [hardware setup and acceptance procedure](hw_tpm_hsm_setup.md#native-production-signing) before any token operation. Use two independent test stations. Obtain trusted hashes and public keys through separate authenticated channels. Never enter a PIN in a command or set a plaintext PIN variable.
+
+1. Install the reviewed binary at `rust_data_plane\target\release\secure-transmit.exe`. Configure `P2P_NATIVE_SHA384`, `P2P_PKCS11_MODULE`, `P2P_PKCS11_SHA384` and any required slot or token selectors.
+2. On each station set `P2P_AUTH_PKCS11_LABEL`, `P2P_AUTH_PK_FILE` for the local enrolled public key, `P2P_PEER_AUTH_PK_FILE` for the peer, `P2P_PSK_FILE` and `P2P_HSM_PIN_FILE`. Use absolute paths. Public keys are 2592 bytes encoded as hex. The launcher expects a PIN file. The native process performs the provider and credential checks.
+3. On Alpha, set `P2P_BIND_ENDPOINT` to the local test address and port. On Bravo, set `P2P_PEER_ENDPOINT` to Alpha's address and port. Start `start_native_terminal_alpha.bat`, wait for the listening banner, then start `start_native_terminal_bravo.bat`. These launchers use direct TCP streams and expose endpoint addresses to the network.
+4. Require both active banners and compare the short authentication strings over an independent authenticated channel. Abort if they differ. Exchange synthetic text both ways, request `/rekey`, confirm matching epochs, repeat and finish with `/quit`. Require `AUTHENTICATED_CLOSE` at both stations. Check for unintended session files. Repeat with a missing test token, a mismatched peer pin and a disconnected link. Each must fail safely. Do not submit incorrect PINs.
+
+Paired launchers use `P2P_ALPHA_` and `P2P_BRAVO_` prefixes for the station settings in steps 2 and 3. They default to loopback and cannot establish independent-device evidence. PowerShell `-Preflight` only checks configuration. No test here establishes the suitability of a specific token, host or release.
+
+## Software evidence
+
+Windows x86-64, locked offline MSVC release with no default features. The local executable SHA-256 was `74ee36b33ede7ecac200340e2b36e3e55043eac39eb724ba1752266411e7a83e`. This identifies the test artifact only. Never use a test hash as a trusted deployment credential.
+
+- The release CLI built and passed Clippy with warnings denied. The selected library run passed 153 tests with 162 outside the selection.
+- The Windows startup and custody run passed 302 tests. Two Linux NV tests were skipped. The POSIX verification test used an inert file and mocked loader.
+- All 25 selected session and transport tests passed. These used software keys and local loopback. They covered two key rotations per interactive and headless session on UDP and direct streams, interruption, controlled shutdown, incorrect PSKs and pins, document transfer, wire sizes, cookies and refusal of missing Tor prerequisites.
+- [Earlier custody checks](native-custody-verification.md) and the [acceptance register](stage9/current.csv) are historical. The missing original evidence and unresolved cases V04, V05, V08, V11, V13 and V15 still block release. No live hardware signing, public Tor connection, physical recovery, release signing or independent authorization was performed.
+
+Repeat the session suite after building the CLI in the default release output directory. Use an isolated test account without live credentials.
+
+```powershell
+cargo build --locked --offline --release --no-default-features --manifest-path rust_data_plane/Cargo.toml --bin secure-transmit
+python -m pytest -q tests/test_native_session_lifecycle.py tests/test_secure_station_startup.py
+```

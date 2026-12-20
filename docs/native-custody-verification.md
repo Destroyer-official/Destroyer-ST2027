@@ -2,7 +2,7 @@
 
 20 December 2026 · Windows x86-64 · **Deployment blocked**
 
-This run used an isolated checkout based on main at `a5eae01` with the native signing and deployment changes. These identifiers describe local outputs only. Do not use them as trusted deployment pins.
+These results describe the earlier custody build at `7e58e03`. See [session verification](native-session-lifecycle.md) for later changes. These identifiers describe local outputs only. Do not use them as trusted deployment pins.
 
 | Item | SHA-256 |
 | --- | --- |

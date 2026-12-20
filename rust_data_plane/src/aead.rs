@@ -113,6 +113,7 @@ fn is_valid_frame_type(ftype: u8) -> bool {
             | FTYPE_ATTESTATION_EVIDENCE
             | FTYPE_REVOCATION
             | FTYPE_DOC
+            | crate::frame::FTYPE_CLOSE
     )
 }
 

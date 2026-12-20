@@ -17,6 +17,8 @@ pub const FTYPE_REVOCATION: u8 = 0x06;
 pub const FTYPE_IN_BAND_EPOCH_REKEY: u8 = 0x07;
 /// Encrypted fragment of a SHA-384-verified document transfer payload (`DOC:<name>:<sha384>:<b64>`).
 pub const FTYPE_DOC: u8 = 0x08;
+/// Authenticated end of one direction of an ordered stream.
+pub const FTYPE_CLOSE: u8 = 0x09;
 /// Alias matching specification name: IN_BAND_EPOCH_REKEY = 0x07.
 pub const IN_BAND_EPOCH_REKEY: u8 = 0x07;
 /// Chaff / heartbeat replacement. Never surfaces to the application.

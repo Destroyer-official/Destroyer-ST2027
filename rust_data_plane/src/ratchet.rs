@@ -353,7 +353,7 @@ impl PcsRatchet {
         if let Some(ref vk) = self.peer_vk {
             let s = sig.ok_or(CoreError::AuthRequired)?;
             vk.verify(DOMAIN_RATCHET_ADVERT_SIG, &bundle.to_bytes(), s)?;
-        } else if sig.is_some() {
+        } else if sig.is_some() || crate::policy::is_production_env() {
             return Err(CoreError::AuthRequired);
         }
         Ok(())
@@ -368,7 +368,7 @@ impl PcsRatchet {
         if let Some(ref vk) = self.peer_vk {
             let s = sig.ok_or(CoreError::AuthRequired)?;
             vk.verify(DOMAIN_RATCHET_STEP_SIG, &step.to_bytes(), s)?;
-        } else if sig.is_some() {
+        } else if sig.is_some() || crate::policy::is_production_env() {
             return Err(CoreError::AuthRequired);
         }
         Ok(())
@@ -379,6 +379,9 @@ impl PcsRatchet {
         &self,
         signer: Option<&crate::auth::AuthSigner>,
     ) -> Result<Vec<u8>, CoreError> {
+        if signer.is_none() && crate::policy::is_production_env() {
+            return Err(CoreError::AuthRequired);
+        }
         let bundle = self.advertise_bundle();
         if let Some(s) = signer {
             let sig = s.sign(DOMAIN_RATCHET_ADVERT_SIG, &bundle.to_bytes())?;
@@ -393,6 +396,9 @@ impl PcsRatchet {
         step: &RatchetStep,
         signer: Option<&crate::auth::AuthSigner>,
     ) -> Result<Vec<u8>, CoreError> {
+        if signer.is_none() && crate::policy::is_production_env() {
+            return Err(CoreError::AuthRequired);
+        }
         if let Some(s) = signer {
             let sig = s.sign(DOMAIN_RATCHET_STEP_SIG, &step.to_bytes())?;
             Ok(RekeyMessage::SignedStep {
@@ -640,6 +646,9 @@ impl PcsRatchet {
         peer_ml_ek: &[u8],
         signer: Option<&crate::auth::AuthSigner>,
     ) -> Result<Vec<u8>, CoreError> {
+        if signer.is_none() && crate::policy::is_production_env() {
+            return Err(CoreError::AuthRequired);
+        }
         let base_bytes = self.build_in_band_epoch_rekey(peer_p_pub, peer_ml_ek)?;
         if let Some(s) = signer {
             let parsed = InBandEpochRekeyPayload::from_bytes(&base_bytes)?;
@@ -1342,6 +1351,38 @@ mod tests {
         );
         assert!(bob.process_in_band_epoch_rekey(&authentic).is_ok());
         assert_eq!(bob.epoch(), 1);
+    }
+
+    #[test]
+    fn pinned_session_requires_valid_signatures_for_both_advert_and_step() {
+        let (sk, vk) = crate::auth::Mldsa87SigningKey::generate().unwrap();
+        let signer = crate::auth::AuthSigner::SoftwareOrTpmUnsealed(sk);
+        let mut a = PcsRatchet::new(&[7; 32]).unwrap();
+        let mut b = PcsRatchet::new(&[7; 32]).unwrap();
+        b.set_peer_auth_vk(vk);
+        let advert = a.advertise_signed_wire(Some(&signer)).unwrap();
+        let RekeyMessage::SignedAdvert { bundle, mut sig } =
+            RekeyMessage::from_wire(&advert).unwrap()
+        else {
+            panic!("expected signed advert");
+        };
+        assert!(b.verify_peer_advert(&bundle, None).is_err());
+        b.verify_peer_advert(&bundle, Some(&sig)).unwrap();
+        sig[0] ^= 1;
+        assert!(b.verify_peer_advert(&bundle, Some(&sig)).is_err());
+
+        a.set_peer_bundle(b.advertise_bundle());
+        let (step, _) = a.send_step_auto().unwrap();
+        let wire = PcsRatchet::step_signed_wire(&step, Some(&signer)).unwrap();
+        let RekeyMessage::SignedStep { step, mut sig } = RekeyMessage::from_wire(&wire).unwrap()
+        else {
+            panic!("expected signed step");
+        };
+        assert!(b.verify_peer_step(&step, None).is_err());
+        b.verify_peer_step(&step, Some(&sig)).unwrap();
+        sig[0] ^= 1;
+        assert!(b.verify_peer_step(&step, Some(&sig)).is_err());
+        assert_eq!(b.epoch(), 0);
     }
 
     #[test]

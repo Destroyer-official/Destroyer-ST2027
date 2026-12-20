@@ -296,6 +296,17 @@ class ProductionDeployer:
                         "tor_transport/src/main.rs", "dependency_security_verifier.py", "ts_runtime.py",
                         "rust_data_plane/src/auth.rs", "rust_data_plane/src/policy.rs",
                         "rust_data_plane/src/hardware_enclave.rs", "production_gate.py"}
+            required.update({"secure_p2p.py", "liboqs_wrapper.py", "scripts/start_station.ps1",
+                             "scripts/witnessed_key_ceremony.py", "launch_native_terminals.bat",
+                             "launch_tactical_terminals.bat", "launch_two_terminals.bat",
+                             "launch_two_terminals_ipv6.bat"})
+            required.update(f"rust_data_plane/src/{module}.rs" for module in (
+                "ratchet", "frame", "aead", "stream_transport", "pacing", "kem", "handshake",
+                "memlock", "keystore",
+            ))
+            required.update(f"{prefix}_{station}.bat"
+                            for prefix in ("start_native_terminal", "start_tactical", "start_terminal")
+                            for station in ("alpha", "bravo"))
             if not isinstance(manifest, dict) or not required.issubset(manifest):
                 self.log_error("Critical source manifest is incomplete")
                 return False
@@ -308,7 +319,7 @@ class ProductionDeployer:
                 raw = fp.read_bytes()
                 # Git checks out source text with platform-specific line endings.
                 # Executables below always require exact byte-for-byte pins.
-                if fp.suffix in {".py", ".rs"}:
+                if fp.suffix in {".py", ".rs", ".bat", ".ps1"}:
                     raw = raw.replace(b"\r\n", b"\n")
                 matched = (
                     len(raw) == spec.get("size_bytes")

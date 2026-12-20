@@ -304,6 +304,7 @@ fn reject_forbidden_cli(args: &[String]) {
 fn load_psk_file(path: &str) -> [u8; 32] {
     let guard = keystore::read_key_file(path)
         .unwrap_or_else(|_| fail("psk file unreadable or permission-hardening failed"));
+    enforce_strict_memlock_if_required(&guard);
     let mut out = [0u8; 32];
     out.copy_from_slice(guard.as_bytes());
     out
@@ -421,10 +422,11 @@ fn load_auth_signing_key_from_args(args: &[String]) -> AuthSigner {
 /// Load a pinned peer ML-DSA-87 verifying key (2592 bytes, hex encoded).
 /// Pinning is the trust anchor: a self-supplied peer key proves nothing.
 fn load_peer_verifying_key(path: &str) -> Mldsa87VerifyingKey {
-    let hex_str = std::fs::read_to_string(path)
-        .unwrap_or_else(|_| fail("peer auth public-key file unreadable"));
+    let encoded = read_bounded_regular_input(path, "--peer-auth-pk-file", MLDSA87_PK * 2 + 2)
+        .unwrap_or_else(|_| fail("peer auth public-key file unreadable or oversized"));
+    let hex_str = std::str::from_utf8(&encoded).unwrap_or_else(|_| fail("invalid peer key encoding"));
     let bytes =
-        decode_hex(&hex_str).unwrap_or_else(|_| fail("peer auth public-key file is not valid hex"));
+        decode_hex(hex_str).unwrap_or_else(|_| fail("peer auth public-key file is not valid hex"));
     Mldsa87VerifyingKey::from_bytes(&bytes)
         .unwrap_or_else(|_| fail("peer auth public-key is not a valid ML-DSA-87 key"))
 }
@@ -559,6 +561,9 @@ fn enforce_strict_memlock_if_required(out: &LockedKey32) {
 
 fn load_key_material(args: &[String]) -> (LockedKey32, [u8; 16]) {
     reject_forbidden_cli(args);
+    if policy::is_production_env() {
+        fail("production refuses static transport keys, use a mutually authenticated node session");
+    }
     let from_file = get_flag(args, "--key-file");
     let from_stdin = has_flag(args, "--key-stdin");
     if from_file.is_some() == from_stdin {
@@ -2542,6 +2547,8 @@ enum OpenFrameError {
     Auth,
 }
 
+type OpenSessionFrame = (u64, u8, Zeroizing<Vec<u8>>, bool);
+
 /// Try opening an encrypted session frame across `[current, pending, prev]` keys.
 /// Advances nothing until AEAD tag verification succeeds.
 fn try_open_session_frame(
@@ -2551,7 +2558,7 @@ fn try_open_session_frame(
     current: &FrameKey,
     pending: Option<&FrameKey>,
     prev: Option<&FrameKey>,
-) -> Result<(u64, u8, Vec<u8>, bool), OpenFrameError> {
+) -> Result<OpenSessionFrame, OpenFrameError> {
     let mut saw_replay = false;
     for (slot_idx, key_opt) in [Some(current), pending, prev].into_iter().enumerate() {
         let Some(k) = key_opt else { continue };
@@ -2562,7 +2569,7 @@ fn try_open_session_frame(
             }
             if let Ok((seq2, ftype, pt)) = aead::open_indexed(k, rx_dir, bytes) {
                 if seq2 == seq {
-                    return Ok((seq2, ftype, pt, slot_idx == 1));
+                    return Ok((seq2, ftype, Zeroizing::new(pt), slot_idx == 1));
                 }
             }
         }
@@ -2574,274 +2581,216 @@ fn try_open_session_frame(
     })
 }
 
-/// Queue either an automatic in-band CER (`0x07` wire payload via `needs_rollover()`)
-/// or a periodic/manual `RekeyMessage::Step` when idle and peer bundle is present.
-fn maybe_queue_cer_or_step(
-    pcs_ratchet: &mut PcsRatchet,
-    pending_frame_key: &mut Option<FrameKey>,
-    outbound_rekeys: &mut std::collections::VecDeque<Vec<u8>>,
-    rekey_chunk_size: usize,
-    trigger_step: bool,
-    signer_opt: Option<&destroyer_core::auth::AuthSigner>,
-    log_tag: &str,
-) {
-    if pcs_ratchet.peer_bundle().is_none()
-        || pending_frame_key.is_some()
-        || !outbound_rekeys.is_empty()
-    {
-        return;
-    }
-    if pcs_ratchet.needs_rollover() {
-        match pcs_ratchet.build_in_band_epoch_rekey_auto_signed(signer_opt) {
-            Ok(cer_bytes) => {
-                let next_epoch = pcs_ratchet.epoch();
-                if let Ok(fk) = pcs_ratchet.current_frame_key() {
-                    *pending_frame_key = Some(fk);
-                }
-                if let Ok(frags) = fragment::fragment(&cer_bytes, rekey_chunk_size) {
-                    for f in frags {
-                        outbound_rekeys.push_back(f.to_wire());
-                    }
-                }
-                println!("{log_tag} In-band CER rollover queued for Epoch {next_epoch}");
-            }
-            Err(e) => {
-                println!("{log_tag} CER rollover error: {e:?}");
-            }
-        }
-        return;
-    }
-    if trigger_step {
-        match pcs_ratchet.send_step_auto() {
-            Ok((step, _)) => {
-                let next_epoch = step.epoch;
-                if let Ok(fk) = pcs_ratchet.current_frame_key() {
-                    *pending_frame_key = Some(fk);
-                }
-                if let Ok(step_wire) = PcsRatchet::step_signed_wire(&step, signer_opt) {
-                    if let Ok(frags) = fragment::fragment(&step_wire, rekey_chunk_size) {
-                        for f in frags {
-                            outbound_rekeys.push_back(f.to_wire());
+/// Bound the line before allocation. A detached reader avoids blocking Tokio
+/// shutdown on an idle console. Dropped lines and queued messages wipe on drop.
+fn session_input(enabled: bool) -> tokio::sync::mpsc::Receiver<Zeroizing<String>> {
+    use std::io::{BufRead, Read};
+    let (tx, rx) = tokio::sync::mpsc::channel(32);
+    if enabled {
+        std::thread::spawn(move || {
+            let stdin = std::io::stdin();
+            let mut input = stdin.lock();
+            loop {
+                let mut line = Zeroizing::new(String::new());
+                match input.by_ref().take(8193).read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(1..=8192) => {
+                        if tx.blocking_send(line).is_err() {
+                            break;
                         }
                     }
-                }
-                if log_tag == "channel:" {
-                    println!("channel: RATCHET_STEP_EMIT epoch={next_epoch}");
-                } else {
-                    println!("{log_tag} Rekey step emitted for Epoch {next_epoch}");
+                    _ => {
+                        eprintln!("invalid or oversized session input, closing input");
+                        break;
+                    }
                 }
             }
-            Err(e) => {
-                println!("{log_tag} Rekey step error: {e:?}");
-            }
+        });
+    }
+    rx
+}
+
+// The peer is authenticated, but its text is untrusted terminal input.
+fn display_message(bytes: &[u8]) -> Zeroizing<String> {
+    let mut text = Zeroizing::new(String::with_capacity(bytes.len()));
+    for c in String::from_utf8_lossy(bytes).chars() {
+        if c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            text.extend(c.escape_default());
+        } else {
+            text.push(c);
         }
+    }
+    text
+}
+
+/// Keep the authenticated KEX identities for the lifetime of the ratchet.
+struct SessionIdentity {
+    sas: String,
+    signer: AuthSigner,
+    peer: Mldsa87VerifyingKey,
+}
+
+type NegotiatedSession = (LockedKey32, [u8; 16], Option<SessionIdentity>);
+
+fn session_identity(
+    sas: String,
+    signer: Option<AuthSigner>,
+    peer: Option<Mldsa87VerifyingKey>,
+) -> Option<SessionIdentity> {
+    match (signer, peer) {
+        (Some(signer), Some(peer)) => Some(SessionIdentity { sas, signer, peer }),
+        (None, None) if !policy::is_production_env() => None,
+        _ => fail("incomplete ratchet identity after KEX"),
     }
 }
 
-/// Process a reassembled inbound `FTYPE_REKEY` / `FTYPE_IN_BAND_EPOCH_REKEY` payload
-/// uniformly across `channel`, `terminal`, and `stream_node`.
+type RekeyQueue = std::collections::VecDeque<Vec<u8>>;
+
+fn queue_wire(queue: &mut RekeyQueue, wire: &[u8], chunk: usize) -> Result<(), &'static str> {
+    let fragments = fragment::fragment(wire, chunk).map_err(|_| "rekey fragmentation failed")?;
+    queue.extend(fragments.into_iter().map(|f| f.to_wire()));
+    Ok(())
+}
+
+fn queue_advert(
+    ratchet: &PcsRatchet,
+    signer: Option<&AuthSigner>,
+    queue: &mut RekeyQueue,
+    chunk: usize,
+) -> Result<(), &'static str> {
+    let wire = ratchet.advertise_signed_wire(signer).map_err(|_| "ratchet advert signing failed")?;
+    queue_wire(queue, &wire, chunk)
+}
+
+/// A signing error can follow a ratchet state change. The caller must end the
+/// session on any error, even when the current transport key is still usable.
+fn maybe_queue_cer_or_step(
+    ratchet: &mut PcsRatchet,
+    pending: &mut Option<FrameKey>,
+    queue: &mut RekeyQueue,
+    chunk: usize,
+    trigger: bool,
+    signer: Option<&AuthSigner>,
+    log_tag: &str,
+) -> Result<bool, &'static str> {
+    let rollover = ratchet.needs_rollover();
+    if !(trigger || rollover) || ratchet.peer_bundle().is_none() || pending.is_some() || !queue.is_empty() {
+        return Ok(false);
+    }
+    let wire = if rollover {
+        ratchet.build_in_band_epoch_rekey_auto_signed(signer).map_err(|_| "signed rollover failed")?
+    } else {
+        let (step, mut key) = ratchet.send_step_auto().map_err(|_| "ratchet step failed")?;
+        key.zeroize();
+        PcsRatchet::step_signed_wire(&step, signer).map_err(|_| "ratchet signing failed")?
+    };
+    let next = ratchet.current_frame_key().map_err(|_| "ratchet key derivation failed")?;
+    queue_wire(queue, &wire, chunk)?;
+    *pending = Some(next);
+    let epoch = ratchet.epoch();
+    if rollover {
+        println!("{log_tag} In-band CER rollover queued for Epoch {epoch}");
+    } else if log_tag == "channel:" {
+        println!("channel: RATCHET_STEP_EMIT epoch={epoch}");
+    } else {
+        println!("{log_tag} Rekey step emitted for Epoch {epoch}");
+    }
+    Ok(true)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_inbound_rekey_bytes(
-    raw_rekey: &[u8],
-    pcs_ratchet: &mut PcsRatchet,
+    raw: &[u8],
+    ratchet: &mut PcsRatchet,
     role: &str,
-    rekey_chunk_size: usize,
-    outbound_rekeys: &mut std::collections::VecDeque<Vec<u8>>,
-    current_frame_key: &mut FrameKey,
-    pending_frame_key: &mut Option<FrameKey>,
-    prev_frame_key: &mut Option<FrameKey>,
-    prev_key_remaining_ticks: &mut u64,
-    grace_ticks: u64,
-    signer_opt: Option<&destroyer_core::auth::AuthSigner>,
+    chunk: usize,
+    queue: &mut RekeyQueue,
+    current: &mut FrameKey,
+    pending: &mut Option<FrameKey>,
+    previous: &mut Option<FrameKey>,
+    remaining: &mut u64,
+    grace: u64,
+    signer: Option<&AuthSigner>,
     log_tag: &str,
-) -> Result<(), ()> {
-    if raw_rekey.len() == destroyer_core::frame::IN_BAND_REKEY_PAYLOAD_LEN
-        || raw_rekey.len() == destroyer_core::frame::IN_BAND_REKEY_AUTH_PAYLOAD_LEN
-    {
-        match pcs_ratchet.process_in_band_epoch_rekey(raw_rekey) {
-            Ok(_new_key) => {
-                let new_epoch = pcs_ratchet.epoch();
-                println!("{log_tag} IN_BAND_EPOCH_REKEY_RECV epoch={new_epoch}");
-                if let Ok(tag) = pcs_ratchet.compute_confirm_tag(new_epoch) {
-                    let conf_msg = ratchet::RekeyMessage::Confirm {
-                        epoch: new_epoch,
-                        auth_tag: tag,
-                    };
-                    if let Ok(frags) = fragment::fragment(&conf_msg.to_wire(), rekey_chunk_size) {
-                        for f in frags {
-                            outbound_rekeys.push_back(f.to_wire());
-                        }
-                    }
-                }
-                if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
-                    if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                        for f in frags {
-                            outbound_rekeys.push_back(f.to_wire());
-                        }
-                    }
-                }
-                if let Ok(new_fk) = pcs_ratchet.current_frame_key() {
-                    *prev_frame_key = Some(std::mem::replace(current_frame_key, new_fk));
-                    *prev_key_remaining_ticks = grace_ticks;
-                    println!("{log_tag} EPOCH_ADVANCED epoch={new_epoch}");
-                }
-                Ok(())
-            }
-            Err(e) => {
-                println!("{log_tag} IN_BAND_EPOCH_REKEY_ERR {e:?}");
-                Err(())
-            }
+) -> Result<(), &'static str> {
+    use ratchet::RekeyMessage::*;
+    let rollover = matches!(raw.len(), destroyer_core::frame::IN_BAND_REKEY_PAYLOAD_LEN
+        | destroyer_core::frame::IN_BAND_REKEY_AUTH_PAYLOAD_LEN);
+    if rollover {
+        if pending.is_some() {
+            return Err("conflicting epoch rollover");
         }
+        ratchet.process_in_band_epoch_rekey(raw).map_err(|_| "invalid rollover")?.zeroize();
     } else {
-        match ratchet::RekeyMessage::from_wire(raw_rekey) {
-            Ok(ratchet::RekeyMessage::Advert(bundle)) => {
-                if pcs_ratchet.verify_peer_advert(&bundle, None).is_err() {
-                    println!("{log_tag} PEER_ADVERT_REJECTED: missing pinned ML-DSA-87 signature");
-                    return Err(());
+        let msg = ratchet::RekeyMessage::from_wire(raw).map_err(|_| "invalid rekey encoding")?;
+        match &msg {
+            Advert(bundle) | SignedAdvert { bundle, .. } => {
+                let signature = match &msg {
+                    SignedAdvert { sig, .. } => Some(sig.as_slice()),
+                    _ => None,
+                };
+                ratchet.verify_peer_advert(bundle, signature).map_err(|_| "invalid ratchet advert signature")?;
+                // A signed advert can cross our step on a duplex link. It must
+                // never replace the bundle for the newly selected epoch.
+                if bundle.epoch < ratchet.epoch() {
+                    return Ok(());
                 }
+                if bundle.epoch > ratchet.epoch() {
+                    return Err("future ratchet advert");
+                }
+                ratchet.set_peer_bundle(bundle.clone());
                 println!("{log_tag} PEER_ADVERT_STORED epoch={}", bundle.epoch);
-                pcs_ratchet.set_peer_bundle(bundle);
-                if role == "responder" && outbound_rekeys.is_empty() {
-                    if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
-                        if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                            for f in frags {
-                                outbound_rekeys.push_back(f.to_wire());
-                            }
-                        }
-                    }
+                if grace > 0 && role == "responder" && queue.is_empty() {
+                    queue_advert(ratchet, signer, queue, chunk)?;
                 }
-                Ok(())
+                return Ok(());
             }
-            Ok(ratchet::RekeyMessage::SignedAdvert { bundle, sig }) => {
-                if pcs_ratchet.verify_peer_advert(&bundle, Some(&sig)).is_err() {
-                    println!("{log_tag} PEER_SIGNED_ADVERT_REJECTED: invalid ML-DSA-87 signature");
-                    return Err(());
+            Step(step) | SignedStep { step, .. } => {
+                if pending.is_some() {
+                    return Err("conflicting ratchet step");
                 }
-                println!("{log_tag} PEER_ADVERT_STORED epoch={}", bundle.epoch);
-                pcs_ratchet.set_peer_bundle(bundle);
-                if role == "responder" && outbound_rekeys.is_empty() {
-                    if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
-                        if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                            for f in frags {
-                                outbound_rekeys.push_back(f.to_wire());
-                            }
-                        }
-                    }
-                }
-                Ok(())
+                let signature = match &msg {
+                    SignedStep { sig, .. } => Some(sig.as_slice()),
+                    _ => None,
+                };
+                ratchet.verify_peer_step(step, signature).map_err(|_| "invalid ratchet step signature")?;
+                ratchet.receive_step_with_advert(step).map_err(|_| "invalid ratchet step")?.zeroize();
             }
-            Ok(ratchet::RekeyMessage::Step(step)) => {
-                if pcs_ratchet.verify_peer_step(&step, None).is_err() {
-                    println!("{log_tag} RATCHET_STEP_REJECTED: missing pinned ML-DSA-87 signature");
-                    return Err(());
+            Confirm { epoch, auth_tag } => {
+                if ratchet.epoch() != *epoch {
+                    return Err("ratchet confirmation epoch mismatch");
                 }
-                match pcs_ratchet.receive_step_with_advert(&step) {
-                    Ok(_msg_key) => {
-                        let new_epoch = pcs_ratchet.epoch();
-                        if let Ok(tag) = pcs_ratchet.compute_confirm_tag(new_epoch) {
-                            let conf_msg = ratchet::RekeyMessage::Confirm {
-                                epoch: new_epoch,
-                                auth_tag: tag,
-                            };
-                            if let Ok(frags) =
-                                fragment::fragment(&conf_msg.to_wire(), rekey_chunk_size)
-                            {
-                                for f in frags {
-                                    outbound_rekeys.push_back(f.to_wire());
-                                }
-                            }
-                        }
-                        if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
-                            if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                                for f in frags {
-                                    outbound_rekeys.push_back(f.to_wire());
-                                }
-                            }
-                        }
-                        if let Ok(new_fk) = pcs_ratchet.current_frame_key() {
-                            *prev_frame_key = Some(std::mem::replace(current_frame_key, new_fk));
-                            *prev_key_remaining_ticks = grace_ticks;
-                            if log_tag == "channel:" {
-                                println!("channel: RATCHET_STEP_RECV epoch={new_epoch}");
-                                println!("channel: EPOCH_ADVANCED epoch={new_epoch}");
-                            } else {
-                                println!(
-                                    "{log_tag} Step accepted. Stream epoch advanced to {new_epoch}"
-                                );
-                            }
-                        }
-                        Ok(())
-                    }
-                    Err(e) => {
-                        println!("{log_tag} RATCHET_STEP_ERR {e:?}");
-                        Err(())
-                    }
+                let expected = ratchet.compute_confirm_tag(*epoch).map_err(|_| "confirmation failed")?;
+                if !ct::ct_eq(auth_tag, &expected) {
+                    return Err("ratchet confirmation rejected");
                 }
+                println!("{log_tag} RATCHET_CONFIRM_RECV epoch={epoch}");
+                if let Some(next) = pending.take() {
+                    *previous = Some(std::mem::replace(current, next));
+                    *remaining = grace;
+                    println!("{log_tag} EPOCH_ADVANCED epoch={epoch}");
+                }
+                return Ok(());
             }
-            Ok(ratchet::RekeyMessage::SignedStep { step, sig }) => {
-                if pcs_ratchet.verify_peer_step(&step, Some(&sig)).is_err() {
-                    println!("{log_tag} RATCHET_SIGNED_STEP_REJECTED: invalid ML-DSA-87 signature");
-                    return Err(());
-                }
-                match pcs_ratchet.receive_step_with_advert(&step) {
-                    Ok(_msg_key) => {
-                        let new_epoch = pcs_ratchet.epoch();
-                        if let Ok(tag) = pcs_ratchet.compute_confirm_tag(new_epoch) {
-                            let conf_msg = ratchet::RekeyMessage::Confirm {
-                                epoch: new_epoch,
-                                auth_tag: tag,
-                            };
-                            if let Ok(frags) =
-                                fragment::fragment(&conf_msg.to_wire(), rekey_chunk_size)
-                            {
-                                for f in frags {
-                                    outbound_rekeys.push_back(f.to_wire());
-                                }
-                            }
-                        }
-                        if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
-                            if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                                for f in frags {
-                                    outbound_rekeys.push_back(f.to_wire());
-                                }
-                            }
-                        }
-                        if let Ok(new_fk) = pcs_ratchet.current_frame_key() {
-                            *prev_frame_key = Some(std::mem::replace(current_frame_key, new_fk));
-                            *prev_key_remaining_ticks = grace_ticks;
-                            println!(
-                                "{log_tag} Signed step accepted. Stream epoch advanced to {new_epoch}"
-                            );
-                        }
-                        Ok(())
-                    }
-                    Err(e) => {
-                        println!("{log_tag} RATCHET_STEP_ERR {e:?}");
-                        Err(())
-                    }
-                }
-            }
-            Ok(ratchet::RekeyMessage::Confirm { epoch, auth_tag }) => {
-                if pcs_ratchet.epoch() == epoch {
-                    if let Ok(expected_tag) = pcs_ratchet.compute_confirm_tag(epoch) {
-                        if ct::ct_eq(&auth_tag, &expected_tag) {
-                            println!("{log_tag} RATCHET_CONFIRM_RECV epoch={epoch}");
-                            if let Some(pfk) = pending_frame_key.take() {
-                                *prev_frame_key = Some(std::mem::replace(current_frame_key, pfk));
-                                *prev_key_remaining_ticks = grace_ticks;
-                                println!("{log_tag} EPOCH_ADVANCED epoch={epoch}");
-                            }
-                            return Ok(());
-                        }
-                        return Err(());
-                    }
-                }
-                Ok(())
-            }
-            Err(_) => Err(()),
         }
     }
+    let epoch = ratchet.epoch();
+    let auth_tag = ratchet.compute_confirm_tag(epoch).map_err(|_| "ratchet confirmation failed")?;
+    let next = ratchet.current_frame_key().map_err(|_| "ratchet key derivation failed")?;
+    queue_wire(queue, &Confirm { epoch, auth_tag }.to_wire(), chunk)?;
+    queue_advert(ratchet, signer, queue, chunk)?;
+    *previous = Some(std::mem::replace(current, next));
+    *remaining = grace;
+    if rollover {
+        println!("{log_tag} IN_BAND_EPOCH_REKEY_RECV epoch={epoch}");
+    } else {
+        println!("{log_tag} RATCHET_STEP_RECV epoch={epoch}");
+    }
+    println!("{log_tag} EPOCH_ADVANCED epoch={epoch}");
+    println!("{log_tag} Stream epoch advanced to {epoch}");
+    Ok(())
 }
+
 
 #[allow(unused_variables, unused_mut)]
 fn cmd_channel(args: &[String]) {
@@ -2851,13 +2800,13 @@ fn cmd_channel(args: &[String]) {
         && !has_flag(args, "--key-stdin")
     {
         let role = get_flag(args, "--role").unwrap_or_else(|| "initiator".to_string());
-        let (kb, key_id) = negotiate_ephemeral_kex_in_memory(args, &role);
-        cmd_channel_core(args, kb, key_id);
+        let (kb, key_id, identity) = negotiate_ephemeral_kex_in_memory(args, &role);
+        cmd_channel_core(args, kb, key_id, identity);
         return;
     }
     enforce_raw_symmetric_key_policy(args, "channel");
     let (kb, key_id) = load_key_material(args);
-    cmd_channel_core(args, kb, key_id);
+    cmd_channel_core(args, kb, key_id, None);
 }
 
 struct InboundPkiContext<'a> {
@@ -3014,7 +2963,13 @@ fn handle_inbound_pki_frame(
 }
 
 #[allow(unused_variables, unused_mut)]
-fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
+fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identity: Option<SessionIdentity>) {
+    let (signer, peer) = match identity {
+        Some(id) => (Some(id.signer), Some(id.peer)),
+        None if !policy::is_production_env() => (None, None),
+        None => fail("missing production session identity"),
+    };
+    let mut session_failure = None;
     let zero_footprint = has_flag(args, "--zero-footprint");
     let report =
         destroyer_core::os_hardening::harden_process(policy::is_production_env() || zero_footprint);
@@ -3026,7 +2981,6 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         fail("--zero-footprint refuses --state PATH (RAM-only state cannot touch disk)");
     }
     let key_file_path = get_flag(args, "--key-file");
-    let mut key_bytes: [u8; 32] = *kb.as_bytes();
     let state_opt: Option<String> = if zero_footprint {
         None
     } else {
@@ -3109,9 +3063,11 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         (DIR_SEND, DIR_RECV)
     };
 
-    drop(kb);
-    let mut pcs_ratchet = PcsRatchet::new(&key_bytes)
+    let mut pcs_ratchet = PcsRatchet::new(kb.as_bytes())
         .unwrap_or_else(|e| fail(&format!("ratchet init failed: {e:?}")));
+    if let Some(vk) = peer {
+        pcs_ratchet.set_peer_auth_vk(vk);
+    }
     let mut current_frame_key = pcs_ratchet
         .current_frame_key()
         .unwrap_or_else(|e| fail(&format!("current_frame_key failed: {e:?}")));
@@ -3175,25 +3131,20 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     }
 
     // Queue initial advert bundle so both parties exchange initial public keys
-    let my_adv = pcs_ratchet.advertise_bundle();
-    let adv_wire = ratchet::RekeyMessage::Advert(my_adv).to_wire();
-    if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-        for f in frags {
-            outbound_rekeys.push_back(f.to_wire());
-        }
-    }
+    queue_advert(&pcs_ratchet, signer.as_ref(), &mut outbound_rekeys, rekey_chunk_size)
+        .unwrap_or_else(|e| fail(e));
 
     let (mut state_file, mut next_send_seq, mut window, mut reserved_limit) =
         if let Some(ref state) = state_opt {
             let mut sf = open_locked_state(state);
             let state_fresh = sf.metadata().map(|m| m.len() == 0).unwrap_or(true);
-            let initial_st = read_state_locked(&mut sf, &key_bytes, &key_id);
+            let initial_st = read_state_locked(&mut sf, kb.as_bytes(), &key_id);
             let next_seq = initial_st.send_seq;
             let w = AntiReplayWindow::from_parts(initial_st.recv_last, initial_st.recv_bitmap);
             let res_limit = reserve_window_seq(
                 state,
                 &mut sf,
-                &key_bytes,
+                kb.as_bytes(),
                 key_id,
                 next_seq,
                 initial_st.recv_last,
@@ -3215,9 +3166,9 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let zt_engine = ZeroTrustEngine::new(50);
     zt_engine.register_peer(&zt_peer_id, SecurityRole::Operator);
 
-    let mut outbound_msgs: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut outbound_msgs: std::collections::VecDeque<Zeroizing<Vec<u8>>> = std::collections::VecDeque::new();
     for m in &msgs {
-        outbound_msgs.push_back(m.as_bytes().to_vec());
+        outbound_msgs.push_back(Zeroizing::new(m.as_bytes().to_vec()));
     }
 
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -3238,20 +3189,10 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         let mut draining: Option<u64> = None;
         let mut zeroized = false;
         let mut stdin_open = use_stdin;
+        let mut rekey_started = None;
 
-        let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<String>(32);
-        if use_stdin {
-            tokio::spawn(async move {
-                use tokio::io::AsyncBufReadExt;
-                let mut reader = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    if stdin_tx.send(line).await.is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-
+        let mut stdin_rx = session_input(use_stdin);
+        let mut quitting = false;
         let start_time = Instant::now();
         let mut next_tick_delay = if use_poisson {
             match pacing::sample_poisson_interval(
@@ -3277,7 +3218,8 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         let _ = std::io::stdout().flush();
 
         loop {
-            if count > 0 && ticks_emitted >= count {
+            if (quitting || (count > 0 && ticks_emitted >= count)) && outbound_msgs.is_empty()
+                && !trigger_rekey && pending_frame_key.is_none() {
                 break;
             }
             if recv_count > 0 && msgs_received >= recv_count && draining.is_none() {
@@ -3289,28 +3231,44 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                 }
             }
             if timeout_ms > 0 && start_time.elapsed() >= Duration::from_millis(timeout_ms) {
+                if !outbound_msgs.is_empty() || pending_frame_key.is_some() || trigger_rekey {
+                    session_failure = Some("UDP session timed out with outstanding work");
+                }
                 break;
             }
 
+            if pending_frame_key.is_some() || pcs_ratchet.needs_rollover() || trigger_rekey {
+                if rekey_started.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(120) {
+                    session_failure = Some("rekey timed out");
+                    break;
+                }
+            } else {
+                rekey_started = None;
+            }
             tokio::select! {
-                line_opt = stdin_rx.recv(), if stdin_open => {
+                _ = tokio::signal::ctrl_c() => break,
+                line_opt = stdin_rx.recv(), if stdin_open && outbound_msgs.len() < 64 => {
                     if let Some(line) = line_opt {
                         let trimmed = line.trim();
-                        if trimmed == "/zeroize" || trimmed == "ZEROIZE" {
+                        if trimmed == "/quit" || trimmed == "/exit" {
+                            stdin_open = false;
+                            quitting = true;
+                        } else if trimmed == "/zeroize" || trimmed == "ZEROIZE" {
                             println!("channel: OPERATOR_REQUEST_ZEROIZE");
                             zeroized = true;
                             break;
                         } else if trimmed == "/rekey" || trimmed == "REKEY" {
-                            if pcs_ratchet.peer_bundle().is_some() && pending_frame_key.is_none() && outbound_rekeys.is_empty() {
-                                trigger_rekey = true;
-                            } else {
-                                println!("channel: REKEY_DEFERRED peer_ready={}", pcs_ratchet.peer_bundle().is_some());
-                            }
+                            trigger_rekey = true;
                         } else if !trimmed.is_empty() {
-                            outbound_msgs.push_back(trimmed.as_bytes().to_vec());
+                            if trimmed.len() > shaper::max_payload_for_quantum(quantum).unwrap_or(0) {
+                                eprintln!("message exceeds the configured UDP cell size");
+                                continue;
+                            }
+                            outbound_msgs.push_back(Zeroizing::new(trimmed.as_bytes().to_vec()));
                         }
                     } else {
                         stdin_open = false;
+                        quitting = count == 0 && recv_count == 0;
                     }
                 }
                 _ = &mut tick_sleep => {
@@ -3344,30 +3302,29 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                         && role == "initiator";
                     if role == "initiator"
                         && pcs_ratchet.peer_bundle().is_none()
+                        && pending_frame_key.is_none()
                         && outbound_rekeys.is_empty()
                         && ticks_emitted > 0
                         && ticks_emitted.is_multiple_of(8)
                     {
-                        let my_adv = pcs_ratchet.advertise_bundle();
-                        let adv_wire = ratchet::RekeyMessage::Advert(my_adv).to_wire();
-                        if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                            for f in frags {
-                                outbound_rekeys.push_back(f.to_wire());
-                            }
+                        if let Err(e) = queue_advert(&pcs_ratchet, signer.as_ref(), &mut outbound_rekeys, rekey_chunk_size) {
+                            session_failure = Some(e);
+                            break;
                         }
                     }
-                    let want_step = trigger_rekey || auto_step_due;
-                    trigger_rekey = false;
-                    if role == "initiator" || want_step {
-                        maybe_queue_cer_or_step(
-                            &mut pcs_ratchet,
-                            &mut pending_frame_key,
-                            &mut outbound_rekeys,
-                            rekey_chunk_size,
-                            want_step,
-                            None,
-                            "channel:",
-                        );
+                    trigger_rekey |= auto_step_due && pending_frame_key.is_none();
+                    if role == "initiator" || trigger_rekey {
+                        match maybe_queue_cer_or_step(
+                            &mut pcs_ratchet, &mut pending_frame_key, &mut outbound_rekeys,
+                            rekey_chunk_size, trigger_rekey, signer.as_ref(), "channel:",
+                        ) {
+                            Ok(true) => trigger_rekey = false,
+                            Ok(false) => {}
+                            Err(e) => {
+                                session_failure = Some(e);
+                                break;
+                            }
+                        }
                     }
 
                     if next_send_seq >= reserved_limit {
@@ -3378,7 +3335,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             reserved_limit = reserve_window_seq(
                                 state,
                                 sf,
-                                &key_bytes,
+                                kb.as_bytes(),
                                 key_id,
                                 next_send_seq,
                                 last,
@@ -3399,16 +3356,16 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                     } else if let Some(rev_frag) = outbound_revocations.pop_front() {
                         pacing::build_revocation_frame_directed(&current_frame_key, seq, tx_dir, quantum, &rev_frag)
                             .unwrap_or_else(|_| fail("build revocation frame failed"))
-                    } else if let Some(payload) = outbound_msgs.pop_front() {
+                    } else if let Some(rekey_payload) = outbound_rekeys.pop_front() {
+                        pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, &rekey_payload)
+                            .unwrap_or_else(|_| fail("build rekey frame failed"))
+                    } else if let Some(payload) = (!trigger_rekey && pending_frame_key.is_none() && !pcs_ratchet.needs_rollover()).then(|| outbound_msgs.pop_front()).flatten() {
                         pcs_ratchet.note_transmission(payload.len());
                         let f = pacing::build_data_frame_directed(&current_frame_key, seq, tx_dir, quantum, &payload)
                             .unwrap_or_else(|_| fail("build data frame failed"));
                         msgs_sent += 1;
                         emitted_msg_len = Some(payload.len());
                         f
-                    } else if let Some(rekey_payload) = outbound_rekeys.pop_front() {
-                        pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, &rekey_payload)
-                            .unwrap_or_else(|_| fail("build rekey frame failed"))
                     } else {
                         pcs_ratchet.note_transmission(0);
                         pacing::build_chaff_frame_directed(&current_frame_key, seq, tx_dir, quantum)
@@ -3416,7 +3373,8 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                     };
 
                     if ep.send_raw(&frame, to).await.is_err() {
-                        ep.drops += 1;
+                        session_failure = Some("UDP send failed");
+                        break;
                     } else if let Some(n) = emitted_msg_len {
                         println!("channel: EMIT_MSG seq={seq} bytes={n}");
                     }
@@ -3440,7 +3398,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             &window,
                             &current_frame_key,
                             pending_frame_key.as_ref(),
-                            prev_frame_key.as_ref(),
+                            if policy::is_production_env() { None } else { prev_frame_key.as_ref() },
                         ) {
                             Ok(res) => res,
                             Err(_) => {
@@ -3466,10 +3424,10 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                 continue;
                             }
                             msgs_received += 1;
-                            let text = String::from_utf8_lossy(&pt);
+                            let text = &*display_message(&pt);
                             println!("channel: RECV_MSG seq={seq2} bytes={} payload={text}", pt.len());
                             if let Some(ref r) = reply_msg {
-                                outbound_msgs.push_back(r.as_bytes().to_vec());
+                                outbound_msgs.push_back(Zeroizing::new(r.as_bytes().to_vec()));
                             }
                             if let Some(ref mut sf) = state_file {
                                 let (last, bitmap) = window.parts();
@@ -3479,7 +3437,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                     recv_last: last,
                                     recv_bitmap: bitmap,
                                 };
-                                write_state_locked(sf, &st, &key_bytes);
+                                write_state_locked(sf, &st, kb.as_bytes());
                             }
                         } else if ftype == FTYPE_CHAFF {
                             chaff_received += 1;
@@ -3524,7 +3482,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                     inbound_rekey_buffers.remove(&tx_id);
                                 }
                                 if let Some(raw_rekey) = finished_payload {
-                                    if handle_inbound_rekey_bytes(
+                                    if let Err(e) = handle_inbound_rekey_bytes(
                                         &raw_rekey,
                                         &mut pcs_ratchet,
                                         &role,
@@ -3535,13 +3493,12 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                         &mut prev_frame_key,
                                         &mut prev_key_remaining_ticks,
                                         rekey_grace_ticks,
-                                        None,
+                                        signer.as_ref(),
                                         "channel:",
                                     )
-                                    .is_err()
                                     {
-                                        ep.note_auth_drop();
-                                        let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
+                                        session_failure = Some(e);
+                                        break;
                                     }
                                 }
                             } else {
@@ -3581,11 +3538,11 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                 recv_last: last,
                 recv_bitmap: bitmap,
             };
-            write_state_locked(sf, &st, &key_bytes);
+            write_state_locked(sf, &st, kb.as_bytes());
             // Final write gives unused reservations back (send_seq may drop to
             // the consumed value): re-anchor the NV chain so the next guard
             // sees sidecar == state instead of a false rollback.
-            tpm_nv::checkpoint_recv(state, &key_bytes, next_send_seq, last)
+            tpm_nv::checkpoint_recv(state, kb.as_bytes(), next_send_seq, last)
                 .unwrap_or_else(|e| fail(&e));
         }
 
@@ -3609,8 +3566,8 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                 }
             }
         }
-        key_bytes.zeroize();
-        println!("channel: ZEROIZE COMPLETE: KEY & STATE SANITIZED (NIST SP 800-88).");
+        drop(kb);
+        println!("channel: ZEROIZE requested. Closing session.");
         return;
     }
 
@@ -3623,14 +3580,23 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
             recv_last: last,
             recv_bitmap: bitmap,
         };
-        write_state_locked(sf, &st, &key_bytes);
+        write_state_locked(sf, &st, kb.as_bytes());
         // Final write gives unused reservations back (send_seq may drop to
         // the consumed value): re-anchor the NV chain so the next guard
         // sees sidecar == state instead of a false rollback.
-        tpm_nv::checkpoint_recv(state, &key_bytes, next_send_seq, last)
+        tpm_nv::checkpoint_recv(state, kb.as_bytes(), next_send_seq, last)
             .unwrap_or_else(|e| fail(&e));
     }
-    key_bytes.zeroize();
+    drop(kb);
+    if let Some(e) = session_failure {
+        drop(current_frame_key);
+        drop(pending_frame_key.take());
+        drop(prev_frame_key.take());
+        drop(pcs_ratchet);
+        drop(signer);
+        drop(outbound_msgs);
+        fail(e);
+    }
 
     println!(
         "channel: TERMINATED ticks={ticks_emitted} sent_msgs={msgs_sent} recv_msgs={msgs_received} recv_chaff={chaff_received} drops={ep_drops}"
@@ -3639,7 +3605,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
 
 /// Run hybrid KEX (P-384 + ML-KEM-1024 + mutual ML-DSA-87) directly in locked RAM
 /// (`LockedKey32`) without creating temporary `.key` files on disk.
-fn negotiate_ephemeral_kex_in_memory(args: &[String], role: &str) -> (LockedKey32, [u8; 16]) {
+fn negotiate_ephemeral_kex_in_memory(args: &[String], role: &str) -> NegotiatedSession {
     let psk = get_flag(args, "--psk-file")
         .unwrap_or_else(|| fail("either --key-file PATH or --psk-file PATH must be specified"));
     let mut kex_args = Vec::new();
@@ -3722,16 +3688,23 @@ fn cmd_terminal(args: &[String]) {
         && !has_flag(args, "--key-stdin")
     {
         let role = get_flag(args, "--role").unwrap_or_else(|| "initiator".to_string());
-        let (kb, key_id) = negotiate_ephemeral_kex_in_memory(args, &role);
-        cmd_terminal_core(args, kb, key_id);
+        let (kb, key_id, identity) = negotiate_ephemeral_kex_in_memory(args, &role);
+        cmd_terminal_core(args, kb, key_id, identity);
         return;
     }
     enforce_raw_symmetric_key_policy(args, "terminal");
     let (kb, key_id) = load_key_material(args);
-    cmd_terminal_core(args, kb, key_id);
+    cmd_terminal_core(args, kb, key_id, None);
 }
 
-fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
+fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identity: Option<SessionIdentity>) {
+    let negotiated_sas = identity.as_ref().map(|id| id.sas.clone());
+    let (signer, peer) = match identity {
+        Some(id) => (Some(id.signer), Some(id.peer)),
+        None if !policy::is_production_env() => (None, None),
+        None => fail("missing production session identity"),
+    };
+    let mut session_failure = None;
     let zero_footprint = has_flag(args, "--zero-footprint");
     let report =
         destroyer_core::os_hardening::harden_process(policy::is_production_env() || zero_footprint);
@@ -3743,7 +3716,6 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         fail("--zero-footprint refuses --state PATH (RAM-only state cannot touch disk)");
     }
     let key_file_path = get_flag(args, "--key-file");
-    let mut key_bytes: [u8; 32] = *kb.as_bytes();
     let state_opt: Option<String> = if zero_footprint {
         None
     } else {
@@ -3778,7 +3750,9 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         drop(kb);
         fail("bad --quantum: must be 256, 512, or 1232");
     }
-    let sas = get_flag(args, "--sas").unwrap_or_else(|| kem::compute_sas(&key_bytes, &[0u8; 48]));
+    let sas = negotiated_sas
+        .or_else(|| get_flag(args, "--sas"))
+        .unwrap_or_else(|| kem::compute_sas(kb.as_bytes(), &[0u8; 48]));
     let callsign = get_flag(args, "--callsign").unwrap_or_else(|| "TACTICAL-NODE".to_string());
     let count: u64 = get_flag(args, "--count")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --count")))
@@ -3807,8 +3781,11 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         (DIR_SEND, DIR_RECV)
     };
 
-    let mut pcs_ratchet = PcsRatchet::new(&key_bytes)
+    let mut pcs_ratchet = PcsRatchet::new(kb.as_bytes())
         .unwrap_or_else(|e| fail(&format!("PcsRatchet initialization failed: {e:?}")));
+    if let Some(vk) = peer {
+        pcs_ratchet.set_peer_auth_vk(vk);
+    }
     let mut current_frame_key = pcs_ratchet
         .current_frame_key()
         .unwrap_or_else(|e| fail(&format!("current_frame_key failed: {e:?}")));
@@ -3867,25 +3844,20 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         }
     }
 
-    let adv_msg = ratchet::RekeyMessage::Advert(pcs_ratchet.advertise_bundle());
-    if let Ok(frags) = fragment::fragment(&adv_msg.to_wire(), rekey_chunk_size) {
-        for f in frags {
-            outbound_rekeys.push_back(f.to_wire());
-        }
-    }
-    drop(kb);
+    queue_advert(&pcs_ratchet, signer.as_ref(), &mut outbound_rekeys, rekey_chunk_size)
+        .unwrap_or_else(|e| fail(e));
 
     let (mut term_state_file, mut next_send_seq, mut window, mut reserved_limit) =
         if let Some(ref state) = state_opt {
             let mut sf = open_locked_state(state);
             let state_fresh = sf.metadata().map(|m| m.len() == 0).unwrap_or(true);
-            let initial_st = read_state_locked(&mut sf, &key_bytes, &key_id);
+            let initial_st = read_state_locked(&mut sf, kb.as_bytes(), &key_id);
             let next_seq = initial_st.send_seq;
             let w = AntiReplayWindow::from_parts(initial_st.recv_last, initial_st.recv_bitmap);
             let res_limit = reserve_window_seq(
                 state,
                 &mut sf,
-                &key_bytes,
+                kb.as_bytes(),
                 key_id,
                 next_seq,
                 initial_st.recv_last,
@@ -3907,11 +3879,11 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let zt_engine = ZeroTrustEngine::new(50);
     zt_engine.register_peer(&zt_peer_id, SecurityRole::Operator);
 
-    let mut outbound_msgs: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut outbound_msgs: std::collections::VecDeque<Zeroizing<Vec<u8>>> = std::collections::VecDeque::new();
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--msg" && i + 1 < args.len() {
-            outbound_msgs.push_back(args[i + 1].as_bytes().to_vec());
+            outbound_msgs.push_back(Zeroizing::new(args[i + 1].as_bytes().to_vec()));
             i += 2;
         } else {
             i += 1;
@@ -3938,22 +3910,11 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         let mut auth_drops = 0u64;
         let mut draining: Option<u64> = None;
         let mut quitting = false;
+        let mut trigger_rekey = false;
         let mut stdin_open = true;
+        let mut rekey_started = None;
 
-        let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<String>(32);
-        std::thread::spawn(move || {
-            use std::io::BufRead;
-            let stdin = std::io::stdin();
-            for line in stdin.lock().lines() {
-                if let Ok(l) = line {
-                    if stdin_tx.blocking_send(l).is_err() {
-                        break;
-                    }
-                } else {
-                    break;
-                }
-            }
-        });
+        let mut stdin_rx = session_input(true);
 
         // Tactical console banner
         println!(
@@ -3963,8 +3924,8 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
   POSTURE            : CNSA 2.0 / FIPS 203 ML-KEM-1024 / FIPS 204 ML-DSA-87\n\
   TRAFFIC INVARIANCE : Paced {interval_ms}ms (CBR) | {quantum}B Quantized Cells\n\
   PCS RATCHET        : SPQR Fresh-KEM Dynamic Post-Compromise Security Healing\n\
-  LOCAL FORENSICS    : NIST SP 800-88 Deterministic Memory Sanitization\n\
-  ANTI-REPLAY        : RFC 6479 1024-Packet Sliding Window + TPM 2.0 Guard\n\
+  LOCAL FORENSICS    : Session keys cleared on normal drop\n\
+  ANTI-REPLAY        : Authenticated sliding window\n\
   SHORT AUTH STRING  : {sas}\n\
   LINK TOPOLOGY      : {role} (local {bind} <--> peer {to})\n\
   CALLSIGN           : {callsign}\n\
@@ -3973,9 +3934,9 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     /status  - Display real-time link telemetry, seq counters & drop stats\n\
     /rekey   - Advance post-quantum ratchet epoch with fresh ML-KEM-1024 + P-384\n\
     /clear   - Scrub terminal screen and scrollback buffer (ANSI anti-forensics)\n\
-    /zeroize - Emergency 3-pass cryptographic wipe of keys, state & process\n\
+    /zeroize - Emergency local shutdown and best-effort cleanup\n\
     /help    - Display operator protocol manual & classification guide\n\
-    /quit    - Wipe session memory, scrub screen and terminate securely\n\
+    /quit    - Drain queued messages and end this session\n\
 ================================================================================");
         let _ = std::io::stdout().flush();
 
@@ -3995,7 +3956,8 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         let mut tick_sleep = std::pin::pin!(tokio::time::sleep(next_tick_delay));
 
         loop {
-            if count > 0 && ticks_emitted >= count {
+            if (quitting || (count > 0 && ticks_emitted >= count)) && outbound_msgs.is_empty()
+                && !trigger_rekey && pending_frame_key.is_none() {
                 break;
             }
             if recv_count > 0 && msgs_received >= recv_count && draining.is_none() {
@@ -4007,56 +3969,41 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                 }
             }
             if timeout_ms > 0 && start_time.elapsed() >= Duration::from_millis(timeout_ms) {
+                if !outbound_msgs.is_empty() || pending_frame_key.is_some() || trigger_rekey {
+                    session_failure = Some("UDP session timed out with outstanding work");
+                }
                 break;
             }
 
+            if pending_frame_key.is_some() || pcs_ratchet.needs_rollover() || trigger_rekey {
+                if rekey_started.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(120) {
+                    session_failure = Some("rekey timed out");
+                    break;
+                }
+            } else {
+                rekey_started = None;
+            }
             tokio::select! {
-                line_opt = stdin_rx.recv(), if stdin_open => {
+                _ = tokio::signal::ctrl_c() => break,
+                line_opt = stdin_rx.recv(), if stdin_open && outbound_msgs.len() < 64 => {
                     if let Some(line) = line_opt {
                         let trimmed = line.trim();
                         if trimmed == "/quit" || trimmed == "/exit" {
-                            if outbound_msgs.is_empty() {
-                                print!("\x1b[2J\x1b[3J\x1b[H");
-                                let _ = std::io::stdout().flush();
-                                println!("[INFO] SECURE SESSION TERMINATED (MEMORY & SCREEN WIPED)");
-                                break;
-                            } else {
-                                quitting = true;
-                            }
+                            stdin_open = false;
+                            quitting = true;
                         } else if trimmed == "/clear" {
                             print!("\x1b[2J\x1b[3J\x1b[H");
                             let _ = std::io::stdout().flush();
                         } else if trimmed == "/rekey" || trimmed == "REKEY" {
-                            if pcs_ratchet.peer_bundle().is_some() && pending_frame_key.is_none() && outbound_rekeys.is_empty() {
-                                match pcs_ratchet.send_step_auto() {
-                                    Ok((step, _msg_key)) => {
-                                        let next_epoch = step.epoch;
-                                        if let Ok(fk) = pcs_ratchet.current_frame_key() {
-                                            pending_frame_key = Some(fk);
-                                        }
-                                        let step_wire = ratchet::RekeyMessage::Step(step).to_wire();
-                                        if let Ok(frags) = fragment::fragment(&step_wire, rekey_chunk_size) {
-                                            for f in frags {
-                                                outbound_rekeys.push_back(f.to_wire());
-                                            }
-                                        }
-                                        println!("[POST-QUANTUM RATCHET] Rekey step emitted for Epoch {next_epoch}");
-                                    }
-                                    Err(e) => {
-                                        println!("[POST-QUANTUM RATCHET] Rekey failed: {e:?}");
-                                    }
-                                }
-                            } else {
-                                println!("[POST-QUANTUM RATCHET] Rekey deferred: peer bundle pending or rekey already in flight");
-                            }
+                            trigger_rekey = true;
                         } else if trimmed == "/help" {
                             println!(
 "\n[HELP] TACTICAL OPERATOR COMMAND MANUAL:\n\
   /status  - Query link telemetry, sequence numbers, and traffic counters\n\
   /rekey   - Perform manual post-quantum fresh-KEM epoch ratchet advance\n\
   /clear   - ANSI terminal flush (clears active screen & scrollback buffer)\n\
-  /zeroize - Emergency cryptographic purge of key and state files (NIST SP 800-88)\n\
-  /quit    - Wipe session memory, scrub terminal and terminate cleanly\n\
+  /zeroize - Emergency local shutdown and best-effort cleanup\n\
+  /quit    - Drain queued messages and end this session\n\
   <text>   - Encrypt and transmit payload over constant-rate paced channel\n");
                         } else if trimmed == "/status" {
                             let (last, _) = window.parts();
@@ -4087,7 +4034,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             drop(prev_frame_key.take());
                             let _old_fk = std::mem::replace(&mut current_frame_key, FrameKey::from_slice(&[0u8; 32]));
                             drop(_old_fk);
-                            key_bytes.zeroize();
+                            drop(kb);
                             if let Some(ref kf) = key_file_path {
                                 let _ = purge::purge_file(kf);
                             }
@@ -4102,18 +4049,23 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             }
                             print!("\x1b[2J\x1b[3J\x1b[H");
                             let _ = std::io::stdout().flush();
-                            println!("ZEROIZE COMPLETE: KEY & STATE SANITIZED (NIST SP 800-88). TERMINATING.");
-                            std::process::exit(0);
+                            println!("ZEROIZE requested. Closing session.");
+                            return;
                         } else if !trimmed.is_empty() {
                             if let Err(indicator) = destroyer_core::nc3::check_nc3_safety_gate(trimmed.as_bytes()) {
                                 println!("[NC3 SAFETY GATE VIOLATION] Nuclear directive indicator '{indicator}' blocked!");
                             } else {
-                                outbound_msgs.push_back(trimmed.as_bytes().to_vec());
-                                println!("[OUTGOING] Queued message: {trimmed}");
+                                if trimmed.len() > shaper::max_payload_for_quantum(quantum).unwrap_or(0) {
+                                    eprintln!("message exceeds the configured UDP cell size");
+                                    continue;
+                                }
+                                outbound_msgs.push_back(Zeroizing::new(trimmed.as_bytes().to_vec()));
+                                println!("[OUTGOING] Queued {} bytes", trimmed.len());
                             }
                         }
                     } else {
                         stdin_open = false;
+                        quitting = count == 0 && recv_count == 0;
                     }
                 }
                 _ = &mut tick_sleep => {
@@ -4143,32 +4095,32 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
 
                     if role == "initiator"
                         && pcs_ratchet.peer_bundle().is_none()
+                        && pending_frame_key.is_none()
                         && outbound_rekeys.is_empty()
                         && ticks_emitted > 0
                         && ticks_emitted.is_multiple_of(8)
                     {
-                        let adv_msg = ratchet::RekeyMessage::Advert(pcs_ratchet.advertise_bundle());
-                        if let Ok(frags) = fragment::fragment(&adv_msg.to_wire(), rekey_chunk_size) {
-                            for f in frags {
-                                outbound_rekeys.push_back(f.to_wire());
-                            }
+                        if let Err(e) = queue_advert(&pcs_ratchet, signer.as_ref(), &mut outbound_rekeys, rekey_chunk_size) {
+                            session_failure = Some(e);
+                            break;
                         }
                     }
 
-                    let trigger_step = rekey_interval > 0
-                        && ticks_emitted > 0
-                        && ticks_emitted.is_multiple_of(rekey_interval)
-                        && role == "initiator";
-                    if role == "initiator" {
-                        maybe_queue_cer_or_step(
-                            &mut pcs_ratchet,
-                            &mut pending_frame_key,
-                            &mut outbound_rekeys,
-                            rekey_chunk_size,
-                            trigger_step,
-                            None,
-                            "[POST-QUANTUM RATCHET]",
-                        );
+                    let auto_step_due = rekey_interval > 0 && ticks_emitted > 0
+                        && ticks_emitted.is_multiple_of(rekey_interval) && role == "initiator";
+                    trigger_rekey |= auto_step_due && pending_frame_key.is_none();
+                    if role == "initiator" || trigger_rekey {
+                        match maybe_queue_cer_or_step(
+                            &mut pcs_ratchet, &mut pending_frame_key, &mut outbound_rekeys,
+                            rekey_chunk_size, trigger_rekey, signer.as_ref(), "[POST-QUANTUM RATCHET]",
+                        ) {
+                            Ok(true) => trigger_rekey = false,
+                            Ok(false) => {}
+                            Err(e) => {
+                                session_failure = Some(e);
+                                break;
+                            }
+                        }
                     }
 
                     if next_send_seq >= reserved_limit {
@@ -4179,7 +4131,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             reserved_limit = reserve_window_seq(
                                 state,
                                 sf,
-                                &key_bytes,
+                                kb.as_bytes(),
                                 key_id,
                                 next_send_seq,
                                 last,
@@ -4214,7 +4166,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                     } else if let Some(rekey_payload) = outbound_rekeys.pop_front() {
                         pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, &rekey_payload)
                             .unwrap_or_else(|_| fail("build rekey frame failed"))
-                    } else if let Some(payload) = outbound_msgs.pop_front() {
+                    } else if let Some(payload) = (!trigger_rekey && pending_frame_key.is_none() && !pcs_ratchet.needs_rollover()).then(|| outbound_msgs.pop_front()).flatten() {
                         pcs_ratchet.note_transmission(payload.len());
                         let f = pacing::build_data_frame_directed(&current_frame_key, seq, tx_dir, quantum, &payload)
                             .unwrap_or_else(|_| fail("build data frame failed"));
@@ -4228,19 +4180,14 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                     };
 
                     if ep.send_raw(&frame, to).await.is_err() {
-                        ep.drops += 1;
+                        session_failure = Some("UDP send failed");
+                        break;
                     }
                     ticks_emitted += 1;
                     if let Some(ref mut rem) = draining {
                         if *rem > 0 {
                             *rem -= 1;
                         }
-                    }
-                    if quitting && outbound_msgs.is_empty() {
-                        print!("\x1b[2J\x1b[3J\x1b[H");
-                        let _ = std::io::stdout().flush();
-                        println!("[INFO] SECURE SESSION TERMINATED (MEMORY & SCREEN WIPED)");
-                        break;
                     }
                 }
                 recv_opt = ep.recv_raw(Duration::from_millis(50)) => {
@@ -4256,7 +4203,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             &window,
                             &current_frame_key,
                             pending_frame_key.as_ref(),
-                            prev_frame_key.as_ref(),
+                            if policy::is_production_env() { None } else { prev_frame_key.as_ref() },
                         ) {
                             Ok(res) => res,
                             Err(OpenFrameError::Replay) => {
@@ -4287,7 +4234,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                 continue;
                             }
                             msgs_received += 1;
-                            let text = String::from_utf8_lossy(&pt);
+                            let text = &*display_message(&pt);
                             println!("[INCOMING] {text}");
                             let (last, bitmap) = window.parts();
                             let st = SessionState {
@@ -4297,7 +4244,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                 recv_bitmap: bitmap,
                             };
                             if let Some(ref mut sf) = term_state_file {
-                                write_state_locked(sf, &st, &key_bytes);
+                                write_state_locked(sf, &st, kb.as_bytes());
                             }
                         } else if ftype == FTYPE_CHAFF {
                             chaff_received += 1;
@@ -4332,7 +4279,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                     inbound_rekey_buffers.remove(&tx_id);
                                 }
                                 if let Some(raw_rekey) = finished_payload {
-                                    if handle_inbound_rekey_bytes(
+                                    if let Err(e) = handle_inbound_rekey_bytes(
                                         &raw_rekey,
                                         &mut pcs_ratchet,
                                         &role,
@@ -4343,14 +4290,12 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                         &mut prev_frame_key,
                                         &mut prev_key_remaining_ticks,
                                         20,
-                                        None,
+                                        signer.as_ref(),
                                         "[POST-QUANTUM RATCHET]",
                                     )
-                                    .is_err()
                                     {
-                                        ep.note_auth_drop();
-                                        let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
-                                        auth_drops += 1;
+                                        session_failure = Some(e);
+                                        break;
                                     }
                                 }
                             } else {
@@ -4394,12 +4339,21 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                 recv_last: last,
                 recv_bitmap: bitmap,
             };
-            write_state_locked(&mut sf, &st, &key_bytes);
+            write_state_locked(&mut sf, &st, kb.as_bytes());
             drop(sf);
-            tpm_nv::checkpoint_recv(state, &key_bytes, next_send_seq, last)
+            tpm_nv::checkpoint_recv(state, kb.as_bytes(), next_send_seq, last)
                 .unwrap_or_else(|e| fail(&e));
         }
-        key_bytes.zeroize();
+        drop(kb);
+        if let Some(e) = session_failure {
+            drop(current_frame_key);
+            drop(pending_frame_key.take());
+            drop(prev_frame_key.take());
+            drop(pcs_ratchet);
+            drop(signer);
+            drop(outbound_msgs);
+            fail(e);
+        }
 
         println!(
             "terminal: TERMINATED ticks={ticks_emitted} sent_msgs={msgs_sent} recv_msgs={msgs_received} recv_chaff={chaff_received} drops={}",
@@ -4413,6 +4367,34 @@ fn is_strategic_mode(args: &[String]) -> bool {
         || std::env::var("P2P_STRATEGIC_MODE")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false)
+}
+
+fn validate_production_session(args: &[String]) {
+    if cfg!(debug_assertions) || cfg!(feature = "lab-surfaces") || has_flag(args, "--lab") {
+        fail("production requires a release without lab surfaces");
+    }
+    let mut seen = std::collections::HashSet::new();
+    for arg in args.iter().filter(|s| s.starts_with("--")) {
+        if arg.contains('=') || !seen.insert(arg) {
+            fail("production refuses duplicate or ambiguous session options");
+        }
+    }
+    for flag in ["--msg", "--reply", "--burst-only", "--key-file", "--key-stdin", "--sas", "--rekey-grace-ticks"] {
+        if has_flag(args, flag) {
+            fail("production refuses plaintext arguments, static keys, burst-only mode or session overrides");
+        }
+    }
+    for flag in ["--kex-timeout-ms", "--timeout-ms", "--rekey-interval", "--interval-ms"] {
+        if has_flag(args, flag) && !matches!(get_flag(args, flag).and_then(|s| s.parse::<u64>().ok()), Some(1..=600_000)) {
+            fail("invalid production timing or rekey limit");
+        }
+    }
+    if !has_flag(args, "--zero-footprint") || has_flag(args, "--state") {
+        fail("production sessions require --zero-footprint without --state");
+    }
+    if !["--auth-pkcs11-label", "--auth-pkcs11-id"].iter().any(|flag| has_flag(args, flag)) {
+        fail("production sessions require a non-exportable PKCS#11 signing identity");
+    }
 }
 
 fn cmd_node(args: &[String]) {
@@ -4432,7 +4414,7 @@ fn cmd_node(args: &[String]) {
         println!("  --bind ADDR                    Local socket address to bind (udp/stream mode)");
         println!("  --to ADDR                      Remote peer address (IP:port or <56-char>.onion:port)");
         println!("  --psk-file PATH                Pre-shared key file for authenticated KEX (required in prod)");
-        println!("  --auth-tpm-sealed PATH         TPM 2.0 PCR-sealed ML-DSA-87 signing key (production custody)");
+        println!("  --auth-tpm-sealed PATH         TPM 2.0 PCR-sealed ML-DSA-87 signing key (non-production sessions)");
         println!("  --auth-pkcs11-label LABEL      PKCS#11 HSM signing key label (production silicon custody)");
         println!("  --auth-sk-file PATH            Local ML-DSA-87 signing key seed file (non-production/lab only)");
         println!(
@@ -4515,6 +4497,11 @@ fn cmd_node(args: &[String]) {
     }
 
     if is_tor || is_stream {
+        if ["--cert", "--cert-file", "--ca", "--ca-file", "--crl", "--crl-file", "--peer-subject"]
+            .iter().any(|flag| has_flag(args, flag))
+        {
+            fail("stream sessions require pinned peer keys and cannot enforce a certificate policy");
+        }
         cmd_stream_node(args, &role, is_tor, zero_footprint);
         return;
     }
@@ -4533,19 +4520,19 @@ fn cmd_node(args: &[String]) {
         enforce_raw_symmetric_key_policy(&forwarded, "node");
         let (kb, key_id) = load_key_material(&forwarded);
         if is_headless {
-            cmd_channel_core(&forwarded, kb, key_id);
+            cmd_channel_core(&forwarded, kb, key_id, None);
         } else {
-            cmd_terminal_core(&forwarded, kb, key_id);
+            cmd_terminal_core(&forwarded, kb, key_id, None);
         }
         return;
     }
 
     if get_flag(&forwarded, "--psk-file").is_some() {
-        let (kb, key_id) = negotiate_ephemeral_kex_in_memory(&forwarded, &role);
+        let (kb, key_id, identity) = negotiate_ephemeral_kex_in_memory(&forwarded, &role);
         if is_headless {
-            cmd_channel_core(&forwarded, kb, key_id);
+            cmd_channel_core(&forwarded, kb, key_id, identity);
         } else {
-            cmd_terminal_core(&forwarded, kb, key_id);
+            cmd_terminal_core(&forwarded, kb, key_id, identity);
         }
     } else {
         fail("missing --psk-file PATH (authenticated P-384 + ML-KEM-1024 + ML-DSA-87 KEX required for operational node)");
@@ -5585,12 +5572,15 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
 
     let psk_path = get_flag(args, "--psk-file")
         .unwrap_or_else(|| fail("--psk-file PATH is required for authenticated in-stream KEX"));
-    let psk = load_psk_file(&psk_path);
+    let psk = Zeroizing::new(load_psk_file(&psk_path));
     let peer_pk_path = get_flag(args, "--peer-auth-pk-file")
         .unwrap_or_else(|| fail("--peer-auth-pk-file PATH is required (pinning mandatory)"));
     let pinned_peer_vk = load_peer_verifying_key(&peer_pk_path);
     let expected_peer_pk = pinned_peer_vk.to_bytes();
     let signer = load_auth_signing_key_from_args(args);
+    if signer.verifying_bytes() == expected_peer_pk {
+        fail("local and peer ML-DSA-87 identities must be distinct");
+    }
 
     let quantum: usize = get_flag(args, "--quantum")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --quantum")))
@@ -5673,7 +5663,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         }
     }
 
-    let mut outbound_msgs: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut outbound_msgs: std::collections::VecDeque<Zeroizing<Vec<u8>>> = std::collections::VecDeque::new();
     let mut outbound_docs: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
     let max_chunk = shaper::max_payload_for_quantum(quantum)
         .unwrap_or_else(|| fail("invalid quantum overhead"));
@@ -5691,7 +5681,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                 ));
             }
             for piece in args[idx + 1].as_bytes().chunks(max_chunk) {
-                outbound_msgs.push_back(piece.to_vec());
+                outbound_msgs.push_back(Zeroizing::new(piece.to_vec()));
             }
             idx += 2;
         } else if args[idx] == "--doc" && idx + 1 < args.len() {
@@ -5718,8 +5708,10 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
     };
 
     let cookie_difficulty = parse_cookie_difficulty(args);
-    let require_cookie = has_flag(args, "--require-cookie")
-        || (policy::is_production_env() && is_tor && has_flag(args, "--onion-open-descriptor"));
+    let require_cookie = policy::is_production_env() || has_flag(args, "--require-cookie");
+    if policy::is_production_env() && cookie_difficulty < stream_transport::STREAM_COOKIE_DEFAULT_DIFFICULTY {
+        fail("production refuses reduced cookie difficulty");
+    }
     if strategic && !require_cookie {
         fail("STRATEGIC REFUSAL: --strategic-mode requires --require-cookie anti-DoS gate");
     }
@@ -5874,7 +5866,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             stream_transport::in_stream_kex_paced_initiator_ref(
                 &mut transport,
                 &signer,
-                psk,
+                *psk,
                 &expected_peer_pk,
                 kex_cfg,
             )
@@ -5883,26 +5875,22 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             stream_transport::in_stream_kex_paced_responder_ref(
                 &mut transport,
                 &signer,
-                psk,
+                *psk,
                 &expected_peer_pk,
                 kex_cfg,
             )
             .await
         };
+        drop(psk);
         let keys = kex_res.unwrap_or_else(|e| fail(&format!("in-stream Noise_XXhfs KEX failed: {e}")));
+        enforce_strict_memlock_if_required(&keys.frame_key);
+        enforce_strict_memlock_if_required(&keys.ratchet_root);
 
         let mut current_frame_key = FrameKey::from_slice(keys.frame_key.as_bytes());
         let mut pcs_ratchet = PcsRatchet::new(keys.ratchet_root.as_bytes())
             .unwrap_or_else(|e| fail(&format!("ratchet init failed: {e:?}")));
         pcs_ratchet.set_peer_auth_vk(pinned_peer_vk.clone());
         let mut pending_frame_key: Option<FrameKey> = None;
-        let mut prev_frame_key: Option<FrameKey> = None;
-        let mut prev_key_remaining_ticks: u64 = 0;
-        let rekey_grace_ticks: u64 = get_flag(args, "--rekey-grace-ticks")
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(if is_tor { 80 } else { 40 })
-            .clamp(10, 400);
-
         let mut next_send_seq: u64 = 1;
         let mut window = AntiReplayWindow::from_parts(0, [0u64; 32]);
         let mut shaper = TamarawShaper::new(tamaraw_l, !burst_only);
@@ -5914,35 +5902,17 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             std::collections::HashMap::new();
         let mut inbound_doc_buffers: std::collections::HashMap<[u8; 8], fragment::ReassemblyBuffer> =
             std::collections::HashMap::new();
-        let mut initial_advert_queued = false;
-        if outbound_msgs.is_empty() && outbound_docs.is_empty() {
-            let adv_wire = pcs_ratchet
-                .advertise_signed_wire(Some(&signer))
-                .unwrap_or_else(|e| fail(&format!("ratchet advert signing failed: {e:?}")));
-            if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                for f in frags {
-                    outbound_rekeys.push_back(f.to_wire());
-                }
-            }
-            initial_advert_queued = true;
-        }
+        queue_advert(&pcs_ratchet, Some(&signer), &mut outbound_rekeys, rekey_chunk_size)
+            .unwrap_or_else(|e| fail(e));
 
-        let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<String>(32);
-        if use_stdin && !(is_tor && role == "initiator" && has_flag(args, "--onion-auth-sk-stdin")) {
-            std::thread::spawn(move || {
-                use std::io::BufRead;
-                for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                    if stdin_tx.blocking_send(line).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
+        let use_stdin = use_stdin && !(is_tor && role == "initiator" && has_flag(args, "--onion-auth-sk-stdin"));
+        let mut stdin_rx = session_input(use_stdin);
+        let mut quitting = false;
 
         let mode_name = if is_tor { "TOR-ONION-STREAM" } else { "DIRECT-STREAM" };
         let mode_suffix = if use_poisson { " (poisson pacing)" } else { "" };
-        let mut peer_confirmed = role != "initiator";
-        let confirm_deadline = if !peer_confirmed && kex_timeout_ms > 0 {
+        let mut peer_confirmed = false;
+        let confirm_deadline = if kex_timeout_ms > 0 {
             Some(Instant::now() + Duration::from_millis(kex_timeout_ms))
         } else {
             None
@@ -5954,10 +5924,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             report.dynamic_code_prohibited,
             keys.sas
         );
-        if peer_confirmed {
-            println!("{active_banner}");
-            let _ = std::io::stdout().flush();
-        }
+        drop(keys);
 
         let mut ticks_emitted = 0u64;
         let mut wire_cells_emitted = 0u64;
@@ -5969,12 +5936,16 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         let mut post_cover_remaining: Option<u64> = None;
         let mut manual_rekey_queued = false;
         let mut stdin_open = use_stdin;
-        let mut rx_eof = false;
+        let mut rekey_started = None;
+        let mut close_sent = false;
+        let mut close_received = false;
+        let mut close_deadline = tokio::time::Instant::now();
         let mut zeroized = false;
         let start_time = Instant::now();
-        let align_tamaraw_tail = |base: u64, shaper_ref: &TamarawShaper, l: usize| -> u64 {
+        let align_tamaraw_tail = |base: u64, emitted: u64, l: usize| -> u64 {
             let eff_l = l.clamp(1, 64);
-            let rem = (shaper_ref.cells_in_epoch() + (base as usize)) % eff_l;
+            // Count confirmation and the final authenticated close in the wire batch.
+            let rem = ((emitted + base + 1) % eff_l as u64) as usize;
             if rem == 0 {
                 base
             } else {
@@ -5998,24 +5969,26 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         let mut tick_sleep = std::pin::pin!(tokio::time::sleep(sample_stream_delay(use_poisson, interval_ms)));
 
         let (mut rx_half, mut tx_half) = tokio::io::split(transport);
-        let (rx_tx, mut rx_rx) = tokio::sync::mpsc::channel::<Option<Vec<u8>>>(64);
+        let (rx_tx, mut rx_rx) = tokio::sync::mpsc::channel(64);
         let reader_task = tokio::spawn(async move {
             loop {
-                match stream_transport::read_stream_frame(&mut rx_half, max_frame_read).await {
-                    Ok(Some(frame_bytes)) => {
-                        if rx_tx.send(Some(frame_bytes)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Ok(None) | Err(_) => {
-                        let _ = rx_tx.send(None).await;
-                        break;
-                    }
+                let frame = stream_transport::read_stream_frame(&mut rx_half, max_frame_read).await;
+                let done = !matches!(frame, Ok(Some(_)));
+                if rx_tx.send(frame).await.is_err() || done {
+                    break;
                 }
             }
         });
 
         loop {
+            if pending_frame_key.is_some() || pcs_ratchet.needs_rollover() || manual_rekey_queued {
+                if rekey_started.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(120) {
+                    confirm_failure = Some("rekey timed out".to_string());
+                    break;
+                }
+            } else {
+                rekey_started = None;
+            }
             if !peer_confirmed {
                 if let Some(deadline) = confirm_deadline {
                     if Instant::now() >= deadline {
@@ -6026,61 +5999,70 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     }
                 }
             }
-            if session_timeout_ms > 0 && start_time.elapsed() >= Duration::from_millis(session_timeout_ms) {
-                if !peer_confirmed {
-                    confirm_failure = Some("session timeout before peer key-confirmation frame".to_string());
+            if !close_sent && session_timeout_ms > 0 && start_time.elapsed() >= Duration::from_millis(session_timeout_ms) {
+                if !peer_confirmed || pending_frame_key.is_some() || manual_rekey_queued
+                    || !outbound_msgs.is_empty() || !outbound_docs.is_empty() {
+                    confirm_failure = Some("session timeout before confirmation or drain".to_string());
+                    break;
                 }
-                break;
-            }
-            if let Some(0) = post_cover_remaining {
-                break;
+                quitting = true;
+                stdin_open = false;
             }
             if post_cover_remaining.is_none() {
                 if recv_count > 0 && msgs_received >= recv_count && draining.is_none() {
                     draining = Some(drain_ticks);
                 }
-                let stop_requested = peer_confirmed
-                    && ((count > 0 && ticks_emitted >= count) || matches!(draining, Some(0)));
+                let stop_requested = peer_confirmed && wire_cells_emitted > 0 && outbound_msgs.is_empty() && outbound_docs.is_empty()
+                    && !manual_rekey_queued && pending_frame_key.is_none()
+                    && (quitting || (count > 0 && ticks_emitted >= count) || matches!(draining, Some(0)));
                 if stop_requested {
                     let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
                     let trailing = align_tamaraw_tail(
                         post_cover_ticks.max(need_window),
-                        &shaper,
+                        wire_cells_emitted,
                         tamaraw_l,
                     );
-                    if trailing > 0 {
-                        post_cover_remaining = Some(trailing);
-                        stdin_open = false;
-                    } else {
-                        break;
-                    }
+                    post_cover_remaining = Some(trailing);
+                    stdin_open = false;
                 }
             }
 
+            if !close_sent && post_cover_remaining == Some(0) {
+                let Ok(frame) = pacing::build_close_frame_directed(&current_frame_key, next_send_seq, tx_dir, quantum) else {
+                    confirm_failure = Some("close frame generation failed".to_string());
+                    break;
+                };
+                if !matches!(tokio::time::timeout(Duration::from_secs(30),
+                    stream_transport::write_stream_frame(&mut tx_half, &frame, max_frame_read)).await, Ok(Ok(()))) {
+                    confirm_failure = Some("close write failed or timed out".to_string());
+                    break;
+                }
+                close_sent = true;
+                close_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            }
+            if close_sent && close_received {
+                println!("stream: AUTHENTICATED_CLOSE");
+                break;
+            }
+
             tokio::select! {
+                _ = tokio::time::sleep_until(close_deadline), if close_sent => {
+                    confirm_failure = Some("peer did not authenticate shutdown".to_string());
+                    break;
+                }
                 _ = tokio::signal::ctrl_c() => {
                     zeroized = true;
                     break;
                 }
-                line_opt = stdin_rx.recv(), if peer_confirmed && stdin_open && post_cover_remaining.is_none() => {
+                line_opt = stdin_rx.recv(), if peer_confirmed && stdin_open && outbound_msgs.len() < 64 && post_cover_remaining.is_none() => {
                     if let Some(line) = line_opt {
                         let trimmed = line.trim();
                         if trimmed == "/zeroize" || trimmed == "ZEROIZE" {
                             zeroized = true;
                             break;
                         } else if trimmed == "/quit" || trimmed == "/exit" {
-                            let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
-                            let trailing = align_tamaraw_tail(
-                                post_cover_ticks.max(need_window),
-                                &shaper,
-                                tamaraw_l,
-                            );
-                            if trailing > 0 {
-                                post_cover_remaining = Some(trailing);
-                                stdin_open = false;
-                            } else {
-                                break;
-                            }
+                            stdin_open = false;
+                            quitting = true;
                         } else if trimmed == "/clear" {
                             print!("\x1b[2J\x1b[3J\x1b[H");
                             let _ = std::io::stdout().flush();
@@ -6092,25 +6074,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                 shaper.chaff_cells
                             );
                         } else if trimmed == "/rekey" || trimmed == "REKEY" {
-                            if pcs_ratchet.peer_bundle().is_some() && pending_frame_key.is_none() && outbound_rekeys.is_empty() {
-                                if let Ok((step, _mk)) = pcs_ratchet.send_step_auto() {
-                                    let next_epoch = step.epoch;
-                                    if let Ok(fk) = pcs_ratchet.current_frame_key() {
-                                        pending_frame_key = Some(fk);
-                                    }
-                                    if let Ok(step_wire) = PcsRatchet::step_signed_wire(&step, Some(&signer)) {
-                                        if let Ok(frags) = fragment::fragment(&step_wire, rekey_chunk_size) {
-                                            for f in frags {
-                                                outbound_rekeys.push_back(f.to_wire());
-                                            }
-                                        }
-                                    }
-                                    println!("[POST-QUANTUM RATCHET] Rekey emitted for Epoch {next_epoch}");
-                                }
-                            } else {
-                                manual_rekey_queued = true;
-                                println!("[POST-QUANTUM RATCHET] Rekey queued (awaiting peer ratchet bundle)");
-                            }
+                            manual_rekey_queued = true;
                         } else if let Some(raw_doc_path) = trimmed.strip_prefix("/doc ") {
                             let doc_path = raw_doc_path.trim();
                             match queue_stream_doc(doc_path, rekey_chunk_size, &mut outbound_docs) {
@@ -6152,25 +6116,18 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                 println!("[NC3 SAFETY GATE VIOLATION] '{indicator}' blocked");
                             } else {
                                 for piece in trimmed.as_bytes().chunks(max_chunk) {
-                                    outbound_msgs.push_back(piece.to_vec());
+                                    outbound_msgs.push_back(Zeroizing::new(piece.to_vec()));
                                 }
                             }
                         }
                     } else {
                         stdin_open = false;
+                        quitting = count == 0 && recv_count == 0;
                     }
                 }
-                _ = &mut tick_sleep => {
+                _ = &mut tick_sleep, if !close_sent => {
                     let next_delay = sample_stream_delay(use_poisson, interval_ms);
                     tick_sleep.as_mut().reset(tokio::time::Instant::now() + next_delay);
-
-                    if let Some(ref _old) = prev_frame_key {
-                        if prev_key_remaining_ticks > 0 {
-                            prev_key_remaining_ticks -= 1;
-                        } else {
-                            let _ = prev_frame_key.take();
-                        }
-                    }
 
                     if let Some(ref mut post_rem) = post_cover_remaining {
                         let seq = next_send_seq;
@@ -6178,7 +6135,9 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         pcs_ratchet.note_transmission(0);
                         let frame = pacing::build_chaff_frame_directed(&current_frame_key, seq, tx_dir, quantum)
                             .unwrap_or_else(|_| fail("build post-cover chaff frame failed"));
-                        if stream_transport::write_stream_frame(&mut tx_half, &frame, max_frame_read).await.is_err() {
+                        if !matches!(tokio::time::timeout(Duration::from_secs(30),
+                            stream_transport::write_stream_frame(&mut tx_half, &frame, max_frame_read)).await, Ok(Ok(()))) {
+                            confirm_failure = Some("post-cover write failed or timed out".to_string());
                             break;
                         }
                         ticks_emitted += 1;
@@ -6190,55 +6149,31 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     }
 
                     if peer_confirmed {
-                        if !initial_advert_queued && outbound_msgs.is_empty() && outbound_docs.is_empty() {
-                            let adv_wire = pcs_ratchet
-                                .advertise_signed_wire(Some(&signer))
-                                .unwrap_or_else(|e| fail(&format!("ratchet advert signing failed: {e:?}")));
-                            if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                                for f in frags {
-                                    outbound_rekeys.push_back(f.to_wire());
+                        manual_rekey_queued |= pending_frame_key.is_none() && rekey_interval > 0 && ticks_emitted > 0
+                            && ticks_emitted.is_multiple_of(rekey_interval) && role == "initiator";
+                        if role == "initiator" || manual_rekey_queued {
+                            match maybe_queue_cer_or_step(
+                                &mut pcs_ratchet, &mut pending_frame_key, &mut outbound_rekeys,
+                                rekey_chunk_size, manual_rekey_queued, Some(&signer), "[POST-QUANTUM RATCHET]",
+                            ) {
+                                Ok(true) => manual_rekey_queued = false,
+                                Ok(false) => {}
+                                Err(e) => {
+                                    confirm_failure = Some(e.to_string());
+                                    break;
                                 }
                             }
-                            initial_advert_queued = true;
-                        }
-                        let auto_rekey_due = rekey_interval > 0
-                            && ticks_emitted > 0
-                            && ticks_emitted.is_multiple_of(rekey_interval)
-                            && role == "initiator";
-                        if auto_rekey_due {
-                            manual_rekey_queued = true;
-                        }
-                        if manual_rekey_queued
-                            && pcs_ratchet.peer_bundle().is_some()
-                            && pending_frame_key.is_none()
-                            && outbound_rekeys.is_empty()
-                        {
-                            manual_rekey_queued = false;
-                            maybe_queue_cer_or_step(
-                                &mut pcs_ratchet,
-                                &mut pending_frame_key,
-                                &mut outbound_rekeys,
-                                rekey_chunk_size,
-                                true,
-                                Some(&signer),
-                                "[POST-QUANTUM RATCHET]",
-                            );
-                        } else if role == "initiator" {
-                            maybe_queue_cer_or_step(
-                                &mut pcs_ratchet,
-                                &mut pending_frame_key,
-                                &mut outbound_rekeys,
-                                rekey_chunk_size,
-                                false,
-                                Some(&signer),
-                                "[POST-QUANTUM RATCHET]",
-                            );
                         }
                     }
-
-                    let allow_app_data = peer_confirmed && ticks_emitted >= pre_cover_ticks;
+                    let allow_app_data = peer_confirmed && ticks_emitted >= pre_cover_ticks
+                        && pending_frame_key.is_none() && !manual_rekey_queued && !pcs_ratchet.needs_rollover();
                     let has_app_data = allow_app_data && (!outbound_msgs.is_empty() || !outbound_docs.is_empty());
-                    let action = shaper.next_action(peer_confirmed && !outbound_rekeys.is_empty(), has_app_data);
+                    let action = if peer_confirmed && wire_cells_emitted > 0 {
+                        shaper.next_action(!outbound_rekeys.is_empty(), has_app_data)
+                    } else {
+                        // Both peers must decrypt an authenticated frame before ACTIVE.
+                        TamarawAction::EmitChaff
+                    };
                     if action == TamarawAction::Idle {
                         if peer_confirmed {
                             ticks_emitted += 1;
@@ -6268,7 +6203,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                 pacing::build_data_frame_directed(&current_frame_key, seq, tx_dir, quantum, &p)
                                     .unwrap_or_else(|_| fail("build data frame failed"))
                             } else {
-                                let p = outbound_docs.pop_front().unwrap_or_default();
+                                let p = Zeroizing::new(outbound_docs.pop_front().unwrap_or_default());
                                 pcs_ratchet.note_transmission(p.len());
                                 pacing::build_doc_frame_directed(&current_frame_key, seq, tx_dir, quantum, &p)
                                     .unwrap_or_else(|_| fail("build doc frame failed"))
@@ -6276,16 +6211,17 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         }
                         _ => {
                             pcs_ratchet.note_transmission(0);
-                            pacing::build_chaff_frame_directed(&current_frame_key, seq, tx_dir, quantum)
+                            // Once the ordered step is fully written the receiver has
+                            // switched epochs. Only cover cells may use the pending
+                            // key until an authenticated response arrives.
+                            let cover_key = pending_frame_key.as_ref().unwrap_or(&current_frame_key);
+                            pacing::build_chaff_frame_directed(cover_key, seq, tx_dir, quantum)
                                 .unwrap_or_else(|_| fail("build chaff frame failed"))
                         }
                     };
-                    if stream_transport::write_stream_frame(&mut tx_half, &frame, max_frame_read).await.is_err() {
-                        if !peer_confirmed {
-                            confirm_failure = Some(
-                                "stream write failed before peer key confirmation (PSK or ML-DSA-87 rejected)".to_string(),
-                            );
-                        }
+                    if !matches!(tokio::time::timeout(Duration::from_secs(30),
+                        stream_transport::write_stream_frame(&mut tx_half, &frame, max_frame_read)).await, Ok(Ok(()))) {
+                        confirm_failure = Some("stream write failed or timed out".to_string());
                         break;
                     }
                     if let Some(msg_len) = emitted_msg_len {
@@ -6301,44 +6237,21 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     }
                     wire_cells_emitted += 1;
                 }
-                recv_opt = rx_rx.recv(), if !rx_eof => {
+                recv_opt = rx_rx.recv(), if !close_received => {
                     let bytes = match recv_opt {
-                        Some(Some(b)) => b,
-                        Some(None) | None => {
-                            if !peer_confirmed {
-                                confirm_failure = Some(
-                                    "peer closed stream before confirming session keys (PSK or ML-DSA-87 identity rejected)".to_string(),
-                                );
-                                break;
-                            }
-                            rx_eof = true;
-                            let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
-                            let base_tail = if need_window > 0 {
-                                post_cover_ticks.max(need_window)
-                            } else {
-                                0
-                            };
-                            let trailing = align_tamaraw_tail(base_tail, &shaper, tamaraw_l);
-                            if trailing > 0 && post_cover_remaining.is_none() {
-                                post_cover_remaining = Some(trailing);
-                                stdin_open = false;
-                                continue;
-                            }
-                            if post_cover_remaining.is_none() {
-                                break;
-                            }
-                            continue;
+                        Some(Ok(Some(b))) => b,
+                        Some(Err(_)) | None => {
+                            confirm_failure = Some("stream read failed or truncated frame".to_string());
+                            break;
+                        }
+                        Some(Ok(None)) => {
+                            confirm_failure = Some("EOF without authenticated shutdown".to_string());
+                            break;
                         }
                     };
                     if bytes.len() != quantum {
-                        if !peer_confirmed {
-                            confirm_failure = Some(
-                                "peer sent malformed frame before key confirmation".to_string(),
-                            );
-                            break;
-                        }
-                        auth_drops += 1;
-                        continue;
+                        confirm_failure = Some("invalid stream cell length".to_string());
+                        break;
                     }
                     let (seq2, ftype, pt, matched_pending) = match try_open_session_frame(
                         &bytes,
@@ -6346,21 +6259,24 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         &window,
                         &current_frame_key,
                         pending_frame_key.as_ref(),
-                        prev_frame_key.as_ref(),
+                        // Ordered streams cannot deliver old-epoch data after confirmation.
+                        None,
                     ) {
                         Ok(res) => res,
                         Err(_) => {
-                            if !peer_confirmed {
-                                confirm_failure = Some(
-                                    "peer sent unauthenticated frame before key confirmation (PSK or key mismatch)".to_string(),
-                                );
-                                break;
-                            }
-                            auth_drops += 1;
-                            continue;
+                            confirm_failure = Some("unauthenticated or replayed stream frame".to_string());
+                            break;
                         }
                     };
+                    if window.parts().0.checked_add(1) != Some(seq2) {
+                        confirm_failure = Some("stream sequence discontinuity".to_string());
+                        break;
+                    }
                     if !peer_confirmed {
+                        if ftype != FTYPE_CHAFF {
+                            confirm_failure = Some("missing peer confirmation frame".to_string());
+                            break;
+                        }
                         peer_confirmed = true;
                         println!("{active_banner}");
                         let _ = std::io::stdout().flush();
@@ -6368,19 +6284,27 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     if matched_pending {
                         if let Some(pfk) = pending_frame_key.take() {
                             let epoch = pcs_ratchet.epoch();
-                            prev_frame_key = Some(std::mem::replace(&mut current_frame_key, pfk));
-                            prev_key_remaining_ticks = rekey_grace_ticks;
+                            current_frame_key = pfk;
                             println!("[POST-QUANTUM RATCHET] Stream epoch advanced to {epoch}");
                         }
                     }
                     window.mark(seq2);
-                    if ftype == FTYPE_MSG {
+                    if ftype == frame::FTYPE_CLOSE {
+                        if !pt.is_empty() || pending_frame_key.is_some() || manual_rekey_queued
+                            || !outbound_msgs.is_empty() || !outbound_docs.is_empty() || !inbound_doc_buffers.is_empty() {
+                            confirm_failure = Some("peer closed with incomplete session work".to_string());
+                            break;
+                        }
+                        close_received = true;
+                        quitting = true;
+                        stdin_open = false;
+                    } else if ftype == FTYPE_MSG {
                         if zt_engine.evaluate_ingress(&peer_label, &pt, true).is_err() {
                             auth_drops += 1;
                             continue;
                         }
                         msgs_received += 1;
-                        let text = String::from_utf8_lossy(&pt);
+                        let text = &*display_message(&pt);
                         println!("stream: RECV_MSG seq={seq2} bytes={} payload={text}", pt.len());
                     } else if ftype == FTYPE_CHAFF {
                         chaff_received += 1;
@@ -6425,7 +6349,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     } else if ftype == FTYPE_REKEY || ftype == FTYPE_IN_BAND_EPOCH_REKEY {
                         match reassemble_fragment_chunk(&mut inbound_rekey_buffers, 16, &pt) {
                             Ok(Some(raw_rekey)) => {
-                                if handle_inbound_rekey_bytes(
+                                if let Err(e) = handle_inbound_rekey_bytes(
                                     &raw_rekey,
                                     &mut pcs_ratchet,
                                     role,
@@ -6433,16 +6357,15 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                     &mut outbound_rekeys,
                                     &mut current_frame_key,
                                     &mut pending_frame_key,
-                                    &mut prev_frame_key,
-                                    &mut prev_key_remaining_ticks,
-                                    rekey_grace_ticks,
+                                    &mut None,
+                                    &mut 0,
+                                    0,
                                     Some(&signer),
                                     "[POST-QUANTUM RATCHET]",
                                 )
-                                .is_err()
                                 {
-                                    let _ = zt_engine.evaluate_ingress(&peer_label, &[], false);
-                                    auth_drops += 1;
+                                    confirm_failure = Some(e.to_string());
+                                    break;
                                 }
                             }
                             Ok(None) => {}
@@ -6456,6 +6379,10 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             }
         }
 
+        if !zeroized && confirm_failure.is_none() && (!outbound_msgs.is_empty() || !outbound_docs.is_empty()
+            || pending_frame_key.is_some() || manual_rekey_queued) {
+            confirm_failure = Some("session ended with unsent data or unconfirmed rekey".to_string());
+        }
         reader_task.abort();
         let _ = reader_task.await;
         drop(tx_half);
@@ -6472,8 +6399,13 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         }
         drop(current_frame_key);
         drop(pending_frame_key.take());
-        drop(prev_frame_key.take());
-        drop(keys);
+        drop(pcs_ratchet);
+        drop(signer);
+        drop(outbound_msgs);
+        for payload in &mut outbound_docs {
+            payload.zeroize();
+        }
+        drop(stdin_rx);
 
         if let Some(err_msg) = confirm_failure {
             fail(&err_msg);
@@ -6505,7 +6437,7 @@ fn cmd_kex_listen(args: &[String]) {
     let _ = cmd_kex_listen_core(args, Some(&out));
 }
 
-fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(LockedKey32, [u8; 16])> {
+fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<NegotiatedSession> {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
     let bind: SocketAddr = get_flag(args, "--bind")
@@ -6546,13 +6478,18 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
         }
     }
 
-    let pinned_peer_vk = if let Some(path) = get_flag(args, "--peer-auth-pk-file") {
+    let mut pinned_peer_vk = if let Some(path) = get_flag(args, "--peer-auth-pk-file") {
         Some(load_peer_verifying_key(&path))
     } else if mutual && !is_pki {
         fail("mutual auth requires --peer-auth-pk-file PATH (or --cert-file and --ca-file)");
     } else {
         None
     };
+    if let (Some(sk), Some(peer)) = (&auth_sk, &pinned_peer_vk) {
+        if sk.verifying_bytes() == peer.to_bytes() {
+            fail("local and peer ML-DSA-87 identities must be distinct");
+        }
+    }
     let peer_subject = get_flag(args, "--peer-subject");
 
     if policy::is_production_env() && is_pki && pinned_peer_vk.is_none() && peer_subject.is_none() {
@@ -6690,6 +6627,9 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
                     let extracted_vk = Mldsa87VerifyingKey::from_bytes(&init_cert.subject_pk)
                         .map_err(|_| "initiator SubjectPublicKeyInfo is not valid ML-DSA-87")?;
 
+                    if sk.verifying_bytes() == extracted_vk.to_bytes() {
+                        return Err("peer certificate uses local identity");
+                    }
                     if let Some(ref pinned) = pinned_peer_vk {
                         if extracted_vk.to_bytes() != pinned.to_bytes() {
                             return Err("initiator certificate SubjectPublicKeyInfo does not match pinned peer key");
@@ -6701,6 +6641,7 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
                     verify_initiator(&extracted_vk, &transcript_hash, &init_sig)
                         .map_err(|_| "initiator ML-DSA-87 signature invalid")?;
 
+                    pinned_peer_vk = Some(extracted_vk);
                     auth_binding_pki(&transcript_hash, our_cert_der, &resp_sig, &init_cert_der, &init_sig)
                 } else if let Some(vk) = pinned_peer_vk.as_ref() {
                     let resp_sig = sign_responder_auth(sk, &transcript_hash)
@@ -6805,7 +6746,7 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
         println!(
             "[KEX] SecP384r1MLKEM1024 RAM session key established [SAS: {sas}] (zero disk key)"
         );
-        Some((locked, key_id))
+        Some((locked, key_id, session_identity(sas, auth_sk, pinned_peer_vk)))
     }
 }
 
@@ -6815,7 +6756,7 @@ fn cmd_kex_connect(args: &[String]) {
     let _ = cmd_kex_connect_core(args, Some(&out));
 }
 
-fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(LockedKey32, [u8; 16])> {
+fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<NegotiatedSession> {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
     let to: SocketAddr = get_flag(args, "--to")
@@ -6856,13 +6797,18 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
         }
     }
 
-    let pinned_peer_vk = if let Some(path) = get_flag(args, "--peer-auth-pk-file") {
+    let mut pinned_peer_vk = if let Some(path) = get_flag(args, "--peer-auth-pk-file") {
         Some(load_peer_verifying_key(&path))
     } else if mutual && !is_pki {
         fail("mutual auth requires --peer-auth-pk-file PATH (or --cert-file and --ca-file)");
     } else {
         None
     };
+    if let (Some(sk), Some(peer)) = (&auth_sk, &pinned_peer_vk) {
+        if sk.verifying_bytes() == peer.to_bytes() {
+            fail("local and peer ML-DSA-87 identities must be distinct");
+        }
+    }
     let peer_subject = get_flag(args, "--peer-subject");
 
     if policy::is_production_env() && is_pki && pinned_peer_vk.is_none() && peer_subject.is_none() {
@@ -6993,6 +6939,9 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
                     let extracted_vk = Mldsa87VerifyingKey::from_bytes(&resp_cert.subject_pk)
                         .map_err(|_| "responder SubjectPublicKeyInfo is not valid ML-DSA-87")?;
 
+                    if sk.verifying_bytes() == extracted_vk.to_bytes() {
+                        return Err("peer certificate uses local identity");
+                    }
                     if let Some(ref pinned) = pinned_peer_vk {
                         if extracted_vk.to_bytes() != pinned.to_bytes() {
                             return Err("responder certificate SubjectPublicKeyInfo does not match pinned peer key");
@@ -7016,6 +6965,7 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
                     }
                     socket.write_all(&init_sig).await.map_err(|_| "initiator signature write failed")?;
 
+                    pinned_peer_vk = Some(extracted_vk);
                     auth_binding_pki(&transcript_hash, &resp_cert_der, &resp_sig, our_cert_der, &init_sig)
                 } else if let Some(vk) = pinned_peer_vk.as_ref() {
                     let mut resp_sig = vec![0u8; MLDSA87_SIG];
@@ -7115,7 +7065,7 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
         println!(
             "[KEX] SecP384r1MLKEM1024 RAM session key established [SAS: {sas}] (zero disk key)"
         );
-        Some((locked, key_id))
+        Some((locked, key_id, session_identity(sas, auth_sk, pinned_peer_vk)))
     }
 }
 
@@ -12247,6 +12197,13 @@ fn main() {
             std::env::set_var("P2P_PRODUCTION", "1");
         }
         reject_forbidden_cli(&args[2..]);
+        if policy::is_production_env() {
+            match args[1].as_str() {
+                "kex-listen" | "kex-connect" => fail("production refuses export of session keys, use node"),
+                "node" | "terminal" | "channel" => validate_production_session(&args[2..]),
+                _ => {}
+            }
+        }
     }
     match args[1].as_str() {
         "keygen" => cmd_keygen(&args[2..]),

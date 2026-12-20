@@ -87,6 +87,10 @@ class DeploymentEvidence(unittest.TestCase):
         self.public.unlink()
         self.assertFalse(self.check())
         self.public.write_bytes(b"fixture")
+        incomplete = json.loads(self.manifest.read_bytes())
+        del incomplete["rust_data_plane/src/ratchet.rs"]
+        self.manifest.write_text(json.dumps(incomplete))
+        self.assertFalse(self.check())
         self.manifest.write_text("{}")
         self.assertFalse(self.check())
         self.run_native.assert_not_called()

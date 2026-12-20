@@ -1,6 +1,6 @@
 # Post-Quantum Communications Architecture (ST2027)
 
-> **Deployment is blocked.** The native signing and deployment checks require an independently enrolled public key, approved binary hashes and a provisioned hardware signer. See the [strict verification procedure and remaining acceptance cases](docs/hw_tpm_hsm_setup.md#native-production-signing). Historical results below apply only to their original builds.
+> **Deployment is blocked.** The native signing and deployment checks require an independently enrolled public key, approved binary hashes and a provisioned hardware signer. See the [strict verification procedure and remaining acceptance cases](docs/hw_tpm_hsm_setup.md#native-production-signing). Historical results below apply only to their original builds. **Upgrade both peers together** for [signed key rotation and authenticated stream shutdown](docs/native-session-lifecycle.md).
 
 ## High-Assurance Transport Protocol for National Security Systems over Untrusted Networks
 
@@ -1480,28 +1480,13 @@ python secure_transmit_2027.py keygen --label station_command_alpha
   --out-sk alpha.auth.sk --out-pk alpha.auth.pk
 ```
 
-### 11.5 Production Node Deployment (Mutual ML-DSA-87 & Hybrid KEX)
+### 11.5 Native session evaluation
 
-Provision hardware key custody (`--auth-tpm-sealed` — accompanied by `<path>.pub` or explicit `--auth-tpm-pub` — or `--auth-pkcs11` + `--auth-pkcs11-label`/`--auth-pkcs11-id`; plaintext `--auth-sk-file` is refused in `P2P_PRODUCTION=1`), exchange 2592-byte ML-DSA-87 public keys over an authenticated out-of-band channel, and provision a 32-byte PSK on both endpoints:
-
-```bash
-# Native standalone Rust production node (Initiator, zero Python runtime; expects bravo.tpm.sealed.pub sidecar or --auth-tpm-pub):
-./rust_data_plane/target/release/secure-transmit node --role initiator \
-  --bind <LOCAL_IP>:9061 --to <RESPONDER_IP>:9060 \
-  --psk-file shared.psk --auth-tpm-sealed bravo.tpm.sealed \
-  --peer-auth-pk-file alpha.auth.pk --require-mutual-auth
-
-# Or Python orchestration dispatcher (validates posture and delegates to native `secure-transmit node`):
-python secure_p2p.py node --role responder --bind <LOCAL_IP> --peer <INITIATOR_IP> \
-  --psk-file shared.psk --auth-tpm-sealed alpha.tpm.sealed \
-  --peer-auth-pk-file bravo.auth.pk --require-mutual-auth
-```
-
-The session key is cryptographically bound to the `SecP384r1MLKEM1024` hybrid KEM transcript, both ML-DSA-87 signatures, and the PSK. Compare the printed 128-bit Short Authentication String (SAS, rendered as eight 4-hex-character groups `XXXX-XXXX-...`) out-of-band before transmitting sensitive payloads.
+**Upgrade both endpoints together.** Use the [session procedure](docs/native-session-lifecycle.md) and [hardware acceptance checks](docs/hw_tpm_hsm_setup.md#native-production-signing) on isolated test stations. The production session profile requires a non-exportable ML-DSA-87 key on a verified PKCS#11 device, an independently enrolled local public key, a distinct pinned peer key and a protected PSK. It refuses TPM-unsealed software signing, static transport keys and on-disk session state. The Windows station launchers verify the native release digest before starting a direct stream session.
 
 ### 11.6 Standalone Zero-Python Lab Key-File & Production Key Custody Discipline
 
-> **Security Gate Note on Key Provisioning:** Raw symmetric secrets on command-line arguments (`--key HEX` and `--psk HEX`) are **unconditionally rejected** across all commands so secrets never appear in `ps` process listings (`reject_forbidden_cli` in `rust_data_plane/src/main.rs`). Furthermore, raw symmetric key files (`--key-file` / `--key-stdin`) on `node`, `channel`, and `terminal` are restricted to **non-production `--lab` testing** and fail closed under `P2P_PRODUCTION=1`. Production deployments derive ephemeral keys via authenticated `SecP384r1MLKEM1024` KEX (`--psk-file`) bound to non-exportable `--auth-pkcs11` (`--auth-pkcs11-label` / `--auth-pkcs11-id`) HSM or `--auth-tpm-sealed` identities.
+> **Security Gate Note on Key Provisioning:** Raw symmetric secrets on command-line arguments (`--key HEX` and `--psk HEX`) are **unconditionally rejected** across all commands so secrets never appear in `ps` process listings (`reject_forbidden_cli` in `rust_data_plane/src/main.rs`). Furthermore, raw symmetric key files (`--key-file` / `--key-stdin`) on `node`, `channel`, and `terminal` are restricted to **non-production `--lab` testing** and fail closed under `P2P_PRODUCTION=1`. Production deployments derive ephemeral keys via authenticated `SecP384r1MLKEM1024` KEX (`--psk-file`) bound to non-exportable `--auth-pkcs11` (`--auth-pkcs11-label` / `--auth-pkcs11-id`) HSM identities.
 
 ```bash
 # Non-production / Lab File Transmission Example (--key-file):
@@ -1593,7 +1578,7 @@ To eliminate the CPython runtime memory boundary (immutable `bytes` retention in
   --tor-bridge-sha384 <96_HEX_SHA384_OF_SECURE_TRANSMIT_TOR> \
   --to <ONION_ADDR>.onion:443 \
   --psk-file keys/psk.key \
-  --auth-tpm-sealed keys/alpha.tpm.priv --auth-tpm-pub keys/alpha.tpm.pub \
+  --production --auth-pkcs11-label alpha --auth-pk-file keys/alpha_mldsa87.pk \
   --peer-auth-pk-file keys/bravo_mldsa87.pk \
   --onion-auth-sk-file keys/client_auth.sk \
   --recv-dir received_docs \
@@ -1639,7 +1624,7 @@ The native tactical terminal provides direct operator-to-operator text transit o
   --quantum 1232 \
   --callsign ALPHA-NORAD
 
-# Automated Windows Tactical Station Launchers (Lab-mode scripts; pass --auth-sk-file so P2P_PRODUCTION=1 requires switching to --auth-tpm-sealed / --auth-pkcs11-label):
+# Production-profile Windows station launchers require provisioned settings. See docs/native-session-lifecycle.md.
 start_tactical_alpha.bat   # Launches Node Alpha (Responder, NORAD)
 start_tactical_bravo.bat   # Launches Node Bravo (Initiator, Pentagon)
 ```
@@ -1727,7 +1712,7 @@ For store-and-forward delivery over untrusted relays, shared buckets, or air-gap
 ./rust_data_plane/target/release/secure-transmit node --role initiator \
   --tor --zero-footprint --tor-circuits 2 --min-session-cells 128 \
   --tor-bridge-sha384 <BRIDGE_SHA384> --to <ONION_ADDR>.onion:443 \
-  --psk-file keys/psk.key --auth-tpm-sealed keys/alpha.tpm.priv \
+  --production --psk-file keys/psk.key --auth-pkcs11-label alpha --auth-pk-file keys/alpha_mldsa87.pk \
   --peer-auth-pk-file keys/bravo_mldsa87.pk --onion-auth-sk-file keys/client_auth.sk \
   --quantum 496 --poisson --headless
 

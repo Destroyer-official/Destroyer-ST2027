@@ -1,11 +1,5 @@
 @echo off
-cd /d "%~dp0"
-title BASE ALPHA - NORAD STRATEGIC DEFENSE COMMAND
-color 0B
-echo =======================================================================
-echo   LAUNCHING BASE ALPHA (NORAD STRATEGIC DEFENSE COMMAND)
-echo   Post-Quantum ML-KEM-1024 / ML-DSA-87 / Rust AEAD / Zero-Gap Node
-echo =======================================================================
-echo.
-call start_tactical_alpha.bat
-pause
+setlocal
+cd /d "%~dp0" || exit /b 2
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "scripts\start_station.ps1" -Station alpha
+exit /b %errorlevel%
