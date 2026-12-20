@@ -3259,7 +3259,6 @@ def test_stream_interactive_dtn_bp7an1_transfer_and_open(tmp_path: Path):
 
         init_p.stdin.write("/quit\n")
         init_p.stdin.flush()
-        init_p.stdin.close()
         init_out, _ = init_p.communicate(timeout=10)
         assert "[DTN_TRANSFER] Queued BP7AN1" in init_out
 

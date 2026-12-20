@@ -58,6 +58,7 @@ def test_f02_tactical_node_kex_command_arguments(tmp_path):
 
     node = TacticalP2PNode(
         name="TEST_NODE",
+        work_dir=str(tmp_path),
         role="initiator",
         bind_addr="127.0.0.1",
         peer_addr="127.0.0.1",
@@ -79,10 +80,13 @@ def test_f02_tactical_node_kex_command_arguments(tmp_path):
         mock_proc.communicate.return_value = ("[SAS: 1234-5678]", "")
         mock_popen.return_value = mock_proc
 
-        with patch("secure_p2p._production", return_value=True):
-            res = node.negotiate_hybrid_kex(timeout_sec=5)
-            assert res is True
-
+        # Only non-production callers can use the split KEX interface.
+        with patch("secure_p2p._production", return_value=False):
+            # A child exit code alone cannot establish a session. The mock
+            # deliberately produces no output key, so setup must fail.
+            assert node.negotiate_hybrid_kex(timeout_sec=5) is False
+            assert not node.mutual_auth_established
+            mock_popen.assert_called_once()
             call_args = mock_popen.call_args[0][0]
             assert "--psk-file" in call_args
             assert psk_file in call_args
@@ -99,9 +103,10 @@ def test_f02_tactical_node_kex_command_arguments(tmp_path):
 
 def test_f03_production_secret_boundary_no_python_key_read(tmp_path):
     """F-03: Verify in production mode negotiate_hybrid_kex does not read key files into Python bytes."""
-    from secure_p2p import TacticalP2PNode
+    from secure_p2p import SecurityError, TacticalP2PNode
 
     node = TacticalP2PNode(
+        work_dir=str(tmp_path),
         name="TEST_NODE",
         role="responder",
         bind_addr="127.0.0.1",
@@ -115,18 +120,14 @@ def test_f03_production_secret_boundary_no_python_key_read(tmp_path):
         lab_mode=False
     )
 
-    with patch("subprocess.Popen") as mock_popen, patch("os.path.exists", return_value=True):
-        mock_proc = MagicMock()
-        mock_proc.returncode = 0
-        mock_proc.communicate.return_value = ("[SAS: 9999-0000]", "")
-        mock_popen.return_value = mock_proc
-
-        # Under production mode, Path.read_text should NOT be called to import session secrets into Python
-        with patch("secure_p2p._production", return_value=True):
-            with patch("pathlib.Path.read_text") as mock_read_text:
-                res = node.negotiate_hybrid_kex(timeout_sec=5)
-                assert res is True
-                mock_read_text.assert_not_called()
+    with patch("secure_p2p._production", return_value=True), patch("subprocess.Popen") as child, \
+            patch("pathlib.Path.read_text") as read_key:
+        for action in (node.negotiate_hybrid_kex, node.start_enclave_channel):
+            with pytest.raises(SecurityError, match="Production refuses disk-based"):
+                action()
+        child.assert_not_called()
+        read_key.assert_not_called()
+    assert not Path(node.key_path).exists()
 
 
 def test_f04_deterministic_iv_across_subsystems():

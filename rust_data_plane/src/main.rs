@@ -2738,9 +2738,10 @@ fn handle_inbound_rekey_bytes(
                 if bundle.epoch > ratchet.epoch() {
                     return Err("future ratchet advert");
                 }
+                let repeated = ratchet.peer_bundle().is_some();
                 ratchet.set_peer_bundle(bundle.clone());
                 println!("{log_tag} PEER_ADVERT_STORED epoch={}", bundle.epoch);
-                if grace > 0 && role == "responder" && queue.is_empty() {
+                if grace > 0 && role == "responder" && queue.is_empty() && (repeated || signer.is_none()) {
                     queue_advert(ratchet, signer, queue, chunk)?;
                 }
                 return Ok(());
@@ -3183,6 +3184,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identity
         let cadence_hz = 1000.0 / interval_ms.max(1) as f64;
         ep.set_rate_limit(256.0_f64.max(cadence_hz * 4.0), (cadence_hz * 2.5).max(32.0));
         let mut ticks_emitted = 0u64;
+        let mut ready_at = signer.is_none().then_some(0u64);
         let mut msgs_sent = 0u64;
         let mut msgs_received = 0u64;
         let mut chaff_received = 0u64;
@@ -3212,26 +3214,39 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identity
 
         let prof_str = profile.map(|p| format!(" profile={}", p.as_str())).unwrap_or_default();
         let mode_suffix = if use_poisson { " (poisson pacing)" } else { "" };
-        println!(
-            "channel: ACTIVE role={role} bind={bind} to={to} interval={interval_ms}ms quantum={quantum}B{prof_str}{mode_suffix}"
-        );
-        let _ = std::io::stdout().flush();
+        let announce = || {
+            println!("channel: ACTIVE role={role} bind={bind} to={to} interval={interval_ms}ms quantum={quantum}B{prof_str}{mode_suffix}");
+            let _ = std::io::stdout().flush();
+        };
+        if ready_at.is_some() {
+            announce();
+        }
 
         loop {
-            if (quitting || (count > 0 && ticks_emitted >= count)) && outbound_msgs.is_empty()
-                && !trigger_rekey && pending_frame_key.is_none() {
+            // Signed startup can span more cells than a short session's entire
+            // traffic budget. Only count ticks after both adverts are complete.
+            if ready_at.is_none() && pcs_ratchet.peer_bundle().is_some() && outbound_rekeys.is_empty() {
+                ready_at = Some(ticks_emitted);
+                announce();
+            }
+            if ready_at.is_none() && start_time.elapsed() >= Duration::from_secs(120) {
+                session_failure = Some("UDP signed peer advertisement timed out");
                 break;
             }
+            let active_ticks = ready_at.map_or(0, |first| ticks_emitted - first);
             if recv_count > 0 && msgs_received >= recv_count && draining.is_none() {
                 draining = Some(drain_ticks);
             }
-            if let Some(rem) = draining {
-                if rem == 0 {
-                    break;
-                }
+            if (count > 0 && active_ticks >= count) || matches!(draining, Some(0)) {
+                quitting = true;
+                stdin_open = false;
+            }
+            let outstanding = !outbound_msgs.is_empty() || pending_frame_key.is_some() || trigger_rekey;
+            if quitting && !outstanding {
+                break;
             }
             if timeout_ms > 0 && start_time.elapsed() >= Duration::from_millis(timeout_ms) {
-                if !outbound_msgs.is_empty() || pending_frame_key.is_some() || trigger_rekey {
+                if outstanding || ready_at.is_none() {
                     session_failure = Some("UDP session timed out with outstanding work");
                 }
                 break;
@@ -3296,10 +3311,9 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identity
                         }
                     }
 
-                    let auto_step_due = rekey_interval > 0
-                        && ticks_emitted > 0
-                        && ticks_emitted.is_multiple_of(rekey_interval)
-                        && role == "initiator";
+                    let auto_step_due = !quitting && draining.is_none()
+                        && rekey_interval > 0 && active_ticks > 0
+                        && active_ticks.is_multiple_of(rekey_interval) && role == "initiator";
                     if role == "initiator"
                         && pcs_ratchet.peer_bundle().is_none()
                         && pending_frame_key.is_none()
@@ -3359,7 +3373,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identity
                     } else if let Some(rekey_payload) = outbound_rekeys.pop_front() {
                         pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, &rekey_payload)
                             .unwrap_or_else(|_| fail("build rekey frame failed"))
-                    } else if let Some(payload) = (!trigger_rekey && pending_frame_key.is_none() && !pcs_ratchet.needs_rollover()).then(|| outbound_msgs.pop_front()).flatten() {
+                    } else if let Some(payload) = (ready_at.is_some() && !trigger_rekey && pending_frame_key.is_none() && !pcs_ratchet.needs_rollover()).then(|| outbound_msgs.pop_front()).flatten() {
                         pcs_ratchet.note_transmission(payload.len());
                         let f = pacing::build_data_frame_directed(&current_frame_key, seq, tx_dir, quantum, &payload)
                             .unwrap_or_else(|_| fail("build data frame failed"));
@@ -3418,6 +3432,10 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identity
 
                         window.mark(seq2);
                         if ftype == FTYPE_MSG {
+                            if ready_at.is_none() && pcs_ratchet.peer_bundle().is_none() {
+                                session_failure = Some("UDP message before signed peer advertisement");
+                                break;
+                            }
                             if let Err(e) = zt_engine.evaluate_ingress(&zt_peer_id, &pt, true) {
                                 ep.note_auth_drop();
                                 println!("channel: ZERO_TRUST_INGRESS_DROP seq={seq2} {e:?}");
@@ -3427,6 +3445,10 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identity
                             let text = &*display_message(&pt);
                             println!("channel: RECV_MSG seq={seq2} bytes={} payload={text}", pt.len());
                             if let Some(ref r) = reply_msg {
+                                if outbound_msgs.len() >= 64 {
+                                    session_failure = Some("UDP reply queue full");
+                                    break;
+                                }
                                 outbound_msgs.push_back(Zeroizing::new(r.as_bytes().to_vec()));
                             }
                             if let Some(ref mut sf) = state_file {
@@ -3902,6 +3924,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identit
         let cadence_hz = 1000.0 / interval_ms.max(1) as f64;
         ep.set_rate_limit(256.0_f64.max(cadence_hz * 4.0), (cadence_hz * 2.5).max(32.0));
         let mut ticks_emitted = 0u64;
+        let mut ready_at = signer.is_none().then_some(0u64);
         let mut msgs_sent = 0u64;
         let mut chaff_sent = 0u64;
         let mut msgs_received = 0u64;
@@ -3956,20 +3979,30 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identit
         let mut tick_sleep = std::pin::pin!(tokio::time::sleep(next_tick_delay));
 
         loop {
-            if (quitting || (count > 0 && ticks_emitted >= count)) && outbound_msgs.is_empty()
-                && !trigger_rekey && pending_frame_key.is_none() {
+            // Signed startup can span more cells than a short session's entire
+            // traffic budget. Only count ticks after both adverts are complete.
+            if ready_at.is_none() && pcs_ratchet.peer_bundle().is_some() && outbound_rekeys.is_empty() {
+                ready_at = Some(ticks_emitted);
+                println!("terminal: ACTIVE");
+            }
+            if ready_at.is_none() && start_time.elapsed() >= Duration::from_secs(120) {
+                session_failure = Some("UDP signed peer advertisement timed out");
                 break;
             }
+            let active_ticks = ready_at.map_or(0, |first| ticks_emitted - first);
             if recv_count > 0 && msgs_received >= recv_count && draining.is_none() {
                 draining = Some(drain_ticks);
             }
-            if let Some(rem) = draining {
-                if rem == 0 {
-                    break;
-                }
+            if (count > 0 && active_ticks >= count) || matches!(draining, Some(0)) {
+                quitting = true;
+                stdin_open = false;
+            }
+            let outstanding = !outbound_msgs.is_empty() || pending_frame_key.is_some() || trigger_rekey;
+            if quitting && !outstanding {
+                break;
             }
             if timeout_ms > 0 && start_time.elapsed() >= Duration::from_millis(timeout_ms) {
-                if !outbound_msgs.is_empty() || pending_frame_key.is_some() || trigger_rekey {
+                if outstanding || ready_at.is_none() {
                     session_failure = Some("UDP session timed out with outstanding work");
                 }
                 break;
@@ -4106,8 +4139,9 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identit
                         }
                     }
 
-                    let auto_step_due = rekey_interval > 0 && ticks_emitted > 0
-                        && ticks_emitted.is_multiple_of(rekey_interval) && role == "initiator";
+                    let auto_step_due = !quitting && draining.is_none()
+                        && rekey_interval > 0 && active_ticks > 0
+                        && active_ticks.is_multiple_of(rekey_interval) && role == "initiator";
                     trigger_rekey |= auto_step_due && pending_frame_key.is_none();
                     if role == "initiator" || trigger_rekey {
                         match maybe_queue_cer_or_step(
@@ -4166,7 +4200,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identit
                     } else if let Some(rekey_payload) = outbound_rekeys.pop_front() {
                         pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, &rekey_payload)
                             .unwrap_or_else(|_| fail("build rekey frame failed"))
-                    } else if let Some(payload) = (!trigger_rekey && pending_frame_key.is_none() && !pcs_ratchet.needs_rollover()).then(|| outbound_msgs.pop_front()).flatten() {
+                    } else if let Some(payload) = (ready_at.is_some() && !trigger_rekey && pending_frame_key.is_none() && !pcs_ratchet.needs_rollover()).then(|| outbound_msgs.pop_front()).flatten() {
                         pcs_ratchet.note_transmission(payload.len());
                         let f = pacing::build_data_frame_directed(&current_frame_key, seq, tx_dir, quantum, &payload)
                             .unwrap_or_else(|_| fail("build data frame failed"));
@@ -4228,6 +4262,10 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identit
                         }
                         window.mark(seq2);
                         if ftype == FTYPE_MSG {
+                            if ready_at.is_none() && pcs_ratchet.peer_bundle().is_none() {
+                                session_failure = Some("UDP message before signed peer advertisement");
+                                break;
+                            }
                             if let Err(e) = zt_engine.evaluate_ingress(&zt_peer_id, &pt, true) {
                                 ep.note_auth_drop();
                                 println!("channel: ZERO_TRUST_INGRESS_DROP seq={seq2} {e:?}");
@@ -4369,19 +4407,61 @@ fn is_strategic_mode(args: &[String]) -> bool {
             .unwrap_or(false)
 }
 
-fn validate_production_session(args: &[String]) {
+fn validate_production_session(command: &str, args: &[String]) {
+    if has_flag(args, "--key-file") || has_flag(args, "--key-stdin") {
+        fail("production refuses static session keys via --key-file or --key-stdin");
+    }
     if cfg!(debug_assertions) || cfg!(feature = "lab-surfaces") || has_flag(args, "--lab") {
         fail("production requires a release without lab surfaces");
     }
+    // Validate the whole invocation before parsing individual flags. Otherwise a
+    // misspelled control or a missing operand can silently select a default.
     let mut seen = std::collections::HashSet::new();
-    for arg in args.iter().filter(|s| s.starts_with("--")) {
-        if arg.contains('=') || !seen.insert(arg) {
-            fail("production refuses duplicate or ambiguous session options");
+    let mut options = args.iter();
+    while let Some(arg) = options.next() {
+        let flag = arg.as_str();
+        if !seen.insert(flag) {
+            fail("production refuses duplicate session options");
+        }
+        match flag {
+            "--production" | "--require-mutual-auth" | "--zero-footprint" | "--poisson"
+            | "--headless" | "--stdin" | "--auth-pkcs11" | "--tor" | "--strategic-mode"
+            | "--require-cookie" | "--onion-auth-sk-stdin" => {}
+            "--role" | "--bind" | "--to" | "--transport" | "--callsign" | "--psk-file"
+            | "--auth-pkcs11-label" | "--auth-pkcs11-id" | "--auth-pk-file" | "--peer-auth-pk-file"
+            | "--quantum" | "--interval-ms" | "--timeout-ms" | "--kex-timeout-ms"
+            | "--count" | "--recv-count" | "--drain-ticks" | "--rekey-interval"
+            | "--tactical-profile" | "--profile" | "--tamaraw-l" | "--min-session-cells"
+            | "--pre-cover-ticks" | "--post-cover-ticks" | "--cookie-difficulty"
+            | "--recv-dir" | "--doc" | "--cert-file" | "--ca-file" | "--crl-file"
+            | "--cert" | "--ca" | "--crl" | "--peer-subject" | "--onion-client-auth-pk"
+            | "--onion-auth-sk-file" | "--tor-port" | "--tor-circuits" | "--tor-bridge-bin"
+            | "--tor-bridge-sha384" | "--pt-binary" | "--pt-type" | "--pt-bridge" | "--pt-sha384" => {
+                if options.next().is_none_or(|value| value.trim().is_empty() || value.starts_with("--")
+                    || value.chars().any(char::is_control)) {
+                    fail("production session option requires an unambiguous value");
+                }
+            }
+            _ => fail("unsupported or forbidden production session option"),
         }
     }
-    for flag in ["--msg", "--reply", "--burst-only", "--key-file", "--key-stdin", "--sas", "--rekey-grace-ticks"] {
-        if has_flag(args, flag) {
-            fail("production refuses plaintext arguments, static keys, burst-only mode or session overrides");
+    let transport = get_flag(args, "--transport").map(|t| t.to_ascii_lowercase());
+    let tor = seen.contains("--tor") || transport.as_deref() == Some("tor")
+        || (transport.is_none() && get_flag(args, "--to").is_some_and(|s| s.to_ascii_lowercase().contains(".onion")));
+    let stream = tor || transport.as_deref() == Some("stream");
+    if (command != "node" && (seen.contains("--transport") || tor || seen.contains("--strategic-mode")))
+        || (seen.contains("--tor") && transport.as_deref().is_some_and(|t| t != "tor"))
+        || (seen.contains("--onion-auth-sk-file") && seen.contains("--onion-auth-sk-stdin"))
+        || (!tor && seen.iter().any(|f| f.starts_with("--tor-") || f.starts_with("--pt-") || f.starts_with("--onion-")))
+        || (!stream && ["--doc", "--recv-dir", "--require-cookie", "--cookie-difficulty", "--tamaraw-l",
+            "--min-session-cells", "--pre-cover-ticks", "--post-cover-ticks"].iter().any(|f| seen.contains(f)))
+        || (seen.contains("--profile") && (stream || seen.contains("--tactical-profile")))
+    {
+        fail("production refuses conflicting or inapplicable transport options");
+    }
+    for (short, long) in [("--ca", "--ca-file"), ("--cert", "--cert-file"), ("--crl", "--crl-file")] {
+        if seen.contains(short) && seen.contains(long) {
+            fail("production refuses ambiguous certificate settings");
         }
     }
     for flag in ["--kex-timeout-ms", "--timeout-ms", "--rekey-interval", "--interval-ms"] {
@@ -4430,7 +4510,10 @@ fn cmd_node(args: &[String]) {
         );
         println!("  --tor-bridge-sha384 HEX        Expected 96-hex SHA-384 pin of secure-transmit-tor (or P2P_TOR_BRIDGE_SHA384)");
         println!("  --tor-circuits N               Split Tor cells across N isolated circuits (1..=4, default: 1)");
-        println!("  --kex-timeout-ms MS            Handshake timeout in ms (default 120000 for Tor circuits; 0=infinite)");
+        println!("  --kex-timeout-ms MS            Stream startup budget including accept and signed peer readiness (default 120000)");
+        println!("  --recv-dir PATH                Existing private inbox for received documents (default memory only)");
+        println!("  --auth-pk-file PATH            Independently enrolled local ML-DSA-87 public key");
+        println!("  --production                   Require PKCS#11 signing and --zero-footprint, refuse weaker modes");
         println!("  --pt-binary PATH               Optional pluggable transport binary (lyrebird) behind firewalls");
         println!("  --pt-sha384 HEX                Expected 96-hex SHA-384 pin of --pt-binary (mandatory in production; or P2P_PT_SHA384)");
         println!("  --pt-type TYPE                 Pluggable transport type (webtunnel|obfs4)");
@@ -5370,36 +5453,18 @@ fn queue_stream_dtn_doc(
     src_eid: &str,
     signer: &AuthSigner,
     chunk_size: usize,
-    outbound_docs: &mut std::collections::VecDeque<Vec<u8>>,
+    outbound_docs: &mut DocumentQueue,
 ) -> Result<(String, destroyer_core::doc_transfer::DocTransferMeta, usize), String> {
     let p = std::path::Path::new(doc_path);
-    let fs_meta = std::fs::symlink_metadata(p)
-        .map_err(|e| format!("cannot stat document {doc_path:?}: {e}"))?;
-    if fs_meta.file_type().is_symlink() || !fs_meta.file_type().is_file() {
-        return Err(format!("refusing non-regular or symlink document {doc_path:?}"));
-    }
-    if fs_meta.len() > (MAX_STREAM_DOC_BYTES / 2) as u64 {
-        return Err(format!(
-            "DTN source file exceeds stream BP7AN1 cap ({} > {} bytes)",
-            fs_meta.len(),
-            MAX_STREAM_DOC_BYTES / 2
-        ));
-    }
     let raw_name = p
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| "invalid UTF-8 document filename".to_string())?;
     let out_name = format!("{raw_name}.bp7an1");
-    let safe_name = out_name.len() <= 128
-        && out_name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    if !safe_name {
-        return Err(format!("unsafe DTN document filename {out_name:?}"));
+    if !destroyer_core::doc_transfer::is_safe_doc_filename(&out_name) {
+        return Err("unsafe DTN document filename".into());
     }
-    let raw_bytes = Zeroizing::new(
-        std::fs::read(p).map_err(|e| format!("cannot read document {doc_path:?}: {e}"))?,
-    );
+    let raw_bytes = read_bounded_regular_input(doc_path, "DTN source", MAX_STREAM_DOC_BYTES / 2)?;
     let (bid, bp7an1) = build_anonymous_bp7an1_bytes(
         recipient_ek_path,
         src_eid,
@@ -5415,63 +5480,45 @@ fn queue_stream_dtn_doc(
         ));
     }
     let (meta, wire) = destroyer_core::doc_transfer::package_document(&out_name, &bp7an1);
-    let frags = fragment::fragment(&wire, chunk_size)
-        .map_err(|e| format!("BP7AN1 fragmentation failed: {e}"))?;
-    let frag_count = frags.len();
-    for f in frags {
-        outbound_docs.push_back(f.to_wire());
-    }
+    let frag_count = enqueue_document(wire, chunk_size, outbound_docs)?;
     Ok((bid, meta, frag_count))
 }
 
 const MAX_STREAM_DOC_BYTES: usize = 256 * 1024;
+// DOC: + filename + separators + SHA-384 hex + Base64.
+const MAX_DOC_WIRE: usize = 4 + 128 + 2 + 96 + MAX_STREAM_DOC_BYTES.div_ceil(3) * 4;
+type DocumentQueue = std::collections::VecDeque<Zeroizing<Vec<u8>>>;
+
+fn enqueue_document(wire: Vec<u8>, chunk: usize, queue: &mut DocumentQueue) -> Result<usize, String> {
+    let wire = Zeroizing::new(wire);
+    if wire.len() > MAX_DOC_WIRE || queue.len() + wire.len().div_ceil(chunk) > fragment::MAX_FRAGMENTS {
+        return Err("document queue limit exceeded".into());
+    }
+    let frags = fragment::fragment(&wire, chunk).map_err(|_| "document fragmentation failed")?;
+    let count = frags.len();
+    for mut frag in frags {
+        queue.push_back(Zeroizing::new(frag.to_wire()));
+        frag.data.zeroize();
+    }
+    Ok(count)
+}
 
 fn queue_stream_doc(
     path_str: &str,
     chunk_size: usize,
-    outbound_docs: &mut std::collections::VecDeque<Vec<u8>>,
+    outbound_docs: &mut DocumentQueue,
 ) -> Result<(destroyer_core::doc_transfer::DocTransferMeta, usize), String> {
     let p = std::path::Path::new(path_str);
-    let fs_meta = std::fs::symlink_metadata(p)
-        .map_err(|e| format!("cannot stat document {path_str:?}: {e}"))?;
-    if fs_meta.file_type().is_symlink() || !fs_meta.file_type().is_file() {
-        return Err(format!(
-            "refusing non-regular or symlink document {path_str:?}"
-        ));
-    }
-    if fs_meta.len() > MAX_STREAM_DOC_BYTES as u64 {
-        return Err(format!(
-            "document exceeds stream cap ({} > {MAX_STREAM_DOC_BYTES} bytes)",
-            fs_meta.len()
-        ));
-    }
     let filename = p
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| "invalid UTF-8 document filename".to_string())?;
-    let safe_name = !filename.is_empty()
-        && filename.len() <= 128
-        && filename != "."
-        && filename != ".."
-        && filename
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    if !safe_name {
-        return Err(format!("unsafe document filename {filename:?}"));
+    if !destroyer_core::doc_transfer::is_safe_doc_filename(filename) {
+        return Err("unsafe document filename".into());
     }
-    let bytes = std::fs::read(p).map_err(|e| format!("cannot read document {path_str:?}: {e}"))?;
-    if bytes.len() > MAX_STREAM_DOC_BYTES {
-        return Err(format!(
-            "document exceeds stream cap ({MAX_STREAM_DOC_BYTES} bytes)"
-        ));
-    }
+    let bytes = read_bounded_regular_input(path_str, "document", MAX_STREAM_DOC_BYTES)?;
     let (meta, wire) = destroyer_core::doc_transfer::package_document(filename, &bytes);
-    let frags = fragment::fragment(&wire, chunk_size)
-        .map_err(|e| format!("document fragmentation failed: {e}"))?;
-    let frag_count = frags.len();
-    for f in frags {
-        outbound_docs.push_back(f.to_wire());
-    }
+    let frag_count = enqueue_document(wire, chunk_size, outbound_docs)?;
     Ok((meta, frag_count))
 }
 
@@ -5483,8 +5530,8 @@ fn reassemble_fragment_chunk(
     let frag = fragment::Fragment::from_wire(pt).map_err(|_| ())?;
     let tx_id = frag.tx_id;
     let total = frag.total;
-    if buffers.len() > max_buffers {
-        buffers.clear();
+    if buffers.len() >= max_buffers && !buffers.contains_key(&tx_id) {
+        return Err(());
     }
     let buf = match buffers.entry(tx_id) {
         std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
@@ -5503,42 +5550,37 @@ fn reassemble_fragment_chunk(
     }
 }
 
+/// Ordered streams send a single transaction of each type at a time.
+/// Enforce the wire budget before allocating the full set of slots.
+fn reassemble_stream_payload(
+    buffers: &mut std::collections::HashMap<[u8; 8], fragment::ReassemblyBuffer>,
+    pt: &[u8],
+    chunk: usize,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, ()> {
+    if pt.len() <= fragment::FRAGMENT_HEADER_LEN || pt.len() > chunk + fragment::FRAGMENT_HEADER_LEN {
+        return Err(());
+    }
+    let index = u16::from_be_bytes([pt[8], pt[9]]) as usize;
+    let total = u16::from_be_bytes([pt[10], pt[11]]) as usize;
+    let size = pt.len() - fragment::FRAGMENT_HEADER_LEN;
+    if total > limit.div_ceil(chunk) || (index + 1 < total && size != chunk) || index * chunk + size > limit {
+        return Err(());
+    }
+    reassemble_fragment_chunk(buffers, 1, pt)
+}
+
 fn persist_verified_doc(
     recv_dir: &std::path::Path,
     filename: &str,
     content: &[u8],
-) -> Result<std::path::PathBuf, String> {
-    if let Err(e) = std::fs::symlink_metadata(recv_dir) {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            std::fs::create_dir_all(recv_dir)
-                .map_err(|ce| format!("cannot create recv-dir {:?}: {ce}", recv_dir))?;
-        } else {
-            return Err(format!("cannot stat recv-dir {:?}: {e}", recv_dir));
-        }
-    }
-    let dir_meta = std::fs::symlink_metadata(recv_dir)
-        .map_err(|e| format!("cannot stat recv-dir {:?}: {e}", recv_dir))?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
-        return Err(format!(
-            "refusing symlink or non-directory recv-dir {:?}",
-            recv_dir
-        ));
+) -> Result<std::path::PathBuf, &'static str> {
+    if !destroyer_core::doc_transfer::is_safe_doc_filename(filename) {
+        return Err("unsafe document name");
     }
     let target = recv_dir.join(filename);
-    use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts
-        .open(&target)
-        .map_err(|e| format!("cannot create received document {:?}: {e}", target))?;
-    f.write_all(content)
-        .map_err(|e| format!("failed writing received document {:?}: {e}", target))?;
-    let _ = f.sync_all();
+    let path = target.to_str().ok_or("invalid receive path")?;
+    keystore::write_private_document(path, content).map_err(|_| "private document write refused")?;
     Ok(target)
 }
 
@@ -5655,16 +5697,17 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
 
     let recv_dir: Option<std::path::PathBuf> =
         get_flag(args, "--recv-dir").map(std::path::PathBuf::from);
-    if let Some(ref rd) = recv_dir {
-        if let Ok(m) = std::fs::symlink_metadata(rd) {
-            if m.file_type().is_symlink() || !m.file_type().is_dir() {
-                fail("--recv-dir must be a regular directory (not a symlink)");
-            }
+    if has_flag(args, "--recv-dir") && recv_dir.is_none() {
+        fail("missing --recv-dir path");
+    }
+    if let Some(rd) = &recv_dir {
+        if !std::fs::symlink_metadata(rd).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+            fail("--recv-dir must be an existing, provisioned directory");
         }
     }
 
     let mut outbound_msgs: std::collections::VecDeque<Zeroizing<Vec<u8>>> = std::collections::VecDeque::new();
-    let mut outbound_docs: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut outbound_docs = DocumentQueue::new();
     let max_chunk = shaper::max_payload_for_quantum(quantum)
         .unwrap_or_else(|| fail("invalid quantum overhead"));
     let frag_chunk_size = max_chunk
@@ -5716,173 +5759,196 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         fail("STRATEGIC REFUSAL: --strategic-mode requires --require-cookie anti-DoS gate");
     }
 
-    rt.block_on(async move {
-        let mut bridge_child: Option<tokio::process::Child> = None;
-        let peer_label: String;
-        let mut transport: Box<dyn AsyncDuplex> = if is_tor && role == "initiator" {
-            let to = get_flag(args, "--to")
-                .unwrap_or_else(|| fail("--to <addr>.onion:port required"));
-            peer_label = to.clone();
-            let (stream, child) = spawn_tor_initiator_pipe(
-                args,
-                &to,
-                None,
-                quantum,
-                tor_circuits,
-                kex_timeout_ms,
-                true,
-            )
-            .await
-            .unwrap_or_else(|e| fail(&e));
-            bridge_child = Some(child);
-            Box::new(stream)
-        } else if is_tor {
-            let mut cmd = build_verified_tor_command(args, quantum);
-            if tor_circuits > 1 {
-                cmd.arg("--tor-circuits").arg(tor_circuits.to_string());
-            }
-            let tor_port_str = get_flag(args, "--tor-port").unwrap_or_else(|| "443".to_string());
-            let tor_port: u16 = tor_port_str
-                .parse()
-                .ok()
-                .filter(|&p| p > 0)
-                .unwrap_or_else(|| fail("bad --tor-port: must be 1..=65535"));
-            cmd.arg("--mode").arg("responder").arg("--port").arg(tor_port.to_string());
-            if let Some(ca_pk) = get_flag(args, "--onion-client-auth-pk") {
-                cmd.arg("--client-auth-pk").arg(ca_pk);
-            }
-            if (policy::is_production_env() || !has_flag(args, "--onion-open-descriptor"))
-                && get_flag(args, "--onion-client-auth-pk").is_some()
-            {
-                cmd.arg("--require-restricted-discovery");
-            }
-            peer_label = "ephemeral-onion-peer".to_string();
-            let mut child = cmd
-                .spawn()
-                .unwrap_or_else(|e| fail(&format!("failed spawning tor bridge: {e}")));
-            let stdout = child.stdout.take().unwrap_or_else(|| fail("tor bridge stdout unavailable"));
-            let stdin = child.stdin.take().unwrap_or_else(|| fail("tor bridge stdin unavailable"));
-            let stderr = child.stderr.take().unwrap_or_else(|| fail("tor bridge stderr unavailable"));
-            let mut err_lines = tokio::io::BufReader::new(stderr);
-            use tokio::io::AsyncBufReadExt;
-            let mut line = String::new();
-            let connect_deadline = tokio::time::Instant::now() + Duration::from_millis(kex_timeout_ms);
-            loop {
-                line.clear();
-                let read_res = if kex_timeout_ms > 0 {
-                    match tokio::time::timeout_at(connect_deadline, err_lines.read_line(&mut line)).await {
-                        Ok(r) => r,
-                        Err(_) => {
-                            let _ = child.kill().await;
-                            let _ = child.wait().await;
-                            fail("tor bridge timed out awaiting Tor rendezvous circuit (--kex-timeout-ms)");
+    let result: Result<(), String> = rt.block_on(async move {
+        // A single budget covers accept/connect, cookie, the hybrid KEX and
+        // signed peer readiness. Each phase consumes the remaining time.
+        let startup_deadline = if kex_timeout_ms == 0 {
+            None
+        } else {
+            Some(tokio::time::Instant::now().checked_add(Duration::from_millis(kex_timeout_ms))
+                .ok_or("invalid startup timeout")?)
+        };
+        let establish = async {
+            let mut bridge_child: Option<tokio::process::Child> = None;
+            let peer_label: String;
+            let mut transport: Box<dyn AsyncDuplex> = if is_tor && role == "initiator" {
+                let to = get_flag(args, "--to")
+                    .ok_or("--to <addr>.onion:port required")?;
+                peer_label = to.clone();
+                let (stream, child) = spawn_tor_initiator_pipe(
+                    args,
+                    &to,
+                    None,
+                    quantum,
+                    tor_circuits,
+                    kex_timeout_ms,
+                    true,
+                )
+                .await?;
+                bridge_child = Some(child);
+                Box::new(stream)
+            } else if is_tor {
+                let mut cmd = build_verified_tor_command(args, quantum);
+                if tor_circuits > 1 {
+                    cmd.arg("--tor-circuits").arg(tor_circuits.to_string());
+                }
+                let tor_port_str = get_flag(args, "--tor-port").unwrap_or_else(|| "443".to_string());
+                let tor_port: u16 = tor_port_str
+                    .parse()
+                    .ok()
+                    .filter(|&p| p > 0)
+                    .ok_or("bad --tor-port: must be 1..=65535")?;
+                cmd.arg("--mode").arg("responder").arg("--port").arg(tor_port.to_string());
+                if let Some(ca_pk) = get_flag(args, "--onion-client-auth-pk") {
+                    cmd.arg("--client-auth-pk").arg(ca_pk);
+                }
+                if (policy::is_production_env() || !has_flag(args, "--onion-open-descriptor"))
+                    && get_flag(args, "--onion-client-auth-pk").is_some()
+                {
+                    cmd.arg("--require-restricted-discovery");
+                }
+                peer_label = "ephemeral-onion-peer".to_string();
+                let mut child = cmd
+                    .spawn()
+                    .map_err(|e| format!("failed spawning tor bridge: {e}"))?;
+                let stdout = child.stdout.take().ok_or("tor bridge stdout unavailable")?;
+                let stdin = child.stdin.take().ok_or("tor bridge stdin unavailable")?;
+                let stderr = child.stderr.take().ok_or("tor bridge stderr unavailable")?;
+                let mut err_lines = tokio::io::BufReader::new(stderr);
+                use tokio::io::AsyncBufReadExt;
+                let mut line = String::new();
+                let connect_deadline = tokio::time::Instant::now() + Duration::from_millis(kex_timeout_ms);
+                loop {
+                    line.clear();
+                    let read_res = if kex_timeout_ms > 0 {
+                        match tokio::time::timeout_at(connect_deadline, err_lines.read_line(&mut line)).await {
+                            Ok(r) => r,
+                            Err(_) => {
+                                let _ = child.kill().await;
+                                let _ = child.wait().await;
+                                return Err("tor bridge timed out".to_string());
+                            }
                         }
+                    } else {
+                        err_lines.read_line(&mut line).await
+                    };
+                    match read_res {
+                        Ok(0) => return Err("tor bridge exited before connecting".into()),
+                        Ok(_) => {
+                            let l = line.trim_end();
+                            println!("{}", *display_message(l.as_bytes()));
+                            let _ = std::io::stdout().flush();
+                            if l.starts_with("[CONNECTED]") {
+                                break;
+                            }
+                        }
+                        Err(_) => return Err("tor bridge read failed".into()),
                     }
-                } else {
-                    err_lines.read_line(&mut line).await
-                };
-                match read_res {
-                    Ok(0) => fail("tor bridge exited unexpectedly before connecting"),
-                    Ok(_) => {
-                        let l = line.trim_end();
-                        println!("{l}");
-                        let _ = std::io::stdout().flush();
-                        if l.starts_with("[CONNECTED]") {
+                }
+                tokio::spawn(async move {
+                    let mut tmp = String::new();
+                    while let Ok(n) = err_lines.read_line(&mut tmp).await {
+                        if n == 0 {
                             break;
                         }
+                        tmp.clear();
                     }
-                    Err(e) => fail(&format!("tor bridge stderr read error: {e}")),
-                }
-            }
-            tokio::spawn(async move {
-                let mut tmp = String::new();
-                while let Ok(n) = err_lines.read_line(&mut tmp).await {
-                    if n == 0 {
-                        break;
-                    }
-                    tmp.clear();
-                }
-            });
-            bridge_child = Some(child);
-            Box::new(ChildStream { tx: stdin, rx: stdout })
-        } else if role == "responder" {
-            let bind_str = get_flag(args, "--bind").unwrap_or_else(|| fail("--bind ADDR required for stream responder"));
-            let listener = tokio::net::TcpListener::bind(&bind_str)
-                .await
-                .unwrap_or_else(|e| fail(&format!("stream bind failed ({bind_str}): {e}")));
-            let local = listener.local_addr().unwrap_or_else(|_| fail("local_addr failed"));
-            println!("stream: LISTENING addr={local}");
-            let _ = std::io::stdout().flush();
-            let (sock, remote) = listener
-                .accept()
-                .await
-                .unwrap_or_else(|e| fail(&format!("stream accept failed: {e}")));
-            let _ = sock.set_nodelay(true);
-            peer_label = remote.to_string();
-            Box::new(sock)
-        } else {
-            let to_str = get_flag(args, "--to").unwrap_or_else(|| fail("--to ADDR required for stream initiator"));
-            let sock = tokio::net::TcpStream::connect(&to_str)
-                .await
-                .unwrap_or_else(|e| fail(&format!("stream connect failed ({to_str}): {e}")));
-            let _ = sock.set_nodelay(true);
-            peer_label = to_str;
-            Box::new(sock)
-        };
-
-        let kex_deadline = if kex_timeout_ms > 0 {
-            Some(Duration::from_millis(kex_timeout_ms))
-        } else {
-            None
-        };
-        if require_cookie {
-            if role == "initiator" {
-                stream_transport::stream_cookie_initiator(&mut transport, quantum, kex_deadline)
+                });
+                bridge_child = Some(child);
+                Box::new(ChildStream { tx: stdin, rx: stdout })
+            } else if role == "responder" {
+                let bind_str = get_flag(args, "--bind").ok_or("--bind ADDR required for stream responder")?;
+                let listener = tokio::net::TcpListener::bind(&bind_str)
                     .await
-                    .unwrap_or_else(|e| fail(&format!("pre-KEX cookie challenge failed: {e:?}")));
+                    .map_err(|e| format!("stream bind failed ({bind_str}): {e}"))?;
+                let local = listener.local_addr().map_err(|_| "local_addr failed")?;
+                println!("stream: LISTENING addr={local}");
+                let _ = std::io::stdout().flush();
+                let (sock, remote) = listener
+                    .accept()
+                    .await
+                    .map_err(|e| format!("stream accept failed: {e}"))?;
+                sock.set_nodelay(true).map_err(|_| "could not set TCP_NODELAY")?;
+                peer_label = remote.to_string();
+                Box::new(sock)
             } else {
-                let mut cookie_gate = StatelessCookieGate::new(120, 1024);
-                stream_transport::stream_cookie_responder(
+                let to_str = get_flag(args, "--to").ok_or("--to ADDR required for stream initiator")?;
+                let sock = tokio::net::TcpStream::connect(&to_str)
+                    .await
+                    .map_err(|e| format!("stream connect failed ({to_str}): {e}"))?;
+                sock.set_nodelay(true).map_err(|_| "could not set TCP_NODELAY")?;
+                peer_label = to_str;
+                Box::new(sock)
+            };
+
+            let kex_deadline = if kex_timeout_ms > 0 {
+                Some(Duration::from_millis(kex_timeout_ms))
+            } else {
+                None
+            };
+            if require_cookie {
+                if role == "initiator" {
+                    stream_transport::stream_cookie_initiator(&mut transport, quantum, kex_deadline)
+                        .await
+                        .map_err(|e| format!("pre-KEX cookie challenge failed: {e:?}"))?;
+                } else {
+                    let mut cookie_gate = StatelessCookieGate::new(120, 1024);
+                    stream_transport::stream_cookie_responder(
+                        &mut transport,
+                        &mut cookie_gate,
+                        stream_transport::STREAM_COOKIE_PEER_TAG,
+                        cookie_difficulty,
+                        quantum,
+                        kex_deadline,
+                    )
+                    .await
+                    .map_err(|e| format!("pre-KEX cookie verification rejected: {e:?}"))?;
+                }
+                println!("[COOKIE_GATE] Pre-KEX HMAC-SHA384 PoW verified (difficulty={cookie_difficulty})");
+            }
+            let kex_cfg = stream_transport::PacedKexConfig {
+                quantum,
+                tamaraw_l,
+                cell_interval: Duration::from_millis(interval_ms),
+                poisson: use_poisson,
+                deadline: kex_deadline,
+            };
+            let kex_res = if role == "initiator" {
+                stream_transport::in_stream_kex_paced_initiator_ref(
                     &mut transport,
-                    &mut cookie_gate,
-                    stream_transport::STREAM_COOKIE_PEER_TAG,
-                    cookie_difficulty,
-                    quantum,
-                    kex_deadline,
+                    &signer,
+                    *psk,
+                    &expected_peer_pk,
+                    kex_cfg,
                 )
                 .await
-                .unwrap_or_else(|e| fail(&format!("pre-KEX cookie verification rejected: {e:?}")));
-            }
-            println!("[COOKIE_GATE] Pre-KEX HMAC-SHA384 PoW verified (difficulty={cookie_difficulty})");
-        }
-        let kex_cfg = stream_transport::PacedKexConfig {
-            quantum,
-            tamaraw_l,
-            cell_interval: Duration::from_millis(interval_ms),
-            poisson: use_poisson,
-            deadline: kex_deadline,
+            } else {
+                stream_transport::in_stream_kex_paced_responder_ref(
+                    &mut transport,
+                    &signer,
+                    *psk,
+                    &expected_peer_pk,
+                    kex_cfg,
+                )
+                .await
+            };
+            let keys = kex_res.map_err(|e| format!("in-stream Noise_XXhfs KEX failed: {e}"))?;
+            Ok::<_, String>((transport, bridge_child, peer_label, keys))
         };
-        let kex_res = if role == "initiator" {
-            stream_transport::in_stream_kex_paced_initiator_ref(
-                &mut transport,
-                &signer,
-                *psk,
-                &expected_peer_pk,
-                kex_cfg,
-            )
-            .await
-        } else {
-            stream_transport::in_stream_kex_paced_responder_ref(
-                &mut transport,
-                &signer,
-                *psk,
-                &expected_peer_pk,
-                kex_cfg,
-            )
-            .await
+        let wait_for_startup_deadline = async {
+            match startup_deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(wait_for_startup_deadline);
+        let (transport, mut bridge_child, peer_label, keys) = tokio::select! {
+            biased;
+            _ = tokio::signal::ctrl_c() => return Err("connection cancelled".into()),
+            _ = &mut wait_for_startup_deadline => return Err("stream startup timed out".into()),
+            established = establish => established?,
         };
         drop(psk);
-        let keys = kex_res.unwrap_or_else(|e| fail(&format!("in-stream Noise_XXhfs KEX failed: {e}")));
         enforce_strict_memlock_if_required(&keys.frame_key);
         enforce_strict_memlock_if_required(&keys.ratchet_root);
 
@@ -5902,21 +5968,16 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             std::collections::HashMap::new();
         let mut inbound_doc_buffers: std::collections::HashMap<[u8; 8], fragment::ReassemblyBuffer> =
             std::collections::HashMap::new();
-        queue_advert(&pcs_ratchet, Some(&signer), &mut outbound_rekeys, rekey_chunk_size)
-            .unwrap_or_else(|e| fail(e));
+        queue_advert(&pcs_ratchet, Some(&signer), &mut outbound_rekeys, rekey_chunk_size)?;
 
         let use_stdin = use_stdin && !(is_tor && role == "initiator" && has_flag(args, "--onion-auth-sk-stdin"));
-        let mut stdin_rx = session_input(use_stdin);
+        let mut stdin_rx = session_input(false);
         let mut quitting = false;
 
         let mode_name = if is_tor { "TOR-ONION-STREAM" } else { "DIRECT-STREAM" };
         let mode_suffix = if use_poisson { " (poisson pacing)" } else { "" };
         let mut peer_confirmed = false;
-        let confirm_deadline = if kex_timeout_ms > 0 {
-            Some(Instant::now() + Duration::from_millis(kex_timeout_ms))
-        } else {
-            None
-        };
+        let mut session_ready = false;
         let mut confirm_failure: Option<String> = None;
         let active_banner = format!(
             "stream: ACTIVE mode={mode_name} role={role} callsign={callsign} peer={peer_label} quantum={quantum}B interval={interval_ms}ms tamaraw_l={tamaraw_l} burst_only={burst_only} zero_footprint={zero_footprint} dumps_suppressed={} acg={} sas={}{mode_suffix}",
@@ -5931,12 +5992,13 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         let mut msgs_sent = 0u64;
         let mut msgs_received = 0u64;
         let mut chaff_received = 0u64;
-        let mut auth_drops = 0u64;
+        let auth_drops = 0u64;
         let mut draining: Option<u64> = None;
         let mut post_cover_remaining: Option<u64> = None;
         let mut manual_rekey_queued = false;
         let mut stdin_open = use_stdin;
         let mut rekey_started = None;
+        let mut drain_started = None;
         let mut close_sent = false;
         let mut close_received = false;
         let mut close_deadline = tokio::time::Instant::now();
@@ -5989,18 +6051,15 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             } else {
                 rekey_started = None;
             }
-            if !peer_confirmed {
-                if let Some(deadline) = confirm_deadline {
-                    if Instant::now() >= deadline {
-                        confirm_failure = Some(
-                            "timed out awaiting peer key-confirmation frame (possible PSK or ML-DSA-87 mismatch)".to_string(),
-                        );
-                        break;
-                    }
-                }
+            if !session_ready && peer_confirmed && pcs_ratchet.peer_bundle().is_some() {
+                session_ready = true;
+                stdin_rx = session_input(use_stdin);
+                println!("{active_banner}");
+                let _ = std::io::stdout().flush();
             }
             if !close_sent && session_timeout_ms > 0 && start_time.elapsed() >= Duration::from_millis(session_timeout_ms) {
-                if !peer_confirmed || pending_frame_key.is_some() || manual_rekey_queued
+                if !session_ready || pending_frame_key.is_some() || manual_rekey_queued
+                    || !inbound_rekey_buffers.is_empty() || !inbound_doc_buffers.is_empty()
                     || !outbound_msgs.is_empty() || !outbound_docs.is_empty() {
                     confirm_failure = Some("session timeout before confirmation or drain".to_string());
                     break;
@@ -6012,10 +6071,17 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                 if recv_count > 0 && msgs_received >= recv_count && draining.is_none() {
                     draining = Some(drain_ticks);
                 }
-                let stop_requested = peer_confirmed && wire_cells_emitted > 0 && outbound_msgs.is_empty() && outbound_docs.is_empty()
-                    && !manual_rekey_queued && pending_frame_key.is_none()
-                    && (quitting || (count > 0 && ticks_emitted >= count) || matches!(draining, Some(0)));
-                if stop_requested {
+                if quitting || (count > 0 && ticks_emitted >= count) || matches!(draining, Some(0)) {
+                    quitting = true;
+                    stdin_open = false;
+                    if drain_started.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(120) {
+                        confirm_failure = Some("stream drain timed out with incomplete work".into());
+                        break;
+                    }
+                }
+                if quitting && session_ready && outbound_rekeys.is_empty() && inbound_rekey_buffers.is_empty()
+                    && inbound_doc_buffers.is_empty() && outbound_msgs.is_empty() && outbound_docs.is_empty()
+                    && !manual_rekey_queued && pending_frame_key.is_none() {
                     let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
                     let trailing = align_tamaraw_tail(
                         post_cover_ticks.max(need_window),
@@ -6046,6 +6112,10 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             }
 
             tokio::select! {
+                _ = &mut wait_for_startup_deadline, if !session_ready => {
+                    confirm_failure = Some("stream startup timed out before peer readiness".into());
+                    break;
+                }
                 _ = tokio::time::sleep_until(close_deadline), if close_sent => {
                     confirm_failure = Some("peer did not authenticate shutdown".to_string());
                     break;
@@ -6054,7 +6124,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     zeroized = true;
                     break;
                 }
-                line_opt = stdin_rx.recv(), if peer_confirmed && stdin_open && outbound_msgs.len() < 64 && post_cover_remaining.is_none() => {
+                line_opt = stdin_rx.recv(), if session_ready && stdin_open && outbound_msgs.len() < 64 && post_cover_remaining.is_none() => {
                     if let Some(line) = line_opt {
                         let trimmed = line.trim();
                         if trimmed == "/zeroize" || trimmed == "ZEROIZE" {
@@ -6148,7 +6218,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         continue;
                     }
 
-                    if peer_confirmed {
+                    if session_ready && (!quitting || manual_rekey_queued) {
                         manual_rekey_queued |= pending_frame_key.is_none() && rekey_interval > 0 && ticks_emitted > 0
                             && ticks_emitted.is_multiple_of(rekey_interval) && role == "initiator";
                         if role == "initiator" || manual_rekey_queued {
@@ -6165,7 +6235,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                             }
                         }
                     }
-                    let allow_app_data = peer_confirmed && ticks_emitted >= pre_cover_ticks
+                    let allow_app_data = session_ready && ticks_emitted >= pre_cover_ticks
                         && pending_frame_key.is_none() && !manual_rekey_queued && !pcs_ratchet.needs_rollover();
                     let has_app_data = allow_app_data && (!outbound_msgs.is_empty() || !outbound_docs.is_empty());
                     let action = if peer_confirmed && wire_cells_emitted > 0 {
@@ -6203,7 +6273,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                 pacing::build_data_frame_directed(&current_frame_key, seq, tx_dir, quantum, &p)
                                     .unwrap_or_else(|_| fail("build data frame failed"))
                             } else {
-                                let p = Zeroizing::new(outbound_docs.pop_front().unwrap_or_default());
+                                let p = outbound_docs.pop_front().unwrap_or_default();
                                 pcs_ratchet.note_transmission(p.len());
                                 pacing::build_doc_frame_directed(&current_frame_key, seq, tx_dir, quantum, &p)
                                     .unwrap_or_else(|_| fail("build doc frame failed"))
@@ -6278,8 +6348,10 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                             break;
                         }
                         peer_confirmed = true;
-                        println!("{active_banner}");
-                        let _ = std::io::stdout().flush();
+                    }
+                    if !session_ready && !matches!(ftype, FTYPE_CHAFF | FTYPE_REKEY) {
+                        confirm_failure = Some("data before signed peer advertisement".into());
+                        break;
                     }
                     if matched_pending {
                         if let Some(pfk) = pending_frame_key.take() {
@@ -6291,7 +6363,8 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     window.mark(seq2);
                     if ftype == frame::FTYPE_CLOSE {
                         if !pt.is_empty() || pending_frame_key.is_some() || manual_rekey_queued
-                            || !outbound_msgs.is_empty() || !outbound_docs.is_empty() || !inbound_doc_buffers.is_empty() {
+                            || !outbound_msgs.is_empty() || !outbound_docs.is_empty() || !inbound_doc_buffers.is_empty()
+                            || !inbound_rekey_buffers.is_empty() {
                             confirm_failure = Some("peer closed with incomplete session work".to_string());
                             break;
                         }
@@ -6300,8 +6373,8 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         stdin_open = false;
                     } else if ftype == FTYPE_MSG {
                         if zt_engine.evaluate_ingress(&peer_label, &pt, true).is_err() {
-                            auth_drops += 1;
-                            continue;
+                            confirm_failure = Some("message refused by receive policy".into());
+                            break;
                         }
                         msgs_received += 1;
                         let text = &*display_message(&pt);
@@ -6309,46 +6382,43 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     } else if ftype == FTYPE_CHAFF {
                         chaff_received += 1;
                     } else if ftype == FTYPE_DOC {
-                        match reassemble_fragment_chunk(&mut inbound_doc_buffers, 8, &pt) {
-                            Ok(Some(raw_doc)) => {
-                                match destroyer_core::doc_transfer::unpack_and_verify_document(&raw_doc) {
-                                    Ok((meta, content)) => {
-                                        if zt_engine.evaluate_ingress(&peer_label, &content, true).is_err() {
-                                            auth_drops += 1;
-                                            continue;
-                                        }
-                                        msgs_received += 1;
-                                        let saved_label = if let Some(ref rd) = recv_dir {
-                                            match persist_verified_doc(rd, &meta.filename, &content) {
-                                                Ok(saved_path) => saved_path.display().to_string(),
-                                                Err(e) => {
-                                                    println!("stream: RECV_DOC_SAVE_ERROR file={} err={e}", meta.filename);
-                                                    "save-refused".to_string()
-                                                }
-                                            }
-                                        } else {
-                                            "memory-only".to_string()
-                                        };
-                                        println!(
-                                            "stream: RECV_DOC seq={seq2} file={} size={} sha384={} saved={saved_label}",
-                                            meta.filename, meta.size_bytes, meta.sha384_hex
-                                        );
-                                    }
-                                    Err(_) => {
-                                        let _ = zt_engine.evaluate_ingress(&peer_label, &[], false);
-                                        auth_drops += 1;
-                                    }
-                                }
-                            }
-                            Ok(None) => {}
+                        let raw = match reassemble_stream_payload(&mut inbound_doc_buffers, &pt, frag_chunk_size, MAX_DOC_WIRE) {
+                            Ok(Some(raw)) => Zeroizing::new(raw),
+                            Ok(None) => continue,
                             Err(()) => {
-                                let _ = zt_engine.evaluate_ingress(&peer_label, &[], false);
-                                auth_drops += 1;
+                                confirm_failure = Some("invalid document fragments".into());
+                                break;
                             }
+                        };
+                        let Ok((meta, content)) = destroyer_core::doc_transfer::unpack_and_verify_document(&raw) else {
+                            confirm_failure = Some("document verification failed".into());
+                            break;
+                        };
+                        let content = Zeroizing::new(content);
+                        if content.len() > MAX_STREAM_DOC_BYTES || zt_engine.evaluate_ingress(&peer_label, &content, true).is_err() {
+                            confirm_failure = Some("document refused by receive policy".into());
+                            break;
                         }
+                        let saved = if let Some(rd) = &recv_dir {
+                            if let Err(reason) = persist_verified_doc(rd, &meta.filename, &content) {
+                                confirm_failure = Some(reason.into());
+                                break;
+                            }
+                            "private-file"
+                        } else {
+                            "memory-only"
+                        };
+                        msgs_received += 1;
+                        println!("stream: RECV_DOC seq={seq2} file={} size={} sha384={} saved={saved}",
+                            meta.filename, meta.size_bytes, meta.sha384_hex);
                     } else if ftype == FTYPE_REKEY || ftype == FTYPE_IN_BAND_EPOCH_REKEY {
-                        match reassemble_fragment_chunk(&mut inbound_rekey_buffers, 16, &pt) {
+                        match reassemble_stream_payload(&mut inbound_rekey_buffers, &pt, rekey_chunk_size,
+                            frame::IN_BAND_REKEY_AUTH_PAYLOAD_LEN) {
                             Ok(Some(raw_rekey)) => {
+                                if !session_ready && raw_rekey.first() != Some(&ratchet::REKEY_MSG_SIGNED_ADVERT) {
+                                    confirm_failure = Some("expected a signed initial peer advertisement".into());
+                                    break;
+                                }
                                 if let Err(e) = handle_inbound_rekey_bytes(
                                     &raw_rekey,
                                     &mut pcs_ratchet,
@@ -6370,10 +6440,13 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                             }
                             Ok(None) => {}
                             Err(()) => {
-                                let _ = zt_engine.evaluate_ingress(&peer_label, &[], false);
-                                auth_drops += 1;
+                                confirm_failure = Some("invalid rekey fragments".into());
+                                break;
                             }
                         }
+                    } else {
+                        confirm_failure = Some("unsupported stream frame type".into());
+                        break;
                     }
                 }
             }
@@ -6402,13 +6475,11 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         drop(pcs_ratchet);
         drop(signer);
         drop(outbound_msgs);
-        for payload in &mut outbound_docs {
-            payload.zeroize();
-        }
+        drop(outbound_docs);
         drop(stdin_rx);
 
         if let Some(err_msg) = confirm_failure {
-            fail(&err_msg);
+            return Err(err_msg);
         }
 
         if zeroized || zero_footprint {
@@ -6422,7 +6493,11 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                 "stream: TERMINATED mode={mode_name} ticks={ticks_emitted} sent_msgs={msgs_sent} recv_msgs={msgs_received} recv_chaff={chaff_received} drops={auth_drops}"
             );
         }
+        Ok(())
     });
+    if let Err(message) = result {
+        fail(&message);
+    }
 }
 
 fn require_kex_auth(psk_present: bool) {
@@ -12200,7 +12275,7 @@ fn main() {
         if policy::is_production_env() {
             match args[1].as_str() {
                 "kex-listen" | "kex-connect" => fail("production refuses export of session keys, use node"),
-                "node" | "terminal" | "channel" => validate_production_session(&args[2..]),
+                "node" | "terminal" | "channel" => validate_production_session(&args[1], &args[2..]),
                 _ => {}
             }
         }

@@ -16,7 +16,8 @@ Covers:
   5. Load gate in a FRESH interpreter (subprocess — no in-process module
      mutation): production/TS + below-floor => refused ("production/TS
      load refused"); production/TS + healthy => loads; inconclusive probe
-     fails closed in production and continues LAB-ONLY in lab mode.
+     fails closed in production. POSIX provider preflight rejects an
+     unverifiable or below-floor release even in lab mode.
 """
 from __future__ import annotations
 
@@ -186,11 +187,19 @@ class TestLoadGateFreshInterpreter:
         proc = _run_child(_CHILD_BELOW_FLOOR, strict=True)
         combined = proc.stdout + proc.stderr
         assert proc.returncode != 0, combined
-        assert "production/TS load refused" in combined
+        if os.name == "nt":
+            assert "production/TS load refused" in combined
+        else:
+            assert "failed security verification - loading blocked" in combined
 
     def test_lab_continues_below_floor(self):
         proc = _run_child(_CHILD_BELOW_FLOOR, strict=False)
         combined = proc.stdout + proc.stderr
+        if os.name != "nt":
+            assert proc.returncode != 0, combined
+            assert "failed security verification - loading blocked" in combined
+            assert "FLAG=" not in proc.stdout
+            return
         assert proc.returncode == 0, combined
         assert "FLAG=True" in proc.stdout
         assert "RAW=0.14.1-dev" in proc.stdout
@@ -207,11 +216,19 @@ class TestLoadGateFreshInterpreter:
         proc = _run_child(_CHILD_INCONCLUSIVE, strict=True)
         combined = proc.stdout + proc.stderr
         assert proc.returncode != 0, combined
-        assert "gate failed closed" in combined
+        if os.name == "nt":
+            assert "gate failed closed" in combined
+        else:
+            assert "failed security verification - loading blocked" in combined
 
     def test_lab_continues_inconclusive_probe(self):
         proc = _run_child(_CHILD_INCONCLUSIVE, strict=False)
         combined = proc.stdout + proc.stderr
+        if os.name != "nt":
+            assert proc.returncode != 0, combined
+            assert "failed security verification - loading blocked" in combined
+            assert "FLAG=" not in proc.stdout
+            return
         assert proc.returncode == 0, combined
         assert "FLAG=True" in proc.stdout
         assert "LAB-ONLY" in combined

@@ -13793,6 +13793,7 @@ class SecureP2PChat:
                              kex_port: int = None, peer_kex_port: int = None,
                              role: str = None) -> bool:
         """Execute SecP384r1MLKEM1024 (P-384 + ML-KEM-1024) authenticated KEX via the Rust engine."""
+        _require_legacy_session_allowed()
         if not NATIVE_BIN.exists():
             raise FileNotFoundError(f"Native binary not found at {NATIVE_BIN}")
 
@@ -13869,13 +13870,8 @@ class SecureP2PChat:
         print(f"{BOLD}{MAGENTA}[{name} OOB SAS] Verification Code: [ {self.sas} ]{RESET}")
         print(f"{DIM}[{name}] Key secured at {self.key_path} (mode 0600){RESET}")
 
-        # Initialize Multi-Layer Defense Pipeline from derived session key
-        # In production mode (P2P_PRODUCTION=1), session keys are held strictly in native memory/file
-        # to prevent non-deterministic immutable bytes retention in CPython.
-        if _production():
-            print(f"{GREEN}[{name} PRODUCTION CONTROL-PLANE] Native key boundary active: session key remains isolated at {self.key_path}.{RESET}")
-            return True
-
+        # Recheck after the potentially long child operation.
+        _require_legacy_session_allowed()
         try:
             from unified_secure_pipeline import create_zero_gap_session
             key_hex = Path(self.key_path).read_text().strip()
@@ -13885,7 +13881,8 @@ class SecureP2PChat:
             )
             print(f"{GREEN}[{name} PIPELINE] Multi-Layer Defense Pipeline Armed (Inner Ratchet + Outer AEAD + Pacing){RESET}")
         except Exception as e:
-            print(f"{YELLOW}[{name} PIPELINE NOTICE] Pipeline fallback notice: {e}{RESET}")
+            print(f"{RED}[{name} ERROR] Inner session setup failed. Refusing channel.{RESET}")
+            return False
 
         return True
 
@@ -13896,6 +13893,7 @@ class SecureP2PChat:
                               channel_port: int = None, peer_channel_port: int = None,
                               role: str = None) -> subprocess.Popen:
         """Launch full-duplex continuous paced enclave link with CSPRNG wire camouflage."""
+        _require_legacy_session_allowed()
         if not NATIVE_BIN.exists():
             raise FileNotFoundError(f"Native binary not found at {NATIVE_BIN}")
 
@@ -14255,6 +14253,12 @@ if not NATIVE_BIN.exists():
     NATIVE_BIN = ROOT / "rust_data_plane" / "target" / "debug" / ("secure-transmit.exe" if os.name == "nt" else "secure-transmit")
 
 
+def _require_legacy_session_allowed() -> None:
+    """Legacy split KEX and channel commands persist the session key."""
+    if _production():
+        raise SecurityError("Production refuses disk-based Python sessions. Use the native node command.")
+
+
 def _native_bin_for_mode(lab: bool = False) -> Path:
     """Select the native binary: strictly release (--no-default-features) in production."""
     exe_name = "secure-transmit.exe" if os.name == "nt" else "secure-transmit"
@@ -14504,6 +14508,7 @@ class TacticalP2PNode:
 
     def negotiate_hybrid_kex(self, timeout_sec: int = 25) -> bool:
         """Step 1: Execute SecP384r1MLKEM1024 (P-384 + ML-KEM-1024) authenticated key exchange."""
+        _require_legacy_session_allowed()
         if not NATIVE_BIN.exists():
             raise FileNotFoundError(f"Native binary not found at {NATIVE_BIN}")
 
@@ -14683,12 +14688,7 @@ class TacticalP2PNode:
         print(f"{BOLD}{MAGENTA}[{self.name} OOB SAS] Verification Code: [ {self.sas} ]{RESET}")
         print(f"{DIM}[{self.name}] Key secured at {self.key_path} (mode 0600){RESET}")
 
-        # In strict native-only production mode, operational keys must NOT be retained in Python memory
-        # to eliminate forensic residue and comply with the native-only key boundary (F-03).
-        if _production():
-            print(f"{GREEN}[{self.name} PRODUCTION CONTROL-PLANE] Native key boundary active: session key remains isolated in native storage at {self.key_path}.{RESET}")
-            return True
-
+        _require_legacy_session_allowed()
         try:
             from unified_secure_pipeline import create_zero_gap_session
             key_hex = Path(self.key_path).read_text().strip()
@@ -14708,7 +14708,8 @@ class TacticalP2PNode:
             print(f"{GREEN}[{self.name} PIPELINE] Multi-Layer Defense Pipeline Armed (Inner Ratchet + Outer AEAD + Pacing){RESET}")
         except Exception as e:
             if _production() or not self.lab_mode:
-                print(f"{RED}[{self.name} ERROR] Multi-Layer defense pipeline failed to arm: {e}. Refusing session (fail-closed).{RESET}")
+                self.mutual_auth_established = False
+                print(f"{RED}[{self.name} ERROR] Inner session setup failed. Refusing channel.{RESET}")
                 return False
             print(f"{YELLOW}[{self.name} PIPELINE NOTICE] Pipeline optional fallback (lab mode only): {e}{RESET}")
 
@@ -14718,6 +14719,7 @@ class TacticalP2PNode:
                               interactive: bool = False, initial_msgs: list = None,
                               auto_reply: str = None, recv_count: int = 0) -> subprocess.Popen:
         """Step 2: Launch full-duplex continuous paced enclave link with CSPRNG wire camouflage."""
+        _require_legacy_session_allowed()
         print(f"\n{BOLD}[{self.name}]{RESET} {CYAN}[PHASE 2] Activating Full-Duplex Hardware-Paced Channel...{RESET}")
         bind_chan = _format_endpoint(self.bind_addr, self.channel_port)
         peer_chan = _format_endpoint(self.peer_addr, self.peer_channel_port)

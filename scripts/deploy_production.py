@@ -302,8 +302,9 @@ class ProductionDeployer:
                              "launch_two_terminals_ipv6.bat"})
             required.update(f"rust_data_plane/src/{module}.rs" for module in (
                 "ratchet", "frame", "aead", "stream_transport", "pacing", "kem", "handshake",
-                "memlock", "keystore",
+                "memlock", "keystore", "fragment", "doc_transfer",
             ))
+            required.update({"rust_data_plane/Cargo.toml", "rust_data_plane/Cargo.lock"})
             required.update(f"{prefix}_{station}.bat"
                             for prefix in ("start_native_terminal", "start_tactical", "start_terminal")
                             for station in ("alpha", "bravo"))
@@ -319,7 +320,7 @@ class ProductionDeployer:
                 raw = fp.read_bytes()
                 # Git checks out source text with platform-specific line endings.
                 # Executables below always require exact byte-for-byte pins.
-                if fp.suffix in {".py", ".rs", ".bat", ".ps1"}:
+                if fp.suffix in {".py", ".rs", ".bat", ".ps1", ".toml", ".lock"}:
                     raw = raw.replace(b"\r\n", b"\n")
                 matched = (
                     len(raw) == spec.get("size_bytes")

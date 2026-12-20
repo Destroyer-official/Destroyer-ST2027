@@ -1005,7 +1005,8 @@ class TestRustStandaloneBinary(unittest.TestCase):
                  "--role", "responder", "--interval-ms", "15", "--quantum", "1232",
                  "--rekey-interval", "8",
                  "--reply", "CONFIRMED_PCS_RESPONSE",
-                 "--count", "45", "--timeout-ms", "8000"],
+                 # Responder starts first. Keep it available for the final confirmation.
+                 "--count", "120", "--timeout-ms", "8000"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
             )
             time.sleep(0.15)
@@ -1307,9 +1308,9 @@ class TestRustStandaloneBinary(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"Zeroize failed:\nOUT: {stdout}\nERR: {stderr}")
 
             self.assertIn("OPERATOR EMERGENCY ZEROIZATION INITIATED", stdout)
-            self.assertIn("ZEROIZE COMPLETE", stdout)
+            self.assertIn("ZEROIZE requested. Closing session.", stdout)
 
-            # Verify NIST SP 800-88 purge: files must be wiped and unlinked
+            # Verify unlinking. This cannot establish physical media erasure.
             self.assertFalse(os.path.exists(keyfile), "Keyfile must be purged from disk")
             self.assertFalse(os.path.exists(state_file), "State file must be purged from disk")
 

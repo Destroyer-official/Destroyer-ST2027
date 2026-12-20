@@ -78,7 +78,7 @@ def lab(tmp_path):
     work.mkdir()
     peers = []
 
-    def start(role, transport, addr, to, wrong=None, terminal=False):
+    def start(role, transport, addr, to, wrong=None, terminal=False, extra=()):
         local, peer = ("a", "b") if role == "responder" else ("b", "a")
         args = ["node", "--transport", transport, "--role", role,
                 "--interval-ms", "5", "--quantum", "496" if transport == "stream" else "512",
@@ -92,6 +92,7 @@ def lab(tmp_path):
             args += ["--bind", addr]
         if to:
             args += ["--to", to]
+        args.extend(extra)
         p = Station(work, env, args)
         peers.append(p)
         return p
@@ -102,7 +103,7 @@ def lab(tmp_path):
     assert list(work.iterdir()) == []
 
 
-def pair(start, transport, wrong=None, terminal=False):
+def pair(start, transport, wrong=None, terminal=False, udp_args=()):
     if transport == "stream":
         a = start("responder", transport, "127.0.0.1:0", None, terminal=terminal)
         addr = a.until("LISTENING addr=").split("addr=")[1].split()[0]
@@ -111,9 +112,9 @@ def pair(start, transport, wrong=None, terminal=False):
         sa.bind(("127.0.0.1", 0))
         sb.bind(("127.0.0.1", 0))
         aa, ab = [f"127.0.0.1:{s.getsockname()[1]}" for s in (sa, sb)]
-    a = start("responder", transport, aa, ab, terminal=terminal)
+    a = start("responder", transport, aa, ab, terminal=terminal, extra=udp_args)
     time.sleep(.5)
-    return a, start("initiator", transport, ab, aa, wrong, terminal)
+    return a, start("initiator", transport, ab, aa, wrong, terminal, extra=udp_args)
 
 
 @pytest.mark.parametrize("transport", ["udp", "stream"])
@@ -122,6 +123,8 @@ def test_authenticated_lifecycle(lab, transport, terminal):
     a, b = pair(lab[0], transport, terminal=terminal)
     for peer in (a, b):
         peer.until("PEER_ADVERT_STORED epoch=0")
+        if transport == "stream":
+            peer.until("stream: ACTIVE")
     a.send("before-switch")
     b.until("before-switch")
     b.send("/rekey")
@@ -175,6 +178,11 @@ def test_production_refuses_before_network_or_writes(lab):
                  ["send-file", "--key-file", "missing"], ["recv-file", "--key-stdin"],
                  ["diode-send"], ["diode-recv"], ["stream-chaff"], ["terminal", "--sas", "fake"],
                  ["node", "--msg", "no-plaintext"], ["node", "--lab"],
+                 ["node", "--auth-pkcs11-label", "test", "--typo"],
+                 ["node", "--auth-pkcs11-label", "test", "--psk-file", "--require-mutual-auth"],
+                 ["node", "--auth-pkcs11-label", "test", "--transport", "stream", "--tor"],
+                 ["node", "--auth-pkcs11-label", "test", "--transport", "udp", "--recv-dir", "out"],
+                 ["node", "--auth-pkcs11-label", "test", "--ca", "one", "--ca-file", "two"],
                  ["node", "--burst-only"], ["node", "--rekey-interval", "0"],
                  ["node", "--role", "initiator", "--role", "responder"],
                  ["terminal", "--state", "state"], ["channel", "--auth-tpm-sealed", "key"]):
@@ -201,3 +209,81 @@ def test_emergency_exit_does_not_wait_for_peer(lab):
     b.send("/zeroize")
     assert "ZEROIZE_AND_TERMINATED" in b.finish()
     assert "AUTHENTICATED_CLOSE" not in a.finish(False)
+
+@pytest.mark.parametrize("stalled_peer", [False, True])
+def test_startup_deadline_covers_accept_and_stalled_handshake(lab, stalled_peer):
+    start, _, _ = lab
+    a = start("responder", "stream", "127.0.0.1:0", None, extra=["--kex-timeout-ms", "1000"])
+    endpoint = a.until("LISTENING addr=").split("addr=")[1].split()[0]
+    with socket.socket() as peer:
+        if stalled_peer:
+            host, port = endpoint.rsplit(":", 1)
+            peer.connect((host, int(port)))
+        log = a.finish(False)
+    assert "timed out" in log or "KEX failed" in log
+    assert "ACTIVE" not in log and "EMIT_MSG" not in log
+
+
+def test_unprovisioned_document_directory_refused_before_listening(lab, tmp_path):
+    start, _, _ = lab
+    directory = tmp_path / "not-provisioned"
+    a = start("responder", "stream", "127.0.0.1:0", None, extra=["--recv-dir", str(directory)])
+    log = a.finish(False)
+    assert "--recv-dir" in log and "LISTENING" not in log
+    assert not directory.exists()
+
+
+@pytest.mark.parametrize("collision", [True, False])
+def test_document_commit_or_abort(lab, tmp_path, collision):
+    start, _, _ = lab
+    directory = tmp_path / "inbox"
+    directory.mkdir(mode=0o700)
+    source = tmp_path / "binary.dat"
+    source.write_bytes(bytes(range(256)) * 9 + b"\x00")
+    dest = directory / source.name
+    if collision:
+        dest.write_bytes(b"keep-original")
+    a = start("responder", "stream", "127.0.0.1:0", None, extra=["--recv-dir", str(directory)])
+    endpoint = a.until("LISTENING addr=").split("addr=")[1].split()[0]
+    b = start("initiator", "stream", None, endpoint)
+    b.until("stream: ACTIVE")
+    b.send("/doc " + str(source))
+    b.send("/quit")
+    output = a.finish(not collision)
+    other = b.finish(not collision)
+    assert list(directory.iterdir()) == [dest]
+    if collision:
+        assert dest.read_bytes() == b"keep-original"
+        assert "private document write refused" in output
+        assert "RECV_DOC" not in output
+        assert "AUTHENTICATED_CLOSE" not in output + other
+    else:
+        assert dest.read_bytes() == source.read_bytes()
+        assert "RECV_DOC" in output and "saved=private-file" in output
+        assert "AUTHENTICATED_CLOSE" in output and "AUTHENTICATED_CLOSE" in other
+        if os.name != "nt":
+            assert dest.stat().st_mode & 0o077 == 0
+
+
+def test_fresh_sessions_do_not_reuse_sas(lab):
+    codes = []
+    for _ in range(2):
+        a, b = pair(lab[0], "stream")
+        left, right = (p.until("stream: ACTIVE").split("sas=")[1].split()[0] for p in (a, b))
+        assert left == right
+        codes.append(left)
+        b.send("/quit")
+        a.finish()
+        b.finish()
+    assert codes[0] != codes[1]
+
+
+def test_short_udp_session_counts_only_after_signed_startup(lab):
+    # At 512 bytes, each signed advert alone needs more than twelve cells.
+    a, b = pair(lab[0], "udp", udp_args=("--count", "12"))
+    b.send("short-session")
+    a.until("short-session")
+    for peer in (a, b):
+        output = peer.finish()
+        assert output.index("PEER_ADVERT_STORED epoch=0") < output.index("channel: ACTIVE")
+        assert "TERMINATED" in output

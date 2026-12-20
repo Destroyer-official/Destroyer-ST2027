@@ -199,7 +199,7 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
                     actual["sha3_512"] == exp["sha3_512"] and
                     actual["size_bytes"] == exp["size_bytes"]
                 )
-                if not match and fpath.suffix in (".rs", ".py", ".md", ".json", ".txt", ".bat", ".ps1"):
+                if not match and fpath.suffix in (".rs", ".py", ".md", ".json", ".txt", ".bat", ".ps1", ".toml", ".lock"):
                     raw = fpath.read_bytes()
                     raw_lf = raw.replace(b"\r\n", b"\n")
                     raw_crlf = raw_lf.replace(b"\n", b"\r\n")
