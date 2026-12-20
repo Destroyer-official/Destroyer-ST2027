@@ -227,6 +227,22 @@ jobs:
           python -m pip install --upgrade pip
           pip install --require-hashes -r requirements.txt
 
+      - name: Build and pin the Linux self-test provider before Python import
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$(mktemp -d "$RUNNER_TEMP/oqs.XXXXXXXX")"
+          pin=5a1a854b0dc9f2141bdc771c555ee60c37950183
+          git clone --no-checkout --depth 1 --branch 0.16.0 https://github.com/open-quantum-safe/liboqs.git "$src"
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          git -C "$src" checkout --detach "$pin"
+          cmake -S "$src" -B "$src/build" -DBUILD_SHARED_LIBS=ON -DOQS_BUILD_ONLY_LIB=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$src/build" --parallel "$(nproc)"
+          test ! -e liboqs.so && test ! -L liboqs.so || exit 1
+          install -m 0555 "$src/build/lib/liboqs.so" liboqs.so
+          digest="$(sha384sum liboqs.so | cut -d ' ' -f 1)"
+          echo "P2P_OQS_POSIX_SHA384=$digest" >> "$GITHUB_ENV"
+
       - name: CNSA 2.0 Algorithm Purity & Cryptographic Selftests
         run: |
           python -c "from crypto_selftest import ensure_selftests; from cnsa_purity import ensure_purity_cached; ensure_selftests(); ensure_purity_cached(); print('CNSA 2.0 KATs and algorithm purity verified')"
@@ -244,63 +260,15 @@ jobs:
         run: |
           python scripts/sign_boot_config.py --help
 
-      - name: LibOQS version pin check (>=0.16.0, SKIP when native lib absent)
+      - name: Require the verified native liboqs release and version floor
         run: |
-          python -c "
-          import ctypes, json, re, sys
+          python - <<'PY'
           from pathlib import Path
-          MIN=(0,16,0)
-          def parse(v):
-              m=re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', (v or '').strip())
-              return tuple(int(x) for x in m.groups()) if m else None
-          # 1) Try native OQS_version() from any candidate lib (CI-safe: SKIP if absent).
-          cands=[Path('oqs.dll'), Path('liboqs.so'), Path('liboqs.dll'),
-                 Path('/usr/local/lib/liboqs.so'), Path('/usr/lib/liboqs.so'),
-                 Path('/usr/lib/x86_64-linux-gnu/liboqs.so')]
-          ver=None; src=None
-          for c in cands:
-              try:
-                  if c.is_file():
-                      lib=ctypes.CDLL(str(c))
-                      if hasattr(lib, 'OQS_version'):
-                          lib.OQS_version.restype=ctypes.c_char_p
-                          ver=(lib.OQS_version() or b'').decode(errors='replace'); src=str(c)
-                          break
-              except Exception:
-                  continue
-          if ver:
-              got=parse(ver)
-              print(f'liboqs native version via {src}: {ver} (parsed={got}, floor=0.16.0)')
-              if got is None or got < MIN:
-                  print(f'FAIL: liboqs {ver!r} is not an official release >= floor 0.16.0', file=sys.stderr); sys.exit(1)
-              print('PASS: liboqs native version >= 0.16.0'); sys.exit(0)
-          # 2) No native lib on this runner (expected on ubuntu-latest for Windows oqs.dll):
-          #    fall back to SBOM / verifier floor check, else SKIP — never fail when tool missing.
-          try:
-              cdx=json.loads(Path('compliance_reports/cyclonedx_sbom.json').read_text(encoding='utf-8'))
-              for comp in cdx.get('components', []):
-                  if str(comp.get('name','')).lower() in ('oqs','oqs.dll','liboqs'):
-                      v=str(comp.get('version','')); got=parse(v)
-                      print(f'SBOM liboqs pin: {v} (parsed={got}, floor=0.16.0)')
-                      if got is None or got < MIN:
-                          print(f'FAIL: SBOM liboqs pin {v!r} is not an official release >= floor 0.16.0', file=sys.stderr); sys.exit(1)
-                      print('PASS: SBOM liboqs pin >= 0.16.0 (native lib absent on this runner; see docs/liboqs_pin.md)'); sys.exit(0)
-          except SystemExit:
-              raise
-          except Exception as e:
-              print(f'SBOM fallback unavailable ({e}); trying verifier floor')
-          try:
-              from dependency_security_verifier import DependencySecurityVerifier
-              floor=DependencySecurityVerifier().critical_dependencies.get('oqs.dll', {}).get('min_version','0.16.0')
-              got=parse(str(floor))
-              print(f'verifier floor for oqs.dll: {floor}')
-              assert got is not None and got >= MIN, f'verifier floor {floor} < 0.16.0'
-              print('PASS: verifier floor >= 0.16.0 (native lib absent on this runner; SKIP native assert)'); sys.exit(0)
-          except SystemExit:
-              raise
-          except Exception as e:
-              print(f'FAIL: liboqs native lib/pin verification missing or failed ({e})', file=sys.stderr); sys.exit(1)
-          "
+          from liboqs_wrapper import LIBOQS_DLL_PATH, LIBOQS_BELOW_FLOOR, LIBOQS_NATIVE_VERSION
+          if LIBOQS_DLL_PATH != Path("liboqs.so").resolve() or LIBOQS_BELOW_FLOOR or not LIBOQS_NATIVE_VERSION:
+              raise SystemExit("Pinned liboqs provider or release version check failed")
+          print("Verified native liboqs", LIBOQS_NATIVE_VERSION)
+          PY
 
       - name: Set up Rust Toolchain & Fetch Pinned Crates (for Orchestrator Doubles / DudeCT)
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable
