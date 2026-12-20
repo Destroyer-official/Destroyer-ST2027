@@ -30,11 +30,12 @@ Paired launchers use `P2P_ALPHA_` and `P2P_BRAVO_` prefixes for the station sett
 
 ## Software evidence
 
-Windows x86-64, locked offline MSVC release with no default features. The local executable SHA-256 was `c996ade083780bbd0de6f76e767e022a219abc6b34f3e407ed991adc8f0837c4`. This identifies the test artifact only. Never use a test hash as a trusted deployment credential.
+Windows x86-64, locked offline MSVC release with no default features. The local executable SHA-256 was `ba3e1d772112c03ce8011c2079bd409624c552fc914287df5153ee1bcbcba590`. This identifies the test artifact only. Never use a test hash as a trusted deployment credential.
 
 - The release CLI built and passed Clippy with warnings denied. The release self-test passed. The selected library run passed 183 tests with 133 outside the selection. Dependency policy checks passed for all four Rust manifests.
-- The Windows startup, custody and regression run passed 308 tests. Two Linux NV tests were skipped. The POSIX verification test used an inert file and mocked loader.
+- The Windows startup, custody and regression run passed 309 tests. Two Linux NV tests were skipped. The POSIX verification test used an inert file and mocked loader.
 - All 34 selected session and transport tests passed. These used software keys and local loopback. They covered two key rotations per interactive and headless session on UDP and direct streams, interruption, controlled shutdown, incorrect PSKs and pins, stalled startup, fresh sessions, short UDP sessions, document transfer and collision handling, wire sizes, cookies and refusal of missing Tor prerequisites.
+- In a separate Windows lab build, eight channel and terminal tests passed. Seven selected certificate tests passed with software identities, including rejection of untrusted certificates and termination after peer revocation. These checks excluded the hardware counter and Python extension cases.
 - [Earlier custody checks](native-custody-verification.md) and the [acceptance register](stage9/current.csv) are historical. The missing original evidence and unresolved cases V04, V05, V08, V11, V13 and V15 still block release. No live hardware signing, public Tor connection, physical recovery, release signing or independent authorization was performed.
 
 Repeat the session suite after building the CLI in the default release output directory. Use an isolated test account without live credentials.

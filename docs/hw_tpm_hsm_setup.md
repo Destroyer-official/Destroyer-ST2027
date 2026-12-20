@@ -117,8 +117,10 @@ Provider labels never claim hardware on fallback paths
   `read_ek_evidence_windows` (`Get-TpmEndorsementKeyInfo`, evidence only).
 - Linux: `_read_linux_pcr_sysfs` (no exec; before `tpm2_pcrread`),
   `read_ek_certificate_linux` (`tpm2_nvread 0x01c00002`, offline only),
-  `store/retrieve_key_kernel_keyring` (TPM-sealed trusted keys; fails
-  honest when root/TPM/`CONFIG_TRUSTED_KEYS` missing — never mislabeled).
+  and a diagnostic keyring probe. The plaintext trusted-key helpers refuse
+  storage and retrieval. [Linux trusted keys](https://docs.kernel.org/security/keys/trusted-encrypted.html)
+  expose sealed blobs to applications. A session keyring listing alone cannot
+  establish TPM custody.
 - Sealing honesty: `seal_secret_to_pcrs` = `software-pcr-bound`
   envelope; `seal_secret_tpm2_tools` = `tpm2-tools-sealed` (real PCR
   policy object; secret ≤128 bytes, i.e. seal DEKs).

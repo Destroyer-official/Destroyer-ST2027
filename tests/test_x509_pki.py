@@ -661,7 +661,10 @@ class TestAutomatedPostQuantumPki(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=str(REPO_ROOT),
         )
         try:
-            term_out, _ = term_proc.communicate(timeout=12)
+            # communicate() closes stdin, which requests an orderly exit.
+            # Keep the operator pipe open until revocation ends the session.
+            term_proc.wait(timeout=10)
+            term_out, _ = term_proc.communicate(timeout=2)
             elapsed = time.monotonic() - t_start
             self.assertEqual(term_proc.returncode, 0, term_out)
             self.assertIn("ATTESTATION_EVIDENCE_VALID", term_out)
