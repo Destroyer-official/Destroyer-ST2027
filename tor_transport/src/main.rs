@@ -1239,7 +1239,7 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
     let mut accepted = None;
     while let Some(req) = stream_reqs.next().await {
         match req.request() {
-            IncomingStreamRequest::Begin(begin) if begin.port() == port => {
+            IncomingStreamRequest::Begin(begin) if begin.port().get() == port => {
                 let ds = req
                     .accept(Connected::new_empty())
                     .await
@@ -1280,7 +1280,7 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
                     continue;
                 }
                 match req.request() {
-                    IncomingStreamRequest::Begin(begin) if begin.port() == port => {
+                    IncomingStreamRequest::Begin(begin) if begin.port().get() == port => {
                         let Ok(ds) = req.accept(Connected::new_empty()).await else {
                             continue;
                         };
@@ -1311,7 +1311,7 @@ async fn run_multi_responder(args: &[String], work: &VolatileWorkDir) -> Result<
         let mut stream_reqs = Box::pin(tor_hsservice::handle_rend_requests(rend_requests));
         while let Some(req) = stream_reqs.next().await {
             match req.request() {
-                IncomingStreamRequest::Begin(begin) if begin.port() == port => {
+                IncomingStreamRequest::Begin(begin) if begin.port().get() == port => {
                     let Ok(ds) = req.accept(Connected::new_empty()).await else {
                         continue;
                     };

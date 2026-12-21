@@ -2,12 +2,15 @@ param(
     [Parameter(Mandatory)][ValidateSet('alpha','bravo')][string]$Station,
     [switch]$Pair,
     [switch]$IPv6,
+    [switch]$DeveloperSoftware,
     [switch]$Preflight
 )
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
-$env:P2P_PRODUCTION = '1'
-$env:SECURE_P2P_PRODUCTION = '1'
+if (!$DeveloperSoftware) {
+    $env:P2P_PRODUCTION = '1'
+    $env:SECURE_P2P_PRODUCTION = '1'
+}
 
 function Read-StationSetting([string]$Name) {
     $value = [Environment]::GetEnvironmentVariable("P2P_"+$Station.ToUpperInvariant()+"_"+$Name)
@@ -17,15 +20,18 @@ function Read-StationSetting([string]$Name) {
 }
 
 function Assert-StationFile([string]$Path) {
-    if (!$Path -or ![IO.Path]::IsPathRooted($Path) -or !(Test-Path -LiteralPath $Path -PathType Leaf)) {
+    if (!$Path -or $Path -notmatch '^[A-Za-z]:\\' -or !(Test-Path -LiteralPath $Path -PathType Leaf)) {
         throw 'Missing provisioned file or absolute path'
     }
-    if ((Get-Item -LiteralPath $Path).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        throw 'Refusing redirected file'
+    $item = Get-Item -Force -LiteralPath $Path
+    while ($item) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Refusing redirected file' }
+        if ($item.PSIsContainer) { $item = $item.Parent } else { $item = $item.Directory }
     }
 }
 
 $stream = $null
+$driver = $null
 try {
     $binary = Join-Path $PWD 'rust_data_plane\target\release\secure-transmit.exe'
     Assert-StationFile $binary
@@ -45,12 +51,40 @@ try {
     $peer = Read-StationSetting PEER_AUTH_PK_FILE
     $local = Read-StationSetting AUTH_PK_FILE
     $label = Read-StationSetting AUTH_PKCS11_LABEL
-    $env:P2P_HSM_PIN_FILE = Read-StationSetting HSM_PIN_FILE
-    foreach ($path in @($psk, $peer, $local, $env:P2P_HSM_PIN_FILE, $env:P2P_PKCS11_MODULE)) {
-        Assert-StationFile $path
-    }
-    if (!$label -or $env:P2P_HSM_PIN -or $env:P2P_PKCS11_SHA384 -notmatch '\A[a-fA-F0-9]{96}\z') {
-        throw 'Missing hardware settings or forbidden PIN'
+    foreach ($path in @($psk, $peer, $local)) { Assert-StationFile $path }
+    if ($DeveloperSoftware) {
+        foreach ($name in @('P2P_PRODUCTION','SECURE_P2P_PRODUCTION','P2P_TS_MODE',
+                             'P2P_REQUIRE_HARDWARE','P2P_HARDWARE_STRICT')) {
+            $setting = [Environment]::GetEnvironmentVariable($name)
+            if ($setting -and $setting.Trim() -notmatch '^(0|false|no|off)$') { throw 'Strict policy active' }
+        }
+        foreach ($name in @('AUTH_PKCS11_LABEL','AUTH_PKCS11_ID','AUTH_TPM_SEALED','HSM_PIN_FILE',
+                             'HSM_PIN','HSM_PUBLIC_KEY_FILE','PKCS11_MODULE','PKCS11_SHA384',
+                             'LAB_MODE','ALLOW_UNLOCKED_MEM')) {
+            if ((Read-StationSetting $name) -or [Environment]::GetEnvironmentVariable("P2P_"+$name)) {
+                throw 'Conflicting hardware or lab configuration'
+            }
+        }
+        if ($env:ST2027_LAB_MODE) { throw 'Conflicting lab configuration' }
+        $seed = Read-StationSetting AUTH_SK_FILE
+        Assert-StationFile $seed
+        if ($seed -eq $psk) { throw 'Independent credentials required' }
+        $provider = @('--developer-session','--auth-sk-file',$seed)
+        [Console]::Error.WriteLine('DEVELOPMENT ONLY. Software identity. No hardware custody.')
+    } else {
+        $env:P2P_HSM_PIN_FILE = Read-StationSetting HSM_PIN_FILE
+        Assert-StationFile $env:P2P_HSM_PIN_FILE
+        Assert-StationFile $env:P2P_PKCS11_MODULE
+        if (!$label -or $env:P2P_HSM_PIN -or $env:P2P_PKCS11_SHA384 -notmatch '\A[a-fA-F0-9]{96}\z') {
+            throw 'Missing hardware settings or forbidden PIN'
+        }
+        $driver = [IO.File]::OpenRead($env:P2P_PKCS11_MODULE)
+        $sha = [Security.Cryptography.SHA384]::Create()
+        try {
+            $digest = [BitConverter]::ToString($sha.ComputeHash($driver)).Replace('-', '')
+        } finally { $sha.Dispose() }
+        if ($digest -ne $env:P2P_PKCS11_SHA384) { throw 'Driver identity not confirmed' }
+        $provider = @('--production','--auth-pkcs11-label',$label)
     }
     foreach ($path in @($peer, $local)) {
         if ((Get-Item -LiteralPath $path).Length -gt 5186 -or
@@ -62,9 +96,9 @@ try {
         throw 'Station identities must be distinct'
     }
 
-    $options = @('node','--production','--transport','stream','--zero-footprint',
+    $options = @('node','--require-cookie','--transport','stream','--zero-footprint',
                  '--require-mutual-auth','--psk-file',$psk,'--peer-auth-pk-file',$peer,
-                 '--auth-pkcs11-label',$label,'--auth-pk-file',$local,'--callsign',$Station)
+                 '--auth-pk-file',$local,'--callsign',$Station) + $provider
     if ($Station -eq 'alpha') {
         $endpoint = Read-StationSetting BIND_ENDPOINT
         $options += @('--role','responder','--bind')
@@ -84,5 +118,6 @@ try {
     [Console]::Error.WriteLine("Station $Station refused. Check release digest, endpoint, provisioned files and hardware settings.")
     exit 2
 } finally {
+    if ($driver) { $driver.Dispose() }
     if ($stream) { $stream.Dispose() }
 }

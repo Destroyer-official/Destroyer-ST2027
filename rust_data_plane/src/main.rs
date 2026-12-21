@@ -317,6 +317,7 @@ fn load_auth_signing_key(path: &str) -> Mldsa87SigningKey {
     let guard = keystore::read_key_file(path).unwrap_or_else(|_| {
         fail("auth signing-key file unreadable or permission-hardening failed")
     });
+    enforce_strict_memlock_if_required(&guard);
     let mut seed = [0u8; 32];
     seed.copy_from_slice(guard.as_bytes());
     let (sk, _vk) = Mldsa87SigningKey::from_seed(&seed);
@@ -1056,7 +1057,8 @@ fn cmd_keygen(args: &[String]) {
     let hex = Zeroizing::new(hex_of(&*k));
     drop(k);
     if let Some(out) = get_flag(args, "--out") {
-        write_key_file(&out, &hex);
+        keystore::write_secret_hex_file_exclusive(&out, &hex, 64)
+            .unwrap_or_else(|_| fail("keygen requires a new private output file"));
     } else {
         print!("{}", *hex);
     }
@@ -1096,18 +1098,27 @@ fn cmd_auth_keygen(args: &[String]) {
     let out_sk = get_flag(args, "--out-sk").unwrap_or_else(|| fail("missing --out-sk PATH"));
     let out_pk = get_flag(args, "--out-pk").unwrap_or_else(|| fail("missing --out-pk PATH"));
 
-    let mut seed = [0u8; 32];
-    if getrandom::fill(&mut seed).is_err() {
+    if out_sk == out_pk || std::fs::symlink_metadata(&out_pk).is_ok() {
+        fail("auth-keygen requires separate, new output files");
+    }
+    if !os_hardening::harden_process(true).dumps_suppressed {
+        fail("cannot suppress crash dumps during identity generation");
+    }
+    let mut seed = Zeroizing::new([0u8; 32]);
+    if getrandom::fill(&mut *seed).is_err() {
         fail("OS RNG unavailable");
     }
-    let (_sk, vk) = Mldsa87SigningKey::from_seed(&seed);
-    let seed_hex = Zeroizing::new(hex_of(&seed));
-    seed.zeroize();
-    write_key_file(&out_sk, &seed_hex);
-
-    let vk_bytes = vk.to_bytes();
-    let vk_hex = hex_of(&vk_bytes);
-    std::fs::write(&out_pk, vk_hex.as_bytes()).unwrap_or_else(|_| fail("pk out unwritable"));
+    let (sk, vk) = Mldsa87SigningKey::from_seed(&seed);
+    drop(sk);
+    let seed_hex = Zeroizing::new(hex_of(&*seed));
+    drop(seed);
+    let saved = keystore::write_secret_hex_file_exclusive(&out_sk, &seed_hex, 64);
+    drop(seed_hex);
+    if saved.is_err() {
+        fail("auth-keygen requires a new private seed file");
+    }
+    keystore::write_secret_hex_file_exclusive(&out_pk, &hex_of(&vk.to_bytes()), MLDSA87_PK * 2)
+        .unwrap_or_else(|_| fail("public key write refused, private seed exists, do not use incomplete pair"));
 
     println!("auth-keygen SUCCESS: ML-DSA-87 keypair generated -> sk:{out_sk} pk:{out_pk}");
 }
@@ -4407,6 +4418,51 @@ fn is_strategic_mode(args: &[String]) -> bool {
             .unwrap_or(false)
 }
 
+// Explicit software custody for development. Never infer this mode from a
+// failed hardware operation or from an absent token.
+fn validate_developer_session(command: &str, args: &[String]) {
+    if command != "node" || policy::is_production_env() || cfg!(debug_assertions)
+        || cfg!(feature = "lab-surfaces") {
+        fail("developer sessions require a non-production release without lab surfaces");
+    }
+    for name in ["P2P_PKCS11_MODULE", "P2P_PKCS11_SHA384", "P2P_AUTH_PKCS11_LABEL",
+        "P2P_AUTH_PKCS11_ID", "P2P_AUTH_TPM_SEALED", "P2P_HSM_PIN", "P2P_HSM_PIN_FILE",
+        "P2P_HSM_PUBLIC_KEY_FILE", "P2P_ALLOW_UNLOCKED_MEM", "P2P_LAB_MODE", "ST2027_LAB_MODE"] {
+        if std::env::var_os(name).is_some_and(|s| !s.is_empty()) {
+            fail("developer session conflicts with hardware or lab configuration");
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut options = args.iter();
+    while let Some(arg) = options.next() {
+        let flag = arg.as_str();
+        if !seen.insert(flag) {
+            fail("duplicate developer session option");
+        }
+        match flag {
+            "--developer-session" | "--zero-footprint" | "--require-mutual-auth" | "--require-cookie" => {}
+            "--transport" | "--bind" | "--to" | "--role" | "--callsign" | "--auth-pk-file"
+            | "--auth-sk-file" | "--peer-auth-pk-file" | "--psk-file" => {
+                if options.next().is_none_or(|v| v.trim().is_empty() || v.starts_with("--")
+                    || v.chars().any(char::is_control)) {
+                    fail("missing or invalid developer session value");
+                }
+            }
+            _ => fail("unsupported developer session option"),
+        }
+    }
+    if get_flag(args, "--transport").as_deref() != Some("stream")
+        || !["--zero-footprint", "--require-mutual-auth", "--require-cookie", "--auth-pk-file",
+            "--auth-sk-file", "--peer-auth-pk-file", "--psk-file"].iter().all(|f| seen.contains(f)) {
+        fail("developer sessions require authenticated streams, cookies and pinned identities");
+    }
+    match get_flag(args, "--role").as_deref() {
+        Some("initiator") if seen.contains("--to") && !seen.contains("--bind") => {}
+        Some("responder") if seen.contains("--bind") && !seen.contains("--to") => {}
+        _ => fail("invalid developer station endpoint or role"),
+    }
+}
+
 fn validate_production_session(command: &str, args: &[String]) {
     if has_flag(args, "--key-file") || has_flag(args, "--key-stdin") {
         fail("production refuses static session keys via --key-file or --key-stdin");
@@ -5586,7 +5642,7 @@ fn persist_verified_doc(
 
 fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bool) {
     let report = os_hardening::harden_process(policy::is_production_env() || zero_footprint);
-    if policy::is_production_env() && !report.dumps_suppressed {
+    if (policy::is_production_env() || has_flag(args, "--developer-session")) && !report.dumps_suppressed {
         fail("OS crash-dump suppression failed under production posture");
     }
     let callsign = get_flag(args, "--callsign").unwrap_or_else(|| "TACTICAL-NODE".to_string());
@@ -5619,7 +5675,24 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         .unwrap_or_else(|| fail("--peer-auth-pk-file PATH is required (pinning mandatory)"));
     let pinned_peer_vk = load_peer_verifying_key(&peer_pk_path);
     let expected_peer_pk = pinned_peer_vk.to_bytes();
-    let signer = load_auth_signing_key_from_args(args);
+    let signer = if has_flag(args, "--developer-session") {
+        let path = get_flag(args, "--auth-sk-file").unwrap_or_else(|| fail("missing developer key"));
+        let seed = keystore::read_key_file(&path).unwrap_or_else(|_| fail("developer key unavailable or insecure"));
+        seed.require_locked().unwrap_or_else(|e| fail(e));
+        if ct::ct_eq(seed.as_bytes(), &*psk) || seed.as_bytes().iter().all(|b| *b == 0)
+            || psk.iter().all(|b| *b == 0) {
+            fail("developer identity and PSK must be independently generated");
+        }
+        let (key, public) = Mldsa87SigningKey::from_seed(seed.as_bytes());
+        let pin = get_flag(args, "--auth-pk-file").unwrap_or_else(|| fail("missing local pin"));
+        if public.to_bytes() != load_peer_verifying_key(&pin).to_bytes() {
+            fail("developer signing identity does not match enrolled public key");
+        }
+        eprintln!("DEVELOPMENT ONLY: software signing identity, no hardware custody");
+        AuthSigner::SoftwareOrTpmUnsealed(key)
+    } else {
+        load_auth_signing_key_from_args(args)
+    };
     if signer.verifying_bytes() == expected_peer_pk {
         fail("local and peer ML-DSA-87 identities must be distinct");
     }
@@ -5752,7 +5825,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
 
     let cookie_difficulty = parse_cookie_difficulty(args);
     let require_cookie = policy::is_production_env() || has_flag(args, "--require-cookie");
-    if policy::is_production_env() && cookie_difficulty < stream_transport::STREAM_COOKIE_DEFAULT_DIFFICULTY {
+    if (policy::is_production_env() || has_flag(args, "--developer-session")) && cookie_difficulty < stream_transport::STREAM_COOKIE_DEFAULT_DIFFICULTY {
         fail("production refuses reduced cookie difficulty");
     }
     if strategic && !require_cookie {
@@ -12264,14 +12337,19 @@ fn main() {
         }
         usage_with_pause(false);
     }
-    if args[2..].iter().any(|s| s.starts_with("--production=") || s.starts_with("--strict-hardware=")) {
-        fail("use --production and --strict-hardware as standalone flags");
+    if args[2..].iter().any(|s| s.starts_with("--production=") || s.starts_with("--strict-hardware=") || s.starts_with("--developer-session=")) {
+        fail("use --production and --strict-hardware as standalone flags, likewise --developer-session");
     }
     if !matches!(args[1].as_str(), "-h" | "--help" | "help") {
-        if has_flag(&args[2..], "--production") {
+        let session = matches!(args[1].as_str(), "node" | "channel" | "terminal" | "kex-listen" | "kex-connect");
+        if has_flag(&args[2..], "--production") || (session && (has_flag(&args[2..], "--strict-hardware")
+            || policy::hardware_required())) {
             std::env::set_var("P2P_PRODUCTION", "1");
         }
         reject_forbidden_cli(&args[2..]);
+        if has_flag(&args[2..], "--developer-session") {
+            validate_developer_session(&args[1], &args[2..]);
+        }
         if policy::is_production_env() {
             match args[1].as_str() {
                 "kex-listen" | "kex-connect" => fail("production refuses export of session keys, use node"),

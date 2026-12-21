@@ -16,11 +16,11 @@ pytestmark = pytest.mark.skipif(not BIN.is_file(), reason="requires native relea
 
 
 class Station:
-    def __init__(self, cwd, env, args):
+    def __init__(self, cwd, env, args, executable=BIN):
         self.log = []
         self.lines = queue.Queue()
         self.proc = subprocess.Popen(
-            [BIN, *args], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            [executable, *args], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace",
         )
         self.reader = threading.Thread(target=self.read, daemon=True)
@@ -108,10 +108,26 @@ def pair(start, transport, wrong=None, terminal=False, udp_args=()):
         a = start("responder", transport, "127.0.0.1:0", None, terminal=terminal)
         addr = a.until("LISTENING addr=").split("addr=")[1].split()[0]
         return a, start("initiator", transport, None, addr, wrong, terminal)
-    with socket.socket() as sa, socket.socket() as sb:
-        sa.bind(("127.0.0.1", 0))
-        sb.bind(("127.0.0.1", 0))
-        aa, ab = [f"127.0.0.1:{s.getsockname()[1]}" for s in (sa, sb)]
+    # The handshake uses TCP and the data plane reuses the port for UDP.
+    # Reserve both protocols during selection. A free TCP port alone may
+    # already belong to another process on UDP.
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        endpoints = []
+        for _ in range(32):
+            udp = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+            udp.bind(("127.0.0.1", 0))
+            tcp = stack.enter_context(socket.socket())
+            try:
+                tcp.bind(udp.getsockname())
+            except OSError:
+                continue
+            endpoints.append(f"127.0.0.1:{udp.getsockname()[1]}")
+            if len(endpoints) == 2:
+                break
+        assert len(endpoints) == 2
+        aa, ab = endpoints
     a = start("responder", transport, aa, ab, terminal=terminal, extra=udp_args)
     time.sleep(.5)
     return a, start("initiator", transport, ab, aa, wrong, terminal, extra=udp_args)
@@ -287,3 +303,106 @@ def test_short_udp_session_counts_only_after_signed_startup(lab):
         output = peer.finish()
         assert output.index("PEER_ADVERT_STORED epoch=0") < output.index("channel: ACTIVE")
         assert "TERMINATED" in output
+
+def developer_args(root, role, endpoint):
+    responder = role == "responder"
+    local, peer = ("a", "b") if responder else ("b", "a")
+    return ["node", "--developer-session", "--transport", "stream", "--role", role,
+            "--bind" if responder else "--to", endpoint,
+            "--zero-footprint", "--require-mutual-auth", "--require-cookie",
+            "--auth-sk-file", root / (local + ".sk"), "--auth-pk-file", root / (local + ".pk"),
+            "--peer-auth-pk-file", root / (peer + ".pk"), "--psk-file", root / "shared"]
+
+
+def test_developer_refuses_downgrade_before_listening(lab, tmp_path):
+    _, env, work = lab
+    good = developer_args(tmp_path, "responder", "127.0.0.1:0")
+    def refused(args, **overrides):
+        child = subprocess.run([BIN, *args], cwd=work, env={**env, **overrides},
+                               capture_output=True, timeout=8)
+        assert child.returncode != 0 and b"FAIL" in child.stderr
+        assert b"LISTENING" not in child.stdout
+
+    for setting in ("P2P_REQUIRE_HARDWARE", "P2P_HARDWARE_STRICT", "P2P_TS_MODE",
+                    "P2P_PRODUCTION", "P2P_PKCS11_MODULE", "P2P_ALLOW_UNLOCKED_MEM"):
+        refused(good, **{setting: "1"})
+    for setting in ("P2P_REQUIRE_HARDWARE", "P2P_HARDWARE_STRICT"):
+        refused([v for v in good if v != "--developer-session"], **{setting: "1"})
+    for option in ("--production", "--burst-only", "--lab", "--strict-hardware"):
+        refused(good + [option])
+    refused(good + ["--auth-sk-file", tmp_path / "b.sk"])
+    refused([v for v in good if v != "--require-cookie"])
+    refused([tmp_path / "other.pk" if v == tmp_path / "a.pk" else v for v in good])
+    refused(good[:-1] + [tmp_path / "a.sk"])
+
+
+@pytest.mark.parametrize("launcher", [False, pytest.param(True, marks=pytest.mark.skipif(
+    os.name != "nt", reason="Windows station launcher"))])
+def test_developer_stream_lifecycle(lab, tmp_path, launcher):
+    import hashlib
+    import shutil
+
+    _, env, work = lab
+    if launcher:
+        script = tmp_path / "scripts/start_station.ps1"
+        script.parent.mkdir()
+        shutil.copyfile(ROOT / "scripts/start_station.ps1", script)
+        binary = tmp_path / "rust_data_plane/target/release/secure-transmit.exe"
+        binary.parent.mkdir(parents=True)
+        shutil.copyfile(BIN, binary)
+        env["P2P_NATIVE_SHA384"] = hashlib.sha384(binary.read_bytes()).hexdigest()
+
+    def start(role, addr):
+        if not launcher:
+            return Station(work, env, developer_args(tmp_path, role, addr))
+        local, peer, station, setting = (("a", "b", "alpha", "BIND_ENDPOINT") if role == "responder"
+                                          else ("b", "a", "bravo", "PEER_ENDPOINT"))
+        # Keep PowerShell's own module cache outside the session work directory.
+        settings = dict(env, PSModuleAnalysisCachePath=str(tmp_path / "ModuleAnalysisCache"),
+                        LOCALAPPDATA=str(tmp_path), P2P_AUTH_SK_FILE=str(tmp_path / (local + ".sk")),
+                        P2P_AUTH_PK_FILE=str(tmp_path / (local + ".pk")),
+                        P2P_PEER_AUTH_PK_FILE=str(tmp_path / (peer + ".pk")),
+                        P2P_PSK_FILE=str(tmp_path / "shared"))
+        settings["P2P_" + setting] = addr
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        return Station(work, settings, ["-NoProfile", "-NonInteractive", "-File", script,
+                                        "-Station", station, "-DeveloperSoftware"], shell)
+
+    a = start("responder", "127.0.0.1:0")
+    b = None
+    try:
+        addr = a.until("LISTENING addr=").split("addr=")[1].split()[0]
+        b = start("initiator", addr)
+        for peer in (a, b):
+            peer.until("COOKIE_GATE")
+            peer.until("stream: ACTIVE")
+        b.send("/rekey")
+        b.until("RATCHET_CONFIRM_RECV epoch=1")
+        a.send("developer-message")
+        b.until("developer-message")
+        b.send("/quit")
+        for peer in (a, b):
+            output = peer.finish()
+            assert "DEVELOPMENT ONLY" in output and "AUTHENTICATED_CLOSE" in output
+    finally:
+        a.close()
+        if b:
+            b.close()
+
+
+@pytest.mark.parametrize("collision", ["psk", "seed", "public", "same"])
+def test_provisioning_does_not_replace_existing_keys(lab, tmp_path, collision):
+    _, env, work = lab
+    existing = tmp_path / "shared"
+    before = existing.read_bytes()
+    seed, public = tmp_path / "new.sk", tmp_path / "new.pk"
+    if collision == "psk":
+        args = ["keygen", "--out", existing]
+    else:
+        args = ["auth-keygen", "--out-sk", existing if collision == "seed" else seed,
+                "--out-pk", {"public": existing, "same": seed}.get(collision, public)]
+    result = subprocess.run([BIN, *args], cwd=work, env=env, capture_output=True, timeout=10)
+    assert result.returncode != 0
+    assert existing.read_bytes() == before
+    assert not seed.exists() and not public.exists()
+    assert before.strip() not in result.stdout + result.stderr

@@ -447,13 +447,19 @@ class TestFormalVerificationAndLauncherHardening:
         ):
             content = (REPO_ROOT / bat_name).read_text(encoding="utf-8")
             assert "start_station.ps1" in content
+            assert "-DeveloperSoftware" not in content
             assert "--auth-sk-file" not in content
             assert "keygen" not in content and "cargo" not in content
         launcher = (REPO_ROOT / "scripts/start_station.ps1").read_text(encoding="utf-8")
         for flag in ("--production", "--zero-footprint", "--require-mutual-auth", "--auth-pkcs11-label",
                      "--peer-auth-pk-file", "--auth-pk-file", "P2P_NATIVE_SHA384"):
             assert flag in launcher
-        assert "--auth-sk-file" not in launcher and "debug" not in launcher
+        assert "debug" not in launcher
+        assert launcher.count("--auth-sk-file") == 1
+        developer, hardware = launcher.split("    if ($DeveloperSoftware) {", 1)[1].split("    } else {", 1)
+        assert "@('--developer-session','--auth-sk-file',$seed)" in developer
+        assert "--auth-sk-file" not in hardware
+        assert "@('--production','--auth-pkcs11-label',$label)" in hardware
 
     def test_witnessed_key_ceremony_output_dir_isolates_compliance_reports(self, tmp_path):
         import json

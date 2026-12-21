@@ -17,6 +17,35 @@ The native messaging path combines P-384 and ML-KEM-1024 for key establishment, 
 
 No claim is made about message storage by the recipient, terminal history, device compromise, traffic correlation, disk remnants or complete erasure of RAM. The application deliberately displays received text. Protect the console and avoid output redirection. RAM-only mode covers session keys and replay state. Provisioned credentials and requested document output remain separate. Emergency exit cannot establish that a peer has erased anything.
 
+## Development without a hardware signer
+
+Use disposable credentials and synthetic messages. The Windows launcher defaults to hardware and never retries with a software key. Explicitly select `-DeveloperSoftware` for a development session on each station that lacks a token. Software keys are readable by the account running the program. They do not provide hardware isolation. Use a restricted local directory on an encrypted volume. Keep it outside the checkout and cloud sync. Do not reuse production credentials.
+
+Build the same release on both stations using the command below. Independently verify the executable and configure its approved SHA-384 digest in P2P_NATIVE_SHA384. A digest computed from an untrusted download does not establish its origin. Run these commands from the repository root after setting P2P_DEV_DIR to an existing private directory.
+
+```powershell
+$exe = '.\rust_data_plane\target\release\secure-transmit.exe'
+$env:P2P_AUTH_SK_FILE = Join-Path $env:P2P_DEV_DIR 'local.sk'
+$env:P2P_AUTH_PK_FILE = Join-Path $env:P2P_DEV_DIR 'local.pk'
+$env:P2P_PEER_AUTH_PK_FILE = Join-Path $env:P2P_DEV_DIR 'peer.pk'
+$env:P2P_PSK_FILE = Join-Path $env:P2P_DEV_DIR 'shared.psk'
+& $exe auth-keygen --out-sk $env:P2P_AUTH_SK_FILE --out-pk $env:P2P_AUTH_PK_FILE
+if ($LASTEXITCODE) { throw 'Identity generation failed. Inspect the output directory.' }
+```
+
+Run identity generation once on each station. Output files must be new. On Alpha only, run `& $exe keygen --out $env:P2P_PSK_FILE`. Provision that PSK confidentially to Bravo through an independent authenticated channel. Exchange only public identity files, verify each fingerprint independently and install the other station's local.pk as peer.pk. Keep local.sk private. The native process checks the seed against local.pk before listening.
+
+Set P2P_BIND_ENDPOINT on Alpha and P2P_PEER_ENDPOINT on Bravo to the direct TCP endpoint. For a local test use 127.0.0.1:9060 and separate station directories and environments. Run the corresponding command in each console.
+
+```powershell
+powershell.exe -NoProfile -File .\scripts\start_station.ps1 -Station alpha -DeveloperSoftware
+powershell.exe -NoProfile -File .\scripts\start_station.ps1 -Station bravo -DeveloperSoftware
+```
+
+Verify the development warning, cookie exchange, active status and matching short authentication strings before sending test messages. Exercise /rekey, then /quit and require AUTHENTICATED_CLOSE on both sides. This profile uses direct streams only. The network sees station addresses. The identity and PSK persist on disk. Session state is in memory. Preflight checks configuration only.
+
+When the hardware signer becomes available, use the hardware enrollment procedure below and update the peer's pin through a trusted channel. Omit -DeveloperSoftware. Never clear an administrator's hardware or production requirement to make software mode start. The launcher checks configured hardware settings and rejects mixed custody. An attached device by itself does not prove enrollment or authorize use.
+
 ## Windows station evaluation
 
 Follow the [hardware setup and acceptance procedure](hw_tpm_hsm_setup.md#native-production-signing) before any token operation. Use two independent test stations. Obtain trusted hashes and public keys through separate authenticated channels. Never enter a PIN in a command or set a plaintext PIN variable.
@@ -30,10 +59,17 @@ Paired launchers use `P2P_ALPHA_` and `P2P_BRAVO_` prefixes for the station sett
 
 ## Software evidence
 
-Windows x86-64, locked offline MSVC release with no default features. The local executable SHA-256 was `ba3e1d772112c03ce8011c2079bd409624c552fc914287df5153ee1bcbcba590`. This identifies the test artifact only. Never use a test hash as a trusted deployment credential.
+The Windows x86-64 release was built offline with locked dependencies and default features disabled. Its test SHA-256 was `93cefa0785fb3c8118af35d89ce0096c3f62c0f0725ff1ebe505e26b3ec5f00c`. Independently authenticate releases before setting any trust pins.
 
-- The release CLI built and passed Clippy with warnings denied. The release self-test passed. The selected library run passed 183 tests with 133 outside the selection. Dependency policy checks passed for all four Rust manifests.
-- The Windows startup, custody and regression run passed 309 tests. Two Linux NV tests were skipped. The POSIX verification test used an inert file and mocked loader.
+- The release CLI passed Clippy with warnings denied and the native self-test. The separate debug library run passed 183 tests with 133 outside the selection.
+- The Windows startup and custody selection passed 303 tests. Two Linux NV checks were skipped.
+- All 26 lifecycle and provisioning tests passed on loopback with software identities. These covered both developer entry points, configuration conflicts, mismatched pins, file collisions, short UDP sessions, signed rotations, wrong credentials, interrupted streams and authenticated close.
+- The Arti 0.49 bridge passed 12 offline unit tests. The bundled libsqlite3-sys dependency moved to 0.40.0. **The bridge remains blocked.** The local dependency check rejected rsa 0.9.10. The [previous GitHub audit](https://github.com/Destroyer-official/Destroyer-ST2027/actions/runs/50649565865) also flagged crypto-bigint 0.5.5, which remains in the bridge lockfile. Neither dependency is used by the direct developer launcher. No live Tor session was attempted.
+
+### Earlier software evidence
+
+The following results predate the developer profile. They are historical and do not establish current release readiness.
+
 - All 34 selected session and transport tests passed. These used software keys and local loopback. They covered two key rotations per interactive and headless session on UDP and direct streams, interruption, controlled shutdown, incorrect PSKs and pins, stalled startup, fresh sessions, short UDP sessions, document transfer and collision handling, wire sizes, cookies and refusal of missing Tor prerequisites.
 - In a separate Windows lab build, eight channel and terminal tests passed. Seven selected certificate tests passed with software identities, including rejection of untrusted certificates and termination after peer revocation. These checks excluded the hardware counter and Python extension cases.
 - [Earlier custody checks](native-custody-verification.md) and the [acceptance register](stage9/current.csv) are historical. The missing original evidence and unresolved cases V04, V05, V08, V11, V13 and V15 still block release. No live hardware signing, public Tor connection, physical recovery, release signing or independent authorization was performed.

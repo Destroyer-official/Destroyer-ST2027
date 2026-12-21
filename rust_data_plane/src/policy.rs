@@ -153,6 +153,13 @@ fn requests_production(value: &std::ffi::OsStr) -> bool {
     })
 }
 
+/// Explicit hardware requirements apply even without a separate production flag.
+pub fn hardware_required() -> bool {
+    ["P2P_REQUIRE_HARDWARE", "P2P_HARDWARE_STRICT"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| requests_production(&v)))
+}
+
 /// Match the production and strict deployment switches across native processes.
 pub fn is_production_env() -> bool {
     ["P2P_PRODUCTION", "SECURE_P2P_PRODUCTION", "P2P_TS_MODE"]

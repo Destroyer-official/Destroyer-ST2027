@@ -304,6 +304,7 @@ class ProductionDeployer:
                 "ratchet", "frame", "aead", "stream_transport", "pacing", "kem", "handshake",
                 "memlock", "keystore", "fragment", "doc_transfer",
             ))
+            required.update({"tor_transport/Cargo.toml", "tor_transport/Cargo.lock", "tor_transport/deny.toml"})
             required.update({"rust_data_plane/build.rs", "rust_data_plane/Cargo.toml", "rust_data_plane/Cargo.lock"})
             required.update(f"{prefix}_{station}.bat"
                             for prefix in ("start_native_terminal", "start_tactical", "start_terminal")
