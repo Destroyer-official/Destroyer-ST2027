@@ -19,3 +19,5 @@ tactical_web/* linguist-vendored=true
 tests/* linguist-vendored=true
 scripts/* linguist-vendored=true
 
+# Preserve the original CRLF bytes covered by the historical CMT manifest.
+compliance_reports/canary_pilot_telemetry.json -text -eol whitespace=cr-at-eol

@@ -132,7 +132,7 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          auth-keygen --out-sk PATH --out-pk PATH       offline lab only, generate ML-DSA-87 (FIPS 204) keypair\n\
          auth-sign   --sk-file PATH [--domain TEXT] --in PATH --out PATH  offline lab only, sign file with ML-DSA-87\n\
          auth-verify --pk-file PATH [--domain TEXT] --in PATH --sig-file PATH verify ML-DSA-87 signature\n\
-         auth-tpm-seal   --out-priv PATH --out-pub PATH [--pcrs 0,1,2,7] seal ML-DSA-87 seed to TPM 2.0\n\
+         auth-tpm-seal   (--seed-stdin | --seed-file PATH) --out-priv PATH --out-pub PATH [--pcrs 0,1,2,7] seal ML-DSA-87 seed to TPM 2.0\n\
          auth-tpm-unseal --in-priv PATH --in-pub PATH                    unseal TPM 2.0 key in locked RAM\n\
          hsm-probe                                                       check PKCS#11 driver path and pin only\n\
          kex-listen  --bind ADDR --out-key PATH --psk-file PATH --auth-sk-file PATH --peer-auth-pk-file PATH [--timeout-ms MS]  negotiate SecP384r1MLKEM1024 key (listen)\n\
@@ -270,6 +270,9 @@ fn parse_pcr_list(spec: &str) -> Vec<u32> {
 }
 
 fn reject_forbidden_cli(args: &[String]) {
+    if args.iter().any(|v| v == "--seed-hex" || v.starts_with("--seed-hex=")) {
+        fail("refusing --seed-hex in process arguments, use --seed-stdin");
+    }
     if get_flag(args, "--key").is_some() {
         fail("refusing --key on command line (secret in ps argv); use --key-file or --key-stdin");
     }
@@ -282,9 +285,6 @@ fn reject_forbidden_cli(args: &[String]) {
     if destroyer_core::policy::is_production_env() {
         if has_flag(args, "--auth-sk-file") || has_flag(args, "--sk-file") {
             fail("production posture refuses plaintext disk --auth-sk-file / --sk-file");
-        }
-        if get_flag(args, "--seed-hex").is_some() {
-            fail("refusing --seed-hex on command line in production (secret in ps argv); use --in-seed-file or --seed-stdin");
         }
         if get_flag(args, "--pin1").is_some()
             || get_flag(args, "--pin2").is_some()
@@ -11608,9 +11608,12 @@ fn probe_tpm2_present() -> bool {
 fn cmd_production_check(args: &[String]) {
     reject_forbidden_cli(args);
     let strict_hw = has_flag(args, "--strict-hardware");
-    let no_lab_surfaces = !cfg!(feature = "lab-surfaces");
+    if (policy::is_production_env() || policy::hardware_required()) && !strict_hw {
+        fail("production-check requires explicit --strict-hardware for a hardware signing challenge");
+    }
+    let no_lab_surfaces = !cfg!(feature = "lab-surfaces") && !cfg!(debug_assertions);
     if !no_lab_surfaces {
-        fail("PRODUCTION REFUSAL: binary compiled with --features lab-surfaces; rebuild with --no-default-features");
+        fail("PRODUCTION REFUSAL: debug or lab-surfaces build; rebuild with --release --no-default-features");
     }
 
     let harden = destroyer_core::os_hardening::harden_process(true);
@@ -11654,12 +11657,8 @@ fn cmd_production_check(args: &[String]) {
             }
         }
     } else {
-        let probe = destroyer_core::auth::HsmConfig::from_env()
-            .and_then(|cfg| destroyer_core::auth::HsmSession::open(&cfg));
-        match probe {
-            Ok(_) => (true, false, "session only"),
-            Err(_) => (false, false, "session unavailable"),
-        }
+        // A diagnostic request must not load a provider or attempt a login.
+        (false, false, "not requested")
     };
 
     let summary = serde_json::json!({
@@ -11697,41 +11696,45 @@ fn cmd_auth_tpm_seal(args: &[String]) {
     let policy = destroyer_core::tpm_nv::TpmPcrPolicy::new("sha256", &pcrs);
     let tools = destroyer_core::tpm_nv::ToolPaths::from_env();
 
-    let mut seed = [0u8; 32];
-    let in_seed_opt = get_flag(args, "--in-seed-file").or_else(|| get_flag(args, "--seed-file"));
-    if let Some(seed_file) = in_seed_opt {
-        let (guard, _) = load_key_material(&["--key-file".to_string(), seed_file.clone()]);
-        seed.copy_from_slice(guard.as_bytes());
-        // 3-pass overwrite + unlink of temporary plaintext seed file (SSD wear leveling limitations apply)
-        let _ = destroyer_core::purge::purge_file(&seed_file);
-    } else if let Some(hex) = get_flag(args, "--seed-hex") {
-        let bytes = decode_hex(&hex).unwrap_or_else(|e| fail(e));
-        if bytes.len() != 32 {
-            fail("seed must be 32 bytes");
-        }
-        seed.copy_from_slice(&bytes);
-    } else if has_flag(args, "--seed-stdin") {
-        let mut s = String::new();
-        std::io::stdin()
-            .read_to_string(&mut s)
-            .unwrap_or_else(|_| fail("stdin read failed"));
-        let bytes = decode_hex(s.trim()).unwrap_or_else(|e| fail(e));
-        if bytes.len() != 32 {
-            fail("seed must be 32 bytes");
-        }
-        seed.copy_from_slice(&bytes);
-    } else {
-        fail("one of --in-seed-file, --seed-file, --seed-hex, or --seed-stdin is required");
+    if !os_hardening::harden_process(true).dumps_suppressed {
+        fail("cannot suppress crash dumps during sealing");
     }
-
-    destroyer_core::tpm_nv::seal_seed_to_pcrs(&seed, &policy, &out_priv, &out_pub, &owner, &tools)
-        .unwrap_or_else(|e| fail(&format!("TPM sealing failed: {}", e.describe())));
-
-    seed.zeroize();
-    println!(
-        "auth-tpm-seal SUCCESS: ML-DSA-87 seed sealed to TPM 2.0 silicon bound to PCRs {:?}",
-        policy.pcrs
-    );
+    if out_priv == out_pub || [&out_priv, &out_pub].iter().any(|path| std::fs::symlink_metadata(path).is_ok()) {
+        fail("TPM sealing requires two fresh output paths");
+    }
+    let sources = args.iter().filter(|a| matches!(a.as_str(), "--in-seed-file" | "--seed-file" | "--seed-stdin")).count();
+    if sources != 1 {
+        fail("supply exactly one protected seed file or --seed-stdin");
+    }
+    let from_stdin = has_flag(args, "--seed-stdin");
+    let seed = if from_stdin {
+        let mut text = Zeroizing::new(String::with_capacity(67));
+        let size = Read::take(std::io::stdin(), 67).read_to_string(&mut text)
+            .unwrap_or_else(|_| fail("seed input unreadable"));
+        if size > 66 || text.trim().len() != 64 {
+            fail("invalid seed input length");
+        }
+        LockedKey32::from_hex(&text).unwrap_or_else(|_| fail("invalid seed encoding"))
+    } else {
+        if policy::is_production_env() || policy::hardware_required() {
+            fail("strict mode refuses seed files");
+        }
+        let path = get_flag(args, "--in-seed-file").or_else(|| get_flag(args, "--seed-file"))
+            .unwrap_or_else(|| fail("missing seed path"));
+        keystore::read_key_file(&path).unwrap_or_else(|_| fail("private seed file required"))
+    };
+    seed.require_locked().unwrap_or_else(|e| fail(e));
+    let result = destroyer_core::tpm_nv::seal_seed_to_pcrs(seed.as_bytes(), &policy, &out_priv, &out_pub, &owner, &tools)
+        .and_then(|_| destroyer_core::tpm_nv::unseal_seed_from_pcrs(&out_priv, &out_pub, &policy, &owner, &tools));
+    let verified = result.is_ok_and(|back| back.is_locked() && ct::ct_eq(seed.as_bytes(), back.as_bytes()));
+    drop(seed);
+    if !verified {
+        fail("TPM seal or readback failed, do not use output files");
+    }
+    if !from_stdin {
+        eprintln!("Source seed retained. Secure it under your credential retention policy.");
+    }
+    println!("auth-tpm-seal SUCCESS: PCR-bound readback verified for {:?}", policy.pcrs);
     println!("sealed_priv: {out_priv}");
     println!("sealed_pub:  {out_pub}");
 }
@@ -12157,174 +12160,28 @@ fn cmd_eam_verify_hw(args: &[String]) {
     println!("temporal_skew_ms: {}", skew_ms);
 }
 
-fn resolve_explorer_keys_dir(exe: &std::path::Path) -> std::path::PathBuf {
-    for anc in exe.ancestors().take(6) {
-        if anc.join("tor_transport").is_dir() && anc.join("rust_data_plane").is_dir() {
-            return anc.join("keys");
-        }
-    }
-    exe.parent()
-        .map(|p| p.join("keys"))
-        .unwrap_or_else(|| std::path::PathBuf::from("keys"))
-}
-
-fn ensure_dev_tor_chat_keys(exe: &std::path::Path, keys_dir: &std::path::Path) -> Result<(), String> {
-    if policy::is_production_env() {
-        return Err(
-            "P2P_PRODUCTION=1 refuses automatic local key generation; supply hardware custody flags via option [4]."
-                .to_string(),
-        );
-    }
-    std::fs::create_dir_all(keys_dir).map_err(|e| format!("failed to create keys dir: {e}"))?;
-    let psk = keys_dir.join("tor_chat_psk.key");
-    let a_sk = keys_dir.join("tor_alpha.sk");
-    let a_pk = keys_dir.join("tor_alpha.pk");
-    let b_sk = keys_dir.join("tor_bravo.sk");
-    let b_pk = keys_dir.join("tor_bravo.pk");
-    if !psk.is_file() {
-        let st = std::process::Command::new(exe)
-            .args(["keygen", "--out"])
-            .arg(&psk)
-            .status()
-            .map_err(|e| format!("failed to run keygen: {e}"))?;
-        if !st.success() {
-            return Err("keygen failed".to_string());
-        }
-    }
-    if !a_sk.is_file() || !a_pk.is_file() {
-        let st = std::process::Command::new(exe)
-            .args(["auth-keygen", "--out-sk"])
-            .arg(&a_sk)
-            .arg("--out-pk")
-            .arg(&a_pk)
-            .status()
-            .map_err(|e| format!("failed to generate alpha ML-DSA-87 keys: {e}"))?;
-        if !st.success() {
-            return Err("alpha auth-keygen failed".to_string());
-        }
-    }
-    if !b_sk.is_file() || !b_pk.is_file() {
-        let st = std::process::Command::new(exe)
-            .args(["auth-keygen", "--out-sk"])
-            .arg(&b_sk)
-            .arg("--out-pk")
-            .arg(&b_pk)
-            .status()
-            .map_err(|e| format!("failed to generate bravo ML-DSA-87 keys: {e}"))?;
-        if !st.success() {
-            return Err("bravo auth-keygen failed".to_string());
-        }
-    }
-    Ok(())
-}
-
 fn explorer_interactive_launcher() -> ! {
-    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("secure-transmit"));
-    let keys_dir = resolve_explorer_keys_dir(&exe);
+    // Double-clicking an executable cannot provision or authenticate a station.
+    // Keep the menu local and never collect credentials or arbitrary argv.
     loop {
-        println!("==============================================================================");
-        println!("secure-transmit {VERSION} — Post-Quantum Data Plane (Interactive Launcher)");
-        println!("Mode: {} | Keys dir: {}", if policy::is_production_env() { "PRODUCTION (P2P_PRODUCTION=1)" } else { "LAB / WORKSTATION" }, keys_dir.display());
-        println!("==============================================================================");
-        println!("  [1] Default (Press Enter): Run Cryptographic Self-Test + Readiness Check");
-        println!("  [2] Host Tor .onion Chat Responder  (Non-prod dev keys; prints .onion:443)");
-        println!("  [3] Connect Tor .onion Chat Initiator (Connect to responder <addr>.onion:443)");
-        println!("  [4] Run Custom Subcommand / Arguments (e.g. production node/eam/dtn flags)");
-        println!("  [5] View Full CLI Command Reference");
-        println!("  [0] Exit");
-        print!("\nSelect option [1]: ");
-        let _ = std::io::stdout().flush();
-
+        println!("secure-transmit {VERSION} | Local diagnostics only");
+        println!("Use the pinned station launcher for messaging. See docs/native-session-lifecycle.md");
+        println!("[1] Software self-test   [2] Station setup   [0] Exit");
         let mut choice = String::new();
-        if std::io::stdin().read_line(&mut choice).is_err() {
+        if !matches!(std::io::stdin().read_line(&mut choice), Ok(1..)) {
             std::process::exit(0);
         }
-        let sel = choice.trim();
-        match sel {
-            "" | "1" => {
-                println!("\n[*] Running `selftest` and `production-check`...\n");
-                let _ = std::process::Command::new(&exe).arg("selftest").status();
-                let st = std::process::Command::new(&exe).arg("production-check").status();
-                println!("\n[Done: exit code {:?}] Press Enter to return to menu...", st.map(|s| s.code().unwrap_or(0)));
-                let mut pause = String::new();
-                let _ = std::io::stdin().read_line(&mut pause);
+        match choice.trim() {
+            "1" => {
+                cmd_selftest();
+                println!("Software tests completed. Hardware and deployment remain unverified.");
             }
             "2" => {
-                if let Err(e) = ensure_dev_tor_chat_keys(&exe, &keys_dir) {
-                    eprintln!("\nsecure-transmit: FAIL: {e}");
-                } else {
-                    println!("\n[*] Starting Tor .onion Chat Responder using dev keys in {}", keys_dir.display());
-                    println!("[*] Wait for `<56-char>.onion:443`, then run Option [3] in a second window to chat.\n");
-                    let _ = std::process::Command::new(&exe)
-                        .args(["node", "--role", "responder", "--tor", "--psk-file"])
-                        .arg(keys_dir.join("tor_chat_psk.key"))
-                        .arg("--auth-sk-file")
-                        .arg(keys_dir.join("tor_alpha.sk"))
-                        .arg("--peer-auth-pk-file")
-                        .arg(keys_dir.join("tor_bravo.pk"))
-                        .args(["--require-mutual-auth", "--quantum", "496", "--interval-ms", "50"])
-                        .status();
-                }
-                println!("\nPress Enter to return to menu...");
-                let mut pause = String::new();
-                let _ = std::io::stdin().read_line(&mut pause);
+                println!("Use scripts/start_station.ps1 with separate enrolled identities.");
+                println!("For development only, use -DeveloperSoftware with disposable credentials.");
             }
-            "3" => {
-                if let Err(e) = ensure_dev_tor_chat_keys(&exe, &keys_dir) {
-                    eprintln!("\nsecure-transmit: FAIL: {e}");
-                } else {
-                    print!("Enter target .onion address (e.g. abc...xyz.onion or abc...xyz.onion:443): ");
-                    let _ = std::io::stdout().flush();
-                    let mut addr = String::new();
-                    let _ = std::io::stdin().read_line(&mut addr);
-                    let mut target = addr.trim().to_string();
-                    if !target.is_empty() && !target.contains(':') {
-                        target.push_str(":443");
-                    }
-                    if target.is_empty() {
-                        eprintln!("Aborted: no .onion address entered.");
-                    } else {
-                        println!("\n[*] Connecting over Tor v3 to {target}...\n");
-                        let _ = std::process::Command::new(&exe)
-                            .args(["node", "--role", "initiator", "--tor", "--to", &target, "--psk-file"])
-                            .arg(keys_dir.join("tor_chat_psk.key"))
-                            .arg("--auth-sk-file")
-                            .arg(keys_dir.join("tor_bravo.sk"))
-                            .arg("--peer-auth-pk-file")
-                            .arg(keys_dir.join("tor_alpha.pk"))
-                            .args(["--require-mutual-auth", "--quantum", "496", "--interval-ms", "50"])
-                            .status();
-                    }
-                }
-                println!("\nPress Enter to return to menu...");
-                let mut pause = String::new();
-                let _ = std::io::stdin().read_line(&mut pause);
-            }
-            "4" => {
-                print!("Enter subcommand + arguments (e.g. node --help): ");
-                let _ = std::io::stdout().flush();
-                let mut line = String::new();
-                let _ = std::io::stdin().read_line(&mut line);
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.is_empty() {
-                    println!("No command entered.");
-                } else {
-                    let _ = std::process::Command::new(&exe).args(&parts).status();
-                }
-                println!("\nPress Enter to return to menu...");
-                let mut pause = String::new();
-                let _ = std::io::stdin().read_line(&mut pause);
-            }
-            "5" => {
-                let _ = std::process::Command::new(&exe).arg("--help").status();
-                println!("\nPress Enter to return to menu...");
-                let mut pause = String::new();
-                let _ = std::io::stdin().read_line(&mut pause);
-            }
-            "0" | "q" | "quit" | "exit" => std::process::exit(0),
-            other => {
-                eprintln!("\nUnrecognized option: {other}\n");
-            }
+            "" | "0" | "q" | "quit" | "exit" => std::process::exit(0),
+            _ => eprintln!("Choose 1, 2 or 0."),
         }
     }
 }

@@ -1335,57 +1335,8 @@ pub fn seal_seed_to_pcrs(
     let primary_ctx = temp_dir.join("primary.ctx");
     let pcr_bin = temp_dir.join("pcr.bin");
     let policy_file = temp_dir.join("pcr.policy");
-    let seed_file = temp_dir.join("seed.dat");
-
-    {
-        let mut s_opts = OpenOptions::new();
-        s_opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            s_opts.mode(0o600);
-        }
-        #[cfg(not(unix))]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            s_opts.share_mode(0x0000_0001).custom_flags(0x0020_0000);
-        }
-        let mut sf = s_opts
-            .open(&seed_file)
-            .map_err(|e| NvError::Tools(format!("seed file creation: {e}")))?;
-        #[cfg(not(unix))]
-        {
-            let user = match std::env::var("USERNAME") {
-                Ok(u) if !u.is_empty() && !u.contains(['\\', '"', ':', '/']) => u,
-                _ => {
-                    drop(sf);
-                    let _ = purge_temp_dir(&temp_dir, &seed_file);
-                    return Err(NvError::Tools("USERNAME unavailable for seed file ACL".into()));
-                }
-            };
-            let sysroot =
-                std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-            let icacls = std::path::Path::new(&sysroot).join("System32").join("icacls.exe");
-            let file_grant = format!("{user}:F");
-            let file_ok = std::process::Command::new(&icacls)
-                .arg(&seed_file)
-                .args(["/inheritance:r", "/grant:r", &file_grant])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            if !file_ok {
-                drop(sf);
-                let _ = purge_temp_dir(&temp_dir, &seed_file);
-                return Err(NvError::Tools(
-                    "failed enforcing owner-only ACL on TPM seed file".into(),
-                ));
-            }
-        }
-        sf.write_all(seed)
-            .map_err(|e| NvError::Tools(format!("seed file write: {e}")))?;
-        let _ = sf.sync_all();
-    }
-
+    let staged_pub = temp_dir.join("sealed.pub");
+    let staged_priv = temp_dir.join("sealed.priv");
     let pcr_spec = policy.pcr_spec();
     let primary_args = vec![
         "-C".to_string(),
@@ -1398,7 +1349,7 @@ pub fn seal_seed_to_pcrs(
         primary_ctx.to_string_lossy().to_string(),
     ];
     if let Err(e) = run_tool(&tools.createprimary, &primary_args) {
-        let _ = purge_temp_dir(&temp_dir, &seed_file);
+        let _ = std::fs::remove_dir_all(&temp_dir);
         return Err(e);
     }
 
@@ -1409,7 +1360,7 @@ pub fn seal_seed_to_pcrs(
         pcr_bin.to_string_lossy().to_string(),
     ];
     if let Err(e) = run_tool(&tools.pcrread, &pcrread_args) {
-        let _ = purge_temp_dir(&temp_dir, &seed_file);
+        let _ = std::fs::remove_dir_all(&temp_dir);
         return Err(e);
     }
 
@@ -1423,7 +1374,7 @@ pub fn seal_seed_to_pcrs(
         policy_file.to_string_lossy().to_string(),
     ];
     if let Err(e) = run_tool(&tools.createpolicy, &policy_args) {
-        let _ = purge_temp_dir(&temp_dir, &seed_file);
+        let _ = std::fs::remove_dir_all(&temp_dir);
         return Err(e);
     }
 
@@ -1433,21 +1384,41 @@ pub fn seal_seed_to_pcrs(
         "-L".to_string(),
         policy_file.to_string_lossy().to_string(),
         "-u".to_string(),
-        out_pub.to_string(),
+        staged_pub.to_string_lossy().into_owned(),
         "-r".to_string(),
-        out_priv.to_string(),
+        staged_priv.to_string_lossy().into_owned(),
         "-i".to_string(),
-        seed_file.to_string_lossy().to_string(),
+        "-".to_string(),
     ];
-    let res = run_tool(&tools.create, &create_args);
-
-    let _ = run_tool(
-        &tools.flushcontext,
-        &[primary_ctx.to_string_lossy().to_string()],
-    );
-    let _ = purge_temp_dir(&temp_dir, &seed_file);
-
-    res.map(|_| ())
+    // tpm2_create -i - consumes the binary seed from stdin. Do not stage
+    // plaintext in a temporary file or include it in diagnostics.
+    let result = (|| {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(&tools.create)
+            .args(&create_args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| NvError::Tools("cannot start TPM create".into()))?;
+        let written = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(seed).is_ok());
+        let status = child.wait().map_err(|_| NvError::Tools("TPM create wait failed".into()))?;
+        if !written || !status.success() {
+            return Err(NvError::Tools("TPM create failed".into()));
+        }
+        for (path, target) in [(&staged_priv, out_priv), (&staged_pub, out_pub)] {
+            if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && (1..=65536).contains(&m.len())) {
+                return Err(NvError::Tools("invalid TPM output".into()));
+            }
+            let blob = std::fs::read(path).map_err(|_| NvError::Tools("missing TPM output".into()))?;
+            crate::keystore::write_private_document(target, &blob)
+                .map_err(|_| NvError::Tools("exclusive TPM output write refused".into()))?;
+        }
+        Ok(())
+    })();
+    let _ = run_tool(&tools.flushcontext, &[primary_ctx.to_string_lossy().into_owned()]);
+    std::fs::remove_dir_all(&temp_dir).map_err(|_| NvError::Tools("TPM workspace cleanup failed".into()))?;
+    result
 }
 
 /// Unseal a 32-byte signing seed from TPM 2.0 silicon.
@@ -1543,7 +1514,7 @@ pub fn unseal_seed_from_pcrs(
     let _ = std::fs::remove_dir_all(&temp_dir);
 
     let mut raw_bytes = zeroize::Zeroizing::new(unseal_res?);
-    if raw_bytes.len() < 32 {
+    if raw_bytes.len() != 32 {
         return Err(NvError::PolicyFailure(format!(
             "Unsealed payload size mismatch (expected 32 bytes, got {})",
             raw_bytes.len()
@@ -1560,24 +1531,23 @@ pub fn unseal_seed_from_pcrs(
 }
 
 pub fn run_tool_bytes(prog: &str, argv: &[String]) -> Result<Vec<u8>, NvError> {
-    let out = std::process::Command::new(prog)
+    let mut out = std::process::Command::new(prog)
         .args(argv)
+        .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| NvError::Tools(format!("{prog}: {e}")))?;
+        .map_err(|_| NvError::Tools("TPM unseal tool unavailable".into()))?;
     if out.status.success() {
+        out.stderr.zeroize();
         return Ok(out.stdout);
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    Err(classify_failure(&format!("{stderr}{stdout}")))
-}
-
-fn purge_temp_dir(dir: &std::path::Path, seed_file: &std::path::Path) -> Result<(), NvError> {
-    let purge_res = crate::purge::purge_file(seed_file);
-    let rm_res = std::fs::remove_dir_all(dir);
-    purge_res.map_err(|e| NvError::Tools(format!("failed purging temp seed file: {e}")))?;
-    rm_res.map_err(|e| NvError::Tools(format!("failed removing temp seal dir: {e}")))?;
-    Ok(())
+    out.stdout.zeroize();
+    let policy_failure = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase().contains("0x99d");
+    out.stderr.zeroize();
+    if policy_failure {
+        Err(NvError::PolicyFailure("TPM policy refused (0x99d)".into()))
+    } else {
+        Err(NvError::Tools("TPM unseal refused".into()))
+    }
 }
 
 /// In-memory mock PCR policy simulator for unit tests and CI verification without hardware.

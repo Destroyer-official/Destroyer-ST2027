@@ -3514,6 +3514,7 @@ def test_bp7an2_dual_kem_dual_sig_and_otp(tmp_path: Path):
 
     otp_path = tmp_path / "otp_pad.bin"
     otp_path.write_bytes(os.urandom(4096))
+    otp_path.chmod(0o600)
     payload = b"STRATEGIC-NUCLEAR-AUTH-DIRECTIVE-2027-V2"
     sealed_path = tmp_path / "bundle_v2.bin"
     decoy_path = tmp_path / "decoy_v2.bin"

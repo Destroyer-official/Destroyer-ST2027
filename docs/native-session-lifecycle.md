@@ -57,12 +57,18 @@ Follow the [hardware setup and acceptance procedure](hw_tpm_hsm_setup.md#native-
 
 Paired launchers use `P2P_ALPHA_` and `P2P_BRAVO_` prefixes for the station settings in steps 2 and 3. They default to loopback and cannot establish independent-device evidence. PowerShell `-Preflight` only checks configuration. No test here establishes the suitability of a specific token, host or release.
 
+## Attestation and local reporting
+
+The interactive menu offers diagnostics and setup guidance. It never provisions both peers or starts a network session. Use the documented launchers. The native production check requires explicit `--strict-hardware` for hardware signing.
+
+A token signature test and a TPM service availability check cannot establish measured boot. The local evidence report leaves G4 failed until an independent verifier can validate fresh quotes against enrolled devices and approved PCR measurements. Local monitoring never issues deployment authority. Missing historical telemetry fails verification. New canary simulations use `target/canary/`. Packet checks compare archive members against the inventory and verify internal signatures. Independently authenticate the signers.
+
 ## Software evidence
 
-The Windows x86-64 release was built offline with locked dependencies and default features disabled. Its test SHA-256 was `93cefa0785fb3c8118af35d89ce0096c3f62c0f0725ff1ebe505e26b3ec5f00c`. Independently authenticate releases before setting any trust pins.
+The Windows x86-64 release was built offline with locked dependencies and default features disabled. Its test SHA-256 was `46496fe9f52b54d07dde000c9854db43b924cde7e82c9dc850b54cd50c28ad29`. Independently authenticate releases before setting any trust pins.
 
-- The release CLI passed Clippy with warnings denied and the native self-test. The separate debug library run passed 183 tests with 133 outside the selection.
-- The Windows startup and custody selection passed 303 tests. Two Linux NV checks were skipped.
+- The release CLI passed Clippy with warnings denied and the native self-test. The separate release library run passed 183 tests with 133 outside the selection.
+- The Windows startup, custody and packet verification selection passed 318 tests. Two Linux NV checks were skipped.
 - All 26 lifecycle and provisioning tests passed on loopback with software identities. These covered both developer entry points, configuration conflicts, mismatched pins, file collisions, short UDP sessions, signed rotations, wrong credentials, interrupted streams and authenticated close.
 - The Arti 0.49 bridge passed 12 offline unit tests. The bundled libsqlite3-sys dependency moved to 0.40.0. **The bridge remains blocked.** The local dependency check rejected rsa 0.9.10. The [previous GitHub audit](https://github.com/Destroyer-official/Destroyer-ST2027/actions/runs/50649565865) also flagged crypto-bigint 0.5.5, which remains in the bridge lockfile. Neither dependency is used by the direct developer launcher. No live Tor session was attempted.
 

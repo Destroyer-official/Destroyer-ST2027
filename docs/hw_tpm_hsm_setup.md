@@ -204,3 +204,9 @@ In production (`P2P_PRODUCTION=1`), software simulation is refused fail-closed (
   ```bash
   python scripts/verify_physical_isolation.py
   ```
+
+## Native TPM seed import for laboratory use
+
+Keep this separate from non-exportable PKCS#11 signing. For `auth-tpm-seal`, supply exactly one source. Prefer `--seed-stdin` from a protected pipe containing 64 hexadecimal digits and an optional newline. Never put the seed on the command line. The native process passes the decoded seed to [tpm2_create](https://tpm2-tools.readthedocs.io/en/latest/man/tpm2_create.1/) through standard input.
+
+Use two new paths in a protected directory. Require a successful locked-memory readback before relying on the output. Quarantine any partial or failed outputs. A non-strict laboratory import from `--seed-file` preserves the source even after success. Secure it according to the credential retention policy. File import is blocked in strict mode. These checks were exercised with simulated tools only.
