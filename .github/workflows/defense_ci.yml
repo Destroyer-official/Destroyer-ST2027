@@ -10,6 +10,19 @@ permissions:
   contents: read
 
 jobs:
+  tor-offline-tests:
+    # Report offline regressions even when the separate release audit blocks.
+    name: Tor bridge offline tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - run: cargo fetch --locked --manifest-path tor_transport/Cargo.toml
+      - run: cargo test --locked --offline --manifest-path tor_transport/Cargo.toml
+
   defense-hardening-verification:
     name: CNSA 2.0 Hardening & Reproducible Build Attestation
     runs-on: ubuntu-latest
@@ -114,7 +127,7 @@ jobs:
           cargo install --locked cargo-deny --version 0.22.1
           cargo install --locked cargo-audit
           (cd rust_data_plane && cargo deny check)
-          (cd tor_transport && cargo deny check)
+          (cd tor_transport && cargo deny --locked check)
           cargo deny --manifest-path ts_rt/Cargo.toml check
           cargo deny --manifest-path sel4_mils_appliance/Cargo.toml check
           cargo audit --db /tmp/cargo-audit-db --file rust_data_plane/Cargo.lock
@@ -129,7 +142,7 @@ jobs:
           cargo clippy --manifest-path tor_transport/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path rust_data_plane/Cargo.toml --no-default-features
           cargo test --manifest-path rust_data_plane/Cargo.toml --features python-ffi
-          cargo test --manifest-path tor_transport/Cargo.toml
+          cargo test --locked --manifest-path tor_transport/Cargo.toml
           cargo test --manifest-path ts_rt/Cargo.toml
           cargo test --manifest-path sel4_mils_appliance/Cargo.toml
           python sel4_mils_appliance/validate_mils.py --strict
@@ -140,7 +153,7 @@ jobs:
         # the LockedKey32 key path. Fail-closed on any step.
         run: |
           cargo build --release --no-default-features --manifest-path rust_data_plane/Cargo.toml
-          cargo build --release --manifest-path tor_transport/Cargo.toml
+          cargo build --locked --release --manifest-path tor_transport/Cargo.toml
           BIN=rust_data_plane/target/release/secure-transmit
           test -x "$BIN"
           "$BIN" selftest

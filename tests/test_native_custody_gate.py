@@ -29,6 +29,8 @@ class DeploymentEvidence(unittest.TestCase):
             self.assertTrue(target.resolve().is_relative_to(root))
             target.parent.mkdir(exist_ok=True, parents=True)
             target.write_bytes((deploy.ROOT / name).read_bytes())
+        # A synthetic lock lets the independent binary and evidence gates run.
+        self.set_bridge_lock("0.10.0")
         self.bin = root / f"rust_data_plane/target/release/secure-transmit{EXE}"
         self.tor = root / f"tor_transport/target/release/secure-transmit-tor{EXE}"
         self.public = root / "enrolled.pub"
@@ -51,6 +53,27 @@ class DeploymentEvidence(unittest.TestCase):
             pkcs11_signing_verified=True, tor_bridge_present=True, tor_bridge_verified=True,
             accredited_government_ato=False,
         )
+
+    def set_bridge_lock(self, *versions):
+        rel = "tor_transport/Cargo.lock"
+        text = 'version = 4\n[[package]]\nname="tor_transport"\nversion="0.1.0"\n'
+        for version in versions:
+            text += f'[[package]]\nname="rsa"\nversion="{version}"\n'
+        raw = text.encode()
+        (self.manifest.parent / rel).write_bytes(raw)
+        manifest = json.loads(self.manifest.read_bytes())
+        manifest[rel] = dict(size_bytes=len(raw), sha512=hashlib.sha512(raw).hexdigest(),
+                             sha3_512=hashlib.sha3_512(raw).hexdigest())
+        self.manifest.write_text(json.dumps(manifest))
+
+    def test_advisory_veto_precedes_hardware_even_with_matching_hashes(self):
+        self.run_native.return_value.stdout = json.dumps(self.evidence)
+        for versions in (("0.9.10",), ("0.10.0", "0.9.10"), ("0.10.0-rc.1",), ("bad",)):
+            self.set_bridge_lock(*versions)
+            self.assertFalse(self.check(), versions)
+        for invalid in (b"", b"invalid", b"version=4\npackage=[]", b"\xff"):
+            self.assertFalse(deploy._bridge_lock_permitted(invalid))
+        self.run_native.assert_not_called()
 
     def test_strict_invocation_and_complete_evidence(self):
         self.run_native.return_value.stdout = json.dumps(self.evidence)

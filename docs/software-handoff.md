@@ -48,3 +48,11 @@ Two initial attempts observed sequence gaps and failed to reach active messaging
 - A fresh pair exchanged greetings. After disconnecting Bravo's broker client, the next message did not arrive during a three-second observation while the local sockets and processes remained open. Closing the adapter sockets then produced errors on both stations without authenticated closure. This did not measure automatic detection time for a silent outage.
 
 This is a manual test record. The public broker and temporary adapter are outside the application. Never put sensitive traffic on this test setup. A broker can observe metadata. Separate physical hosts, direct internet connectivity, automatic outage detection and enrolled hardware custody remain unverified.
+
+## Tor dependency veto and offline checks
+
+The deployment preparation script checks the same normalized bridge lockfile bytes used for the manifest comparison. It rejects the current graph even with matching binary digests. Arti 0.49.0 pulls in tor-llcrypto 0.49.0, which requires the rsa 0.9 series. [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) lists 0.10.0 as the minimum patched release. The locked advisory check failed for rsa 0.9.10. This is a dependency finding. It does not establish that the affected operation is reachable through a chat session.
+
+The offline version check is a narrow additional safeguard in deployment preparation. It does not govern direct executable invocation or attest which source produced a binary. Keep reviewing the full dependency graph when updating Arti. Repeat cargo-deny and cargo-audit and verify release provenance. Do not suppress the advisory or treat a passing unit test as clearance.
+
+Windows MSVC ran 12 bridge tests with the locked dependencies offline. Another 22 checks passed across native custody, deployment acceptance and production refusals for missing Tor client authorization and missing bridge digest. Positive deployment fixtures use synthetic lock records. The production lockfile remains blocked. No live Tor sessions, hardware signing or anonymity verification were performed. The Windows launcher remains loopback by default.

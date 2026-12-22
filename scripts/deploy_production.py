@@ -35,6 +35,38 @@ def _unique_fields(pairs):
     return fields
 
 
+def _bridge_lock_permitted(raw: bytes) -> bool:
+    """Offline veto for RUSTSEC-2023-0071, independent of binary identity.
+
+    This is a minimum version check only. CI must still audit all advisories.
+    """
+    import re
+    try:
+        import tomllib
+        lock = tomllib.loads(raw.decode("utf-8"))
+        packages = lock.get("package")
+        if lock.get("version") != 4 or not isinstance(packages, list):
+            return False
+        bridge = False
+        for package in packages:
+            if not isinstance(package, dict):
+                return False
+            name, version = package.get("name"), package.get("version")
+            if not isinstance(name, str) or not name or not isinstance(version, str) or not version:
+                return False
+            if name == "tor_transport":
+                bridge = True
+            if name == "rsa":
+                # Require a stable release. Reject mixed vulnerable and patched graphs.
+                if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:[.](?:0|[1-9][0-9]*)){2}", version):
+                    return False
+                if tuple(map(int, version.split("."))) < (0, 10, 0):
+                    return False
+        return bridge
+    except (ImportError, ValueError, RecursionError):
+        return False
+
+
 def _pinned_binary(path: Path, setting: str) -> bool:
     pin = os.environ.get(setting, "").strip().lower()
     if len(pin) != 96 or not pin.isascii() or not path.is_file() or path.is_symlink():
@@ -342,6 +374,10 @@ class ProductionDeployer:
                     and hashlib.sha512(raw).hexdigest() == spec.get("sha512")
                     and hashlib.sha3_512(raw).hexdigest() == spec.get("sha3_512")
                 )
+                if matched and rel == "tor_transport/Cargo.lock" and not _bridge_lock_permitted(raw):
+                    self.log_error("Tor lockfile invalid or blocked by RUSTSEC-2023-0071")
+                    ok = False
+                    continue
                 if not matched:
                     self.log_error(f"Critical module hash mismatch: {rel}")
                     ok = False
