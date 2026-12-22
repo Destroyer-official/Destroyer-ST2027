@@ -106,34 +106,34 @@ class DeploymentAcceptance(unittest.TestCase):
         self.verify.assert_not_called()
 
     def test_configuration_changes_stop_installation(self):
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-        key = Ed25519PrivateKey.generate()
+        from liboqs_wrapper import LibOQS_MLDSA_87
+        verifier = LibOQS_MLDSA_87()
+        public, private = verifier.keygen()
         folder = self.report.parent
-        (folder / "certs").mkdir()
-        (folder / "certs/config_signer.pub").write_bytes(key.public_key().public_bytes(
-            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+        (folder / "config_production.json.mldsa87.pub").write_bytes(public)
+        first = b'{"monotonic_counter":1}'
+        (folder / "config_production.json").write_bytes(first)
+        (folder / "config_production.json.mldsa87.sig").write_bytes(verifier.sign(private, first))
         original = Path.cwd()
         try:
             os.chdir(folder)
-            pin = hashlib.sha3_384(Path("certs/config_signer.pub").read_bytes()).hexdigest()
+            pin = hashlib.sha384(public).hexdigest()
             for invalid in ("", "0" * 96):
                 with patch.dict(os.environ, P2P_CONFIG_SIGNER_SHA384=invalid):
                     self.assertFalse(deployment.ProductionDeployer().setup_production_config())
             with patch.dict(os.environ, P2P_CONFIG_SIGNER_SHA384=pin):
                 other = deployment.ProductionDeployer()
                 other.pending_cases = []
-                for data in (b'{"fixture":1}', b'{"fixture":2}'):
+                for data in (first, b'{"monotonic_counter":2}'):
                     Path("config_production.json").write_bytes(data)
-                    Path("config_production.json.sig").write_bytes(key.sign(data))
+                    Path("config_production.json.mldsa87.sig").write_bytes(verifier.sign(private, data))
                     if other.local_checks_complete:
                         self.assertFalse(other.setup_production_config())
                     else:
                         self.assertTrue(other.setup_production_config())
                         other.local_checks_complete = True
                     self.assertFalse(Path("config.json").exists())
-                    self.assertFalse(Path("config.json.sig").exists())
+                    self.assertFalse(Path("config.json.mldsa87.sig").exists())
         finally:
             os.chdir(original)
 

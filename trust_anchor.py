@@ -859,12 +859,24 @@ def _der_int(val: int) -> bytes:
     return _der_tlv(_TAG_INTEGER, raw)
 
 
-def _der_int_bytes(data: bytes) -> bytes:
-    if not data:
-        return _der_tlv(_TAG_INTEGER, b"\x00")
-    if data[0] & 0x80:
-        return _der_tlv(_TAG_INTEGER, b"\x00" + data)
-    return _der_tlv(_TAG_INTEGER, data)
+def _der_serial(data: bytes) -> bytes:
+    if len(data) != 16 or not any(data):
+        raise TrustError("trust rejected: expected a positive 16-byte serial")
+    return _der_int(int.from_bytes(data, "big"))
+
+
+def _parse_serial(field: Tuple[int, bytes]) -> bytes:
+    """Recover the fixed-width signed identifier from a minimal DER INTEGER."""
+    tag, value = field
+    if tag != _TAG_INTEGER or not value or value[0] & 0x80:
+        raise TrustError("trust rejected: invalid serial")
+    if value[0] == 0:
+        if len(value) == 1 or not value[1] & 0x80:
+            raise TrustError("trust rejected: zero or non-minimal serial")
+        value = value[1:]
+    if len(value) > 16:
+        raise TrustError("trust rejected: serial exceeds 128 bits")
+    return value.rjust(16, bytes(1))
 
 
 def _der_bit_string(data: bytes) -> bytes:
@@ -914,7 +926,7 @@ def _der_cn(name: str) -> bytes:
 def cert_to_x509_der(cert: Certificate, oid: str = _OID_MLDSA87_IBM) -> bytes:
     """Encode Certificate to RFC 9881 X.509 DER format with threshold signatures."""
     ver = _der_tlv(_TAG_CONTEXT_0, _der_tlv(_TAG_INTEGER, b"\x02"))
-    serial = _der_int_bytes(bytes(cert.tbs.serial))
+    serial = _der_serial(bytes(cert.tbs.serial))
     sig_alg = _der_seq([_der_oid(oid)])
     issuer = _der_cn(cert.tbs.issuer)
     nb = _der_generalized_time(int(cert.tbs.not_before))
@@ -1002,14 +1014,14 @@ def cert_from_x509_der(der_bytes: bytes) -> Certificate:
     if tbs_fields[idx][0] == _TAG_CONTEXT_0:
         idx += 1
     # Serial
-    serial_val = tbs_fields[idx][1]
-    if len(serial_val) > 1 and serial_val[0] == 0:
-        serial_val = serial_val[1:]
-    if len(serial_val) != 16:
-        raise TrustError("trust rejected: serial not 16 bytes")
-    serial = serial_val
+    serial = _parse_serial(tbs_fields[idx])
     idx += 1
-    # Sig alg
+    algorithm = _parse_seq(tbs_fields[idx][1])
+    if len(algorithm) != 1 or algorithm[0][0] != _TAG_OID:
+        raise TrustError("trust rejected: invalid signature algorithm")
+    oid = _parse_oid_str(algorithm[0][1])
+    if oid not in (_OID_MLDSA87_IBM, _OID_MLDSA87_NIST):
+        raise TrustError("trust rejected: unsupported signature algorithm")
     idx += 1
     # Issuer
     issuer = "OFFLINE-ROOT-3OF5"
@@ -1021,12 +1033,11 @@ def cert_from_x509_der(der_bytes: bytes) -> Certificate:
     idx += 1
     # Subject: extract CN
     subj_rdn = _parse_seq(tbs_fields[idx][1])
-    subj_name = "node"
     try:
         attrs = _parse_seq(_parse_seq(subj_rdn[0][1])[0][1])
         subj_name = attrs[1][1].decode("utf-8")
-    except Exception:
-        pass
+    except (IndexError, UnicodeError) as exc:
+        raise TrustError("trust rejected: invalid subject") from exc
     idx += 1
     # SPKI
     spki_fields = _parse_seq(tbs_fields[idx][1])
@@ -1042,8 +1053,10 @@ def cert_from_x509_der(der_bytes: bytes) -> Certificate:
     sigs: List[CertSig] = []
     while idx < len(tbs_fields):
         if tbs_fields[idx][0] == _TAG_CONTEXT_3:
-            ext_items = _parse_seq(tbs_fields[idx][1])
-            for ext in ext_items:
+            wrapper = _parse_seq(tbs_fields[idx][1])
+            if len(wrapper) != 1 or wrapper[0][0] != _TAG_SEQUENCE:
+                raise TrustError("trust rejected: invalid certificate extensions")
+            for ext in _parse_seq(wrapper[0][1]):
                 ext_f = _parse_seq(ext[1])
                 if ext_f and _parse_oid_str(ext_f[0][1]) == _OID_THRESHOLD_SIGS:
                     payload = ext_f[1][1]
@@ -1058,7 +1071,16 @@ def cert_from_x509_der(der_bytes: bytes) -> Certificate:
         idx += 1
 
     tbs = CertTBS(serial=serial, subject=subj_name, subject_pk=subject_pk, not_before=nb, not_after=na, issuer=issuer)
-    return Certificate(tbs=tbs, sigs=sigs)
+    cert = Certificate(tbs=tbs, sigs=sigs)
+    # This decoder accepts only the project's threshold certificate profile.
+    # Bind the parsed issuer, names, algorithms, extensions and primary signature
+    # to the original representation. Signature verification is still required.
+    if (not _QUORUM <= len(sigs) <= _TOTAL
+            or len({entry.custodian for entry in sigs}) != len(sigs)
+            or any(len(entry.sig) != 4627 for entry in sigs)
+            or cert_to_x509_der(cert, oid) != der_bytes):
+        raise TrustError("trust rejected: invalid threshold certificate encoding")
+    return cert
 
 
 def crl_tbs_bytes(crl_number: int, this_update: int, next_update: int, revoked_serials: List[bytes]) -> bytes:
@@ -1069,8 +1091,8 @@ def crl_tbs_bytes(crl_number: int, this_update: int, next_update: int, revoked_s
     b.extend(struct.pack(">Q", next_update))
     b.extend(struct.pack(">Q", len(revoked_serials)))
     for s in revoked_serials:
-        if len(bytes(s)) != 16:
-            raise TrustError("trust rejected: serial must be 16 bytes")
+        if len(bytes(s)) != 16 or not any(bytes(s)):
+            raise TrustError("trust rejected: serial must be positive and 16 bytes")
         b.extend(bytes(s))
     return bytes(b)
 
@@ -1105,7 +1127,7 @@ def issue_x509_crl(crl_number: int, this_update: int, next_update: int, revoked_
     tu = _der_generalized_time(this_update)
     nu = _der_generalized_time(next_update)
 
-    rev_entries = [_der_seq([_der_int_bytes(s), _der_generalized_time(this_update)]) for s in revoked_serials]
+    rev_entries = [_der_seq([_der_serial(s), _der_generalized_time(this_update)]) for s in revoked_serials]
     rev_seq = _der_seq(rev_entries)
 
     crl_num_ext = _der_seq([_der_oid(_OID_CRL_NUMBER), _der_octet_string(_der_int(crl_number))])
@@ -1146,16 +1168,9 @@ def verify_x509_crl(der_bytes: bytes, custodians: List[Custodian]) -> Tuple[int,
     if idx < len(tbs_fields) and tbs_fields[idx][0] == _TAG_SEQUENCE:
         for r_entry in _parse_seq(tbs_fields[idx][1]):
             r_f = _parse_seq(r_entry[1])
-            if not r_f or r_f[0][0] != _TAG_INTEGER or not r_f[0][1]:
-                raise TrustError("trust rejected: invalid revoked serial entry")
-            s_bytes = r_f[0][1]
-            if len(s_bytes) > 1 and s_bytes[0] == 0:
-                if (s_bytes[1] & 0x80) == 0:
-                    raise TrustError("trust rejected: non-minimal revoked serial encoding")
-                s_bytes = s_bytes[1:]
-            elif s_bytes[0] & 0x80:
-                raise TrustError("trust rejected: negative revoked serial")
-            revoked_serials.append(s_bytes)
+            if not r_f:
+                raise TrustError("trust rejected: missing revoked serial")
+            revoked_serials.append(_parse_serial(r_f[0]))
         idx += 1
 
     crl_number = 0

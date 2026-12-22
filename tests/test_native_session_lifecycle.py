@@ -32,8 +32,8 @@ class Station:
             self.lines.put(line)
         self.lines.put(None)
 
-    def until(self, token):
-        deadline = time.monotonic() + 15
+    def until(self, token, timeout=15):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 line = self.lines.get(timeout=max(.01, deadline - time.monotonic()))
@@ -371,10 +371,11 @@ def test_developer_stream_lifecycle(lab, tmp_path, launcher):
     a = start("responder", "127.0.0.1:0")
     b = None
     try:
-        addr = a.until("LISTENING addr=").split("addr=")[1].split()[0]
+        # Allow cold PowerShell startup on shared Windows runners only.
+        addr = a.until("LISTENING addr=", timeout=45 if launcher else 15).split("addr=")[1].split()[0]
         b = start("initiator", addr)
         for peer in (a, b):
-            peer.until("COOKIE_GATE")
+            peer.until("COOKIE_GATE", timeout=45 if launcher else 15)
             peer.until("stream: ACTIVE")
         b.send("/rekey")
         b.until("RATCHET_CONFIRM_RECV epoch=1")

@@ -74,7 +74,10 @@ Export (ceremony host, offline):
 1. `python scripts/witnessed_key_ceremony.py` -> file receipt in
    `compliance_reports/ceremony_receipt_<ts>.json`; pin Merkle root OOB.
 2. `python scripts/sign_boot_config.py --config config_production.json --pub-out certs/config_trust_root.pub --dsse`
-   -> `.mldsa87.sig` + `.pub` + `.dsse`; write down `sha512(pub)` fingerprint.
+   produces a detached signature, public key and optional DSSE envelope.
+   This utility uses software keys. Keep all secret material offline. Enroll
+   the independently authenticated SHA-384 fingerprint of the raw public key
+   as `P2P_CONFIG_SIGNER_SHA384`. Follow the [boot bundle procedure](boot-config-trust.md).
 3. `python scripts/crl_bundle.py export --out bundle.json --user alice --issuer alice --signing-key certs/crl_mldsa87_signer.sk`
    -> note printed `sha3-512:`; copy `bundle.json` to clean FAT32 USB.
 4. Scan USB on isolated scanner host (no executables/autorun); record hashes on paper.

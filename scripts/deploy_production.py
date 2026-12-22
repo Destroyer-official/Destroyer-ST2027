@@ -12,7 +12,7 @@ Usage:
 import os
 import sys
 import json
-import shutil
+import tempfile
 import hashlib
 import hmac
 import argparse
@@ -295,7 +295,9 @@ class ProductionDeployer:
             required = {"scripts/deploy_production.py", "secure_transmit_2027.py", "rust_data_plane/src/main.rs",
                         "tor_transport/src/main.rs", "dependency_security_verifier.py", "ts_runtime.py",
                         "rust_data_plane/src/auth.rs", "rust_data_plane/src/policy.rs",
-                        "rust_data_plane/src/hardware_enclave.rs", "production_gate.py"}
+                        "rust_data_plane/src/hardware_enclave.rs", "production_gate.py",
+                        "trust_anchor.py", "rust_data_plane/src/x509.rs", "boot_config_trust.py",
+                        "config.py", "utils/config_manager.py", "scripts/sign_boot_config.py"}
             required.update({"secure_p2p.py", "platform_hsm_interface.py", "liboqs_wrapper.py", "scripts/start_station.ps1",
                              "scripts/witnessed_key_ceremony.py", "launch_native_terminals.bat",
                              "launch_tactical_terminals.bat", "launch_two_terminals.bat",
@@ -377,60 +379,58 @@ class ProductionDeployer:
         return True
 
     def setup_production_config(self) -> bool:
-        """Verify production config signature and copy if not in check-only mode."""
-        cfg_p = Path('config_production.json')
-        sig_p = Path('config_production.json.sig')
-        pub_p = Path('certs/config_signer.pub')
-
-        if not cfg_p.exists():
-            self.log_error("config_production.json not found")
-            return False
-
-        if not sig_p.exists() or not pub_p.exists():
-            self.log_error("config_production.json signature or signer public key missing (fail-closed)")
-            return False
-
+        """Recheck the pinned boot bundle before installing its verified bytes."""
         try:
-            from cryptography.hazmat.primitives.asymmetric import ed25519
-            from cryptography.hazmat.primitives import serialization
-            pub_bytes = pub_p.read_bytes()
-            pinned_cfg_fp = os.environ.get("P2P_CONFIG_SIGNER_SHA384", "").strip().lower()
-            if not hmac.compare_digest(hashlib.sha3_384(pub_bytes).hexdigest(), pinned_cfg_fp):
-                raise ValueError("config_signer.pub does not match P2P_CONFIG_SIGNER_SHA384 pin")
-            pub_key = serialization.load_pem_public_key(pub_bytes)
-            signature, config = sig_p.read_bytes(), cfg_p.read_bytes()
-            if not isinstance(pub_key, ed25519.Ed25519PublicKey):
-                raise ValueError("Invalid configuration signing algorithm")
-            pub_key.verify(signature, config)
-            self.log_pass("Verified cryptographic signature of config_production.json")
+            from boot_config_trust import check_counter, verify_boot_config
+            bundle = verify_boot_config("config_production.json", require_detached=True)
+            check_counter(bundle)
         except Exception:
-            self.log_error("Production configuration signature verification failed")
+            self.log_error("Pinned ML-DSA-87 configuration or counter verification failed")
             return False
 
         if self.check_only or not self.local_checks_complete:
-            self._verified_config = (config, signature, pub_bytes)
-            self.log_pass("Production config exists and signature is valid")
+            self._verified_config = bundle
+            self.log_pass("Verified pinned ML-DSA-87 configuration and counter")
             return True
 
-        if self.errors or self.pending_cases != []:
-            self.log_error("Configuration installation requires completed checks")
+        if self.errors or self.pending_cases != [] or bundle != self._verified_config:
+            self.log_error("Configuration installation requires unchanged verified inputs")
             return False
-        if self._verified_config != (config, signature, pub_bytes):
-            self.log_error("Production configuration changed after validation")
+
+        # Stage on the destination volume. Publish the signed content last.
+        # A crash between replacements must leave either a valid pair or a
+        # signature mismatch that the production boot loader refuses.
+        try:
+            files = {
+                "config.json.mldsa87.pub": bundle.public,
+                "config.json.mldsa87.sig": bundle.signature,
+                "config.json": bundle.raw,
+            }
+            if any(os.path.lexists(name) and (Path(name).is_symlink() or not Path(name).is_file())
+                   for name in files):
+                raise ValueError("Unsafe configuration destination")
+            with tempfile.TemporaryDirectory(dir=".") as temp:
+                staging = Path(temp)
+                for name, data in files.items():
+                    with (staging / name).open("xb") as output:
+                        output.write(data)
+                        output.flush()
+                        os.fsync(output.fileno())
+                if Path("config.json").exists():
+                    backup = Path(tempfile.mkdtemp(prefix="config_backup_", dir="."))
+                    for name in files:
+                        if Path(name).exists():
+                            (backup / name).write_bytes(Path(name).read_bytes())
+                for name in files:
+                    os.replace(staging / name, name)
+            if verify_boot_config("config.json", require_detached=True) != bundle:
+                raise ValueError("Installed bundle mismatch")
+        except Exception:
+            self.log_error("Configuration installation failed. Verify the complete bundle before startup")
             return False
-        
-        # Backup existing config
-        if Path('config.json').exists():
-            backup_name = f"config_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-            shutil.copy('config.json', backup_name)
-            self.log_pass(f"Backed up config to {backup_name}")
-        
-        # Copy production config and signature
-        Path('config.json').write_bytes(config)
-        Path('config.json.sig').write_bytes(signature)
-        self.log_pass("Installed signed production configuration")
+        self.log_pass("Installed and verified pinned ML-DSA-87 configuration")
         return True
-    
+
     def run_security_validator(self) -> bool:
         """Run the security validator script."""
         if not Path('security_validator.py').exists():

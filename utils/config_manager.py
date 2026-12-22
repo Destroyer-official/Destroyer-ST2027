@@ -162,9 +162,9 @@ def _load_counter_state() -> Dict[str, Any]:
         with open(_COUNTER_PATH, 'r', encoding='utf-8') as f:
             data = json.load(f)
         signer_id = str(data.get("signer_id", "unknown"))
-        last_counter = int(data.get("last_counter", 0))
-        if last_counter < 0:
-            last_counter = 0
+        last_counter = data["last_counter"]
+        if type(last_counter) is not int or not 0 <= last_counter < 2**64:
+            raise ValueError("Invalid configuration counter")
         return {"signer_id": signer_id, "last_counter": last_counter}
     except Exception as e:
         logger.error(f"Config counter file corrupt at {_COUNTER_PATH}: {e}")
@@ -449,6 +449,15 @@ class ConfigManager:
         to legacy Ed25519 .sig only in lab with explicit warning.
         Checks config_path + ".sig" against pubkey_path (defaults to certs/config_signer.pub).
         """
+        if _is_production():
+            try:
+                from boot_config_trust import check_counter, verify_boot_config
+                signed = verify_boot_config(config_path)
+                check_counter(signed, _COUNTER_PATH)
+                return True
+            except Exception:
+                logger.error("Production configuration verification failed")
+                return False
         # F-04 (audit 2026-10-14): private signing key co-located in the
         # runtime tree (see verify_deployment.py for the hard ATO refusal).
         _leaked = [
@@ -605,7 +614,15 @@ class ConfigManager:
         production_mode = _is_production()
         is_prod_config = os.path.basename(self.config_path) in ('config_production.json',)
 
-        if os.path.exists(self.config_path) and (production_mode or is_prod_config):
+        signed = None
+        if production_mode:
+            try:
+                from boot_config_trust import check_counter, verify_boot_config
+                signed = verify_boot_config(self.config_path)
+                check_counter(signed, _COUNTER_PATH, advance=True)
+            except Exception as exc:
+                raise ConfigurationError("Production boot configuration rejected") from exc
+        elif os.path.exists(self.config_path) and is_prod_config:
             # Enforce signed boot configuration in production (ML-DSA-87 preferred, Ed25519 legacy lab-only)
             sig_valid = self.verify_config_signature(self.config_path)
             if not sig_valid:
@@ -615,11 +632,14 @@ class ConfigManager:
                 )
 
         try:
-            if os.path.exists(self.config_path):
+            if signed is not None or os.path.exists(self.config_path):
                 logger.info(f"Loading configuration from {self.config_path}")
 
-                with open(self.config_path, 'r') as f:
-                    loaded_config = json.load(f)
+                if signed is not None:
+                    loaded_config = json.loads(signed.raw.decode("utf-8"))
+                else:
+                    with open(self.config_path, 'r') as f:
+                        loaded_config = json.load(f)
 
                 # Check air_gapped_mode
                 air_gapped = loaded_config.get("air_gapped_mode") or loaded_config.get("network", {}).get("air_gapped_mode")

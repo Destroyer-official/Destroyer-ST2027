@@ -167,9 +167,9 @@ def _load_counter_state() -> Dict[str, Any]:
         with open(_COUNTER_PATH, 'r', encoding='utf-8') as f:
             data = json.load(f)
         signer_id = str(data.get("signer_id", "unknown"))
-        last_counter = int(data.get("last_counter", 0))
-        if last_counter < 0:
-            last_counter = 0
+        last_counter = data["last_counter"]
+        if type(last_counter) is not int or not 0 <= last_counter < 2**64:
+            raise ValueError("Invalid configuration counter")
         return {"signer_id": signer_id, "last_counter": last_counter}
     except Exception as e:
         raise ConfigurationError(
@@ -390,7 +390,9 @@ class ConfigManager:
         self.config = self.DEFAULTS.copy()
         self._is_prod_config = False
         
-        if config_file and os.path.exists(config_file):
+        if _is_production(self.logger):
+            self._load_from_file(config_file or "config.json")
+        elif config_file and os.path.exists(config_file):
             self._load_from_file(config_file)
             
         self._load_from_environment()
@@ -430,7 +432,18 @@ class ConfigManager:
             else:
                 self.logger.warning(_leak_msg)
 
-        if os.path.exists(config_file) and (production_mode or is_prod_config):
+        signed = None
+        if production_mode:
+            try:
+                from boot_config_trust import check_counter, verify_boot_config
+                signed = verify_boot_config(config_file)
+                check_counter(signed, _COUNTER_PATH, advance=True)
+            except Exception as exc:
+                raise ConfigurationError(
+                    "Production boot configuration rejected. Pinned ML-DSA-87 and a fresh counter "
+                    "are required (legacy Ed25519 refused)."
+                ) from exc
+        elif os.path.exists(config_file) and is_prod_config:
             # Prefer ML-DSA-87 / DSSE (CNSA 2.0); legacy Ed25519 .sig lab-shim.
             mldsa_sig = config_file + ".mldsa87.sig"
             mldsa_pub = config_file + ".mldsa87.pub"
@@ -528,41 +541,47 @@ class ConfigManager:
                     raise ConfigurationError(
                         f"FAIL-CLOSED: Configuration '{config_file}' lacks a valid cryptographic signature (.sig)."
                     )
-                if os.path.exists(pub_file):
-                    try:
-                        from cryptography.hazmat.primitives.asymmetric import ed25519
-                        from cryptography.hazmat.primitives import serialization
-                        with open(config_file, 'rb') as f:
-                            cfg_bytes = f.read()
-                        with open(sig_file, 'rb') as f:
-                            sig_bytes = f.read()
-                        with open(pub_file, 'rb') as f:
-                            pub_bytes = f.read()
-                        pub_key = serialization.load_pem_public_key(pub_bytes)
-                        if isinstance(pub_key, ed25519.Ed25519PublicKey):
-                            pub_key.verify(sig_bytes, cfg_bytes)
-                            self.logger.info(f"Verified cryptographic signature for {config_file}")
-                            if not _check_and_update_config_counter(config_file, True, self.logger):
-                                raise ConfigurationError(
-                                    f"FAIL-CLOSED: monotonic counter regress blocks '{config_file}'."
-                                )
-                    except ConfigurationError:
-                        raise
-                    except Exception as e:
-                        self.logger.critical(f"TAMPER DETECTED: Invalid signature on {config_file}: {e}")
-                        raise ConfigurationError(f"Configuration signature verification failed for '{config_file}': {e}") from e
+                if not os.path.isfile(pub_file):
+                    raise ConfigurationError("Missing laboratory configuration signer")
+                try:
+                    from cryptography.hazmat.primitives.asymmetric import ed25519
+                    from cryptography.hazmat.primitives import serialization
+                    with open(config_file, 'rb') as f:
+                        cfg_bytes = f.read()
+                    with open(sig_file, 'rb') as f:
+                        sig_bytes = f.read()
+                    with open(pub_file, 'rb') as f:
+                        pub_bytes = f.read()
+                    pub_key = serialization.load_pem_public_key(pub_bytes)
+                    if not isinstance(pub_key, ed25519.Ed25519PublicKey):
+                        raise ConfigurationError("Unexpected laboratory signer type")
+                    pub_key.verify(sig_bytes, cfg_bytes)
+                    self.logger.info(f"Verified cryptographic signature for {config_file}")
+                    if not _check_and_update_config_counter(config_file, True, self.logger):
+                        raise ConfigurationError(
+                            f"FAIL-CLOSED: monotonic counter regress blocks '{config_file}'."
+                        )
+                except ConfigurationError:
+                    raise
+                except Exception as e:
+                    self.logger.critical(f"TAMPER DETECTED: Invalid signature on {config_file}: {e}")
+                    raise ConfigurationError(f"Configuration signature verification failed for '{config_file}': {e}") from e
 
         try:
-            with open(config_file, 'r', encoding='utf-8') as f:
-                file_config = json.load(f)
-                self.config.update(file_config)
-                self.logger.info(f"Loaded configuration from {config_file}")
-
-                air_gapped = file_config.get("air_gapped_mode") or file_config.get("network", {}).get("air_gapped_mode")
-                if air_gapped:
-                    os.environ["P2P_AIR_GAPPED_MODE"] = "1"
-                    os.environ["P2P_OFFLINE_MODE"] = "1"
-                    self.logger.info("Enforcing strict P2P_AIR_GAPPED_MODE=1 and P2P_OFFLINE_MODE=1 from config")
+            if signed is not None:
+                file_config = json.loads(signed.raw.decode("utf-8"))
+            elif is_prod_config:
+                file_config = json.loads(cfg_bytes.decode("utf-8"))
+            else:
+                with open(config_file, 'r', encoding='utf-8') as f:
+                    file_config = json.load(f)
+            self.config.update(file_config)
+            self.logger.info(f"Loaded configuration from {config_file}")
+            air_gapped = file_config.get("air_gapped_mode") or file_config.get("network", {}).get("air_gapped_mode")
+            if air_gapped:
+                os.environ["P2P_AIR_GAPPED_MODE"] = "1"
+                os.environ["P2P_OFFLINE_MODE"] = "1"
+                self.logger.info("Enforcing strict P2P_AIR_GAPPED_MODE=1 and P2P_OFFLINE_MODE=1 from config")
         except ConfigurationError:
             raise
         except Exception as e:

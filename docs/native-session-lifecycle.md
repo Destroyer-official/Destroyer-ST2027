@@ -2,6 +2,10 @@
 
 **Deployment remains blocked.** This profile is for controlled evaluation with non-operational messages. Install the same reviewed release on both peers. Older peers lack the authenticated stream close cell and can use a different rekey format. There is no compatibility downgrade.
 
+For Python deployment, follow the [production boot configuration migration](boot-config-trust.md). The production loaders require a pinned ML-DSA-87 signer and a fresh signed counter.
+
+The threshold certificate profile now encodes serials as minimal positive DER integers. Verification restores each serial to 16 bytes for signed data and revocation lookup. Reissue any old certificates and revocation lists with nonminimal integers through the trusted issuer before upgrading. Retain the revocation history.
+
 ## What the session protects
 
 The native messaging path combines P-384 and ML-KEM-1024 for key establishment, ML-DSA-87 for identity signatures and a separately provisioned 32-byte pre-shared key. AES-256-GCM protects message frames. This is hybrid cryptography. The presence of algorithms described in [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) and [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) does not validate this protocol or its implementation.
@@ -65,7 +69,11 @@ A token signature test and a TPM service availability check cannot establish mea
 
 ## Software evidence
 
-The Windows x86-64 release was built offline with locked dependencies and default features disabled. Its test SHA-256 was `46496fe9f52b54d07dde000c9854db43b924cde7e82c9dc850b54cd50c28ad29`. Independently authenticate releases before setting any trust pins.
+The Windows x86-64 certificate update was built offline with locked dependencies and default features disabled. Its test SHA-256 was `31c22bffbd6e2b05a2537e098ea92f92f0775d12c646f03eff7a7eacfca4e492`. Clippy with warnings denied, the release self-test and eight selected Rust PKI tests passed. The rebuilt Python extension verified a three-signature certificate after a Python round trip. The revocation tests covered 16-byte serials requiring sign padding and leading-zero restoration. This interoperability check is specific to the custom threshold profile.
+
+### Prior Windows measurements
+
+The previous Windows test build had SHA-256 `46496fe9f52b54d07dde000c9854db43b924cde7e82c9dc850b54cd50c28ad29`. Independently authenticate releases before setting any trust pins.
 
 - The release CLI passed Clippy with warnings denied and the native self-test. The separate release library run passed 183 tests with 133 outside the selection.
 - The Windows startup, custody and packet verification selection passed 318 tests. Two Linux NV checks were skipped.

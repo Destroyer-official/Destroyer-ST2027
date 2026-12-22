@@ -56,7 +56,7 @@ def test_station_preflight_and_rejection_without_launch(tmp_path):
         powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         return subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-File", script,
                                "-Pair", "-Station", "alpha", "-Preflight", *flags],
-                              env={**env, **overrides}, capture_output=True, timeout=15).returncode
+                              env={**env, **overrides}, capture_output=True, timeout=45).returncode
 
     assert preflight() == 0
     assert preflight(P2P_NATIVE_SHA384="0" * 96) != 0
