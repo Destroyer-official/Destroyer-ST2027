@@ -54,16 +54,28 @@ def test_station_preflight_and_rejection_without_launch(tmp_path):
         if var.endswith("_PK_FILE"):
             env["P2P_ALPHA_" + var.removesuffix("_FILE") + "_SHA384"] = hashlib.sha384(value).hexdigest()
 
-    def preflight(*flags, **overrides):
+    def preflight(*flags, station="alpha", pair=True, **overrides):
         powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         return subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-File", script,
-                               "-Pair", "-Station", "alpha", "-Preflight", *flags],
+                               *(("-Pair",) if pair else ()), "-Station", station, "-Preflight", *flags],
                               env={**env, **overrides}, capture_output=True, timeout=45).returncode
 
     assert preflight() == 0
     assert preflight(P2P_ALPHA_BIND_ENDPOINT="[::1]:9060") == 0
     for endpoint in ("127.1:9000", "localhost:9000", "[127.0.0.1]:9000", "127.0.0.1:65536"):
         assert preflight(P2P_ALPHA_BIND_ENDPOINT=endpoint) != 0
+    for host in ("0.0.0.0", "192.168.1.2", "203.0.113.1", "169.254.2.3", "[::]", "[::ffff:127.0.0.1]", "[2001:db8::1]"):
+        assert preflight(P2P_ALPHA_BIND_ENDPOINT=host + ":9060") != 0
+    bravo = {k.replace("_ALPHA_", "_BRAVO_"): v for k, v in env.items() if "_ALPHA_" in k}
+    assert preflight(station="bravo", pair=False, **bravo) == 0
+    for remote in ("203.0.113.2:9060", "127.0.0.1:0", "169.254.2.3:9060"):
+        assert preflight(station="bravo", pair=False, P2P_BRAVO_PEER_ENDPOINT=remote, **bravo) != 0
+    assert preflight("-IsolatedLink", P2P_ALPHA_BIND_ENDPOINT="169.254.2.3:9060") != 0
+    assert preflight("-IsolatedLink", pair=False, P2P_ALPHA_BIND_ENDPOINT="169.254.2.3:9060") == 0
+    assert preflight("-IsolatedLink", station="bravo", pair=False,
+                     P2P_BRAVO_PEER_ENDPOINT="169.254.2.3:9060", **bravo) == 0
+    for remote in ("", "203.0.113.1:9060", "169.254.0.1:9060", "169.254.255.1:9060", "169.254.1.2:0"):
+        assert preflight("-IsolatedLink", pair=False, P2P_ALPHA_BIND_ENDPOINT=remote) != 0
     assert preflight(P2P_BRAVO_HSM_PIN="fixture") != 0
     assert preflight(P2P_ALPHA_AUTH_PK_SHA384="") != 0
     assert preflight(P2P_ALPHA_PEER_AUTH_PK_SHA384="a" * 96) != 0

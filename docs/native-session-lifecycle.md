@@ -34,7 +34,15 @@ Get-FileHash -LiteralPath $env:P2P_PEER_AUTH_PK_FILE -Algorithm SHA384
 
 Never automatically trust hashes taken from the files being checked. Verify the station mapping and authorize changes through the enrollment process. Paired tests use `P2P_ALPHA_AUTH_PK_SHA384`, `P2P_ALPHA_PEER_AUTH_PK_SHA384` and the corresponding `P2P_BRAVO_` variables. Protect the launcher, enrollment records, environment, manifests, executables and parent directories with host access controls. The launcher holds read handles on the public files until exit. Direct CLI users must independently enforce file identity and custody.
 
-Supply canonical dotted IPv4 or bracketed IPv6 with a numeric port. DNS names are rejected. Only Alpha may use port zero. For test scope and remaining blockers see the [software handoff](software-handoff.md).
+## Windows network boundary
+
+The station launcher defaults to `127.0.0.1:9060` or `[::1]:9060` with `-IPv6`. Only these two literal loopback hosts are accepted by default. An explicit endpoint overrides port and address family. Only Alpha may use port zero on loopback. Both hardware and software modes reject DNS names, wildcard listeners, public addresses and ordinary LAN addresses. There is no automatic fallback to Tor, a broker or a public address.
+
+For two test devices, use a dedicated isolated cable with IPv4 link-local addresses. Use the address assigned to Alpha's dedicated adapter on both ends, with a fixed nonzero port. The allowed range is 169.254.1.0 through 169.254.254.255. Start the PowerShell script separately on each device with `-IsolatedLink`. Paired launchers always remain on loopback. The flag checks address syntax and range only. Independently verify physical isolation and host network policy before testing.
+
+Alpha listens and Bravo initiates. No third-party messaging server is required. Each peer can identify the other, and observers on a shared link may see addressing and timing. Loopback cannot distinguish a local peer from a local proxy that forwards traffic elsewhere. The launcher does not control other programs, provider traffic, OS routing or direct invocation of the native executable. Use isolated hosts when internet access must be physically excluded.
+
+ For test scope and remaining blockers see the [software handoff](software-handoff.md).
 
 ## Development without a hardware signer
 
@@ -61,7 +69,7 @@ powershell.exe -NoProfile -File .\scripts\start_station.ps1 -Station alpha -Deve
 powershell.exe -NoProfile -File .\scripts\start_station.ps1 -Station bravo -DeveloperSoftware
 ```
 
-Verify the development warning, cookie exchange, active status and matching short authentication strings before sending test messages. Exercise /rekey, then /quit and require AUTHENTICATED_CLOSE on both sides. This profile uses direct streams only. The network sees station addresses. The identity and PSK persist on disk. Session state is in memory. Preflight checks configuration only.
+Verify the development warning, cookie exchange, active status and matching short authentication strings before sending test messages. Exercise /rekey, then /quit and require AUTHENTICATED_CLOSE on both sides. This profile uses direct streams only. On a physical link the peers see each other’s addresses. The identity and PSK persist on disk. Session state is in memory. Preflight checks configuration only.
 
 When the hardware signer becomes available, use the hardware enrollment procedure below and update the peer's pin through a trusted channel. Omit -DeveloperSoftware. Never clear an administrator's hardware or production requirement to make software mode start. The launcher checks configured hardware settings and rejects mixed custody. An attached device by itself does not prove enrollment or authorize use.
 
@@ -71,7 +79,7 @@ Follow the [hardware setup and acceptance procedure](hw_tpm_hsm_setup.md#native-
 
 1. Install the reviewed binary at `rust_data_plane\target\release\secure-transmit.exe`. Configure `P2P_NATIVE_SHA384`, `P2P_PKCS11_MODULE`, `P2P_PKCS11_SHA384` and any required slot or token selectors.
 2. On each station set `P2P_AUTH_PKCS11_LABEL`, `P2P_AUTH_PK_FILE` for the local enrolled public key, `P2P_PEER_AUTH_PK_FILE` for the peer, `P2P_PSK_FILE` and `P2P_HSM_PIN_FILE`. Use absolute paths and set both enrolled fingerprints as described above. Public keys are 2592 bytes encoded as hex. The launcher expects a PIN file. The native process performs the provider and credential checks.
-3. On Alpha, set `P2P_BIND_ENDPOINT` to the local test address and port. On Bravo, set `P2P_PEER_ENDPOINT` to Alpha's address and port. Start `start_native_terminal_alpha.bat`, wait for the listening banner, then start `start_native_terminal_bravo.bat`. These launchers use direct TCP streams and expose endpoint addresses to the network.
+3. On Alpha, set `P2P_BIND_ENDPOINT` to the local test address and port. On Bravo, set `P2P_PEER_ENDPOINT` to Alpha's address and port. For separate devices on the isolated link, run `powershell.exe -NoProfile -File .\scripts\start_station.ps1 -Station alpha -IsolatedLink`. Wait for the listening banner, then run the same command with `-Station bravo` on Bravo. The batch files only support same-host evaluation.
 4. Require both active banners and compare the short authentication strings over an independent authenticated channel. Abort if they differ. Exchange synthetic text both ways, request `/rekey`, confirm matching epochs, repeat and finish with `/quit`. Require `AUTHENTICATED_CLOSE` at both stations. Check for unintended session files. Repeat with a missing test token, a mismatched peer pin and a disconnected link. Each must fail safely. Do not submit incorrect PINs.
 
 Paired launchers use `P2P_ALPHA_` and `P2P_BRAVO_` prefixes for the station settings in steps 2 and 3. They default to loopback and cannot establish independent-device evidence. PowerShell `-Preflight` only checks configuration. No test here establishes the suitability of a specific token, host or release.

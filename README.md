@@ -2,6 +2,8 @@
 
 > **Deployment is blocked.** The native signing and deployment checks require an independently enrolled public key, approved binary hashes and a provisioned hardware signer. See the [strict verification procedure and remaining acceptance cases](docs/hw_tpm_hsm_setup.md#native-production-signing). Historical results below apply only to their original builds. **Upgrade both peers together** for [signed key rotation and authenticated stream shutdown](docs/native-session-lifecycle.md).
 
+**Windows station launchers default to this computer only.** They reject public, wildcard and LAN endpoints. No internet relay or Tor service is used. For two physically connected test devices, see the [isolated link option](docs/native-session-lifecycle.md#windows-network-boundary). This launcher policy cannot guarantee anonymity or prevent forwarding by other programs.
+
 For local evaluation with disposable identities, follow the [developer session guide](docs/native-session-lifecycle.md#development-without-a-hardware-signer). The standard launchers still require a hardware signer.
 
 ## High-Assurance Transport Protocol for National Security Systems over Untrusted Networks

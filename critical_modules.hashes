@@ -60,9 +60,9 @@
     "sha3_512": "5e3143cef418bbb67a9553bc424a81e104cd45536d5edd9cf0027fe728ccfbecaf0b2351981a0a54b88de2b24cbb5e6bdde0bcf265eee19ac2955d606c29ed36"
   },
   "scripts/start_station.ps1": {
-    "size_bytes": 7718,
-    "sha512": "1fe46fb4529d33a5ee9980bb3cdccf3c3776dbdcc56693b7faa7b77b454bc954add04b6a4100c5af5dbc1e2fb5246b29a0a459778df6ca669cdb8ade764d89f2",
-    "sha3_512": "db62de8f69a7b4875281c392565b796af256a8555bcc7c1b1d3847b8b1cbbfe8a6542ee6eab2b8f2703b815ab48c471ece2e82c9cda939aefd295b7327e5d275"
+    "size_bytes": 8264,
+    "sha512": "99f724f2b3e2cc484bc42439fea2d3234a83af919fab711db8c41dce7ea79fd3e745e2b61559a525bda7a15a082fc5c7ddae026f03910decfc8d7dd4b2a9dffa",
+    "sha3_512": "6955b6bf59d001ec42f669db73bd8c1eb867a946d11bf8bb9aaef407f7da4ab55464ae1bdf2cc6ad17838979db0b6a80342639cb125e19aa749d6ed9049d5d0b"
   },
   "scripts/witnessed_key_ceremony.py": {
     "size_bytes": 25013,

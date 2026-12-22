@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('alpha','bravo')][string]$Station,
     [switch]$Pair,
     [switch]$IPv6,
+    [switch]$IsolatedLink,
     [switch]$DeveloperSoftware,
     [switch]$Preflight
 )
@@ -129,7 +130,10 @@ try {
         $endpoint = Read-StationSetting PEER_ENDPOINT
         $options += @('--role','initiator','--to')
     }
-    if (!$endpoint -and $Pair) {
+    if ($IsolatedLink -and ($Pair -or $IPv6 -or !$endpoint)) {
+        throw 'Isolated links require a single station and explicit IPv4 endpoint'
+    }
+    if (!$endpoint) {
         $endpoint = if ($IPv6) { '[::1]:9060' } else { '127.0.0.1:9060' }
     }
     # Match native SocketAddr syntax. Do not resolve names during preflight.
@@ -145,10 +149,17 @@ try {
     if ($ip.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetwork) {
         if ($Matches[1] -or $ip.ToString() -ne $ipText) { throw 'Invalid IPv4 address' }
     } elseif (!$Matches[1]) { throw 'Expected bracketed IPv6 address' }
-    if ($Station -eq 'bravo' -and ($port -eq 0 -or $ip.Equals([Net.IPAddress]::Any) -or
-                                  $ip.Equals([Net.IPAddress]::IPv6Any))) {
-        throw 'A concrete peer endpoint is required'
+    # An inherited address must never opt a station into network access.
+    if ($IsolatedLink) {
+        $octets = $ip.GetAddressBytes()
+        if ($octets.Length -ne 4 -or $octets[0] -ne 169 -or $octets[1] -ne 254 -or
+            $octets[2] -lt 1 -or $octets[2] -gt 254 -or $port -eq 0) {
+            throw 'Expected an IPv4 link-local unicast endpoint on an isolated link'
+        }
+    } elseif ($ipText -cne '127.0.0.1' -and $ipText -cne '::1') {
+        throw 'Only loopback endpoints are allowed by default'
     }
+    if ($Station -eq 'bravo' -and $port -eq 0) { throw 'Peer port required' }
     $options += $endpoint
     if ($Preflight) { exit 0 }
     & $binary @options
