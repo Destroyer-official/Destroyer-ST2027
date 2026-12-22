@@ -37,3 +37,14 @@ A temporary external test adapter bound only to loopback and sent native stream 
 The adapter was used only for this exercise. The service could observe network metadata and protocol traffic. Do not use public echo services with real credentials or sensitive data. This route does not test independent networks, NAT traversal, direct internet listeners, relay tampering or a compromised host. Same-host comparison cannot replace independent operator verification.
 
 The local native lifecycle suite passed 26 tests with the strict release executable. An initial run hit a Windows permission error during pytest cleanup of its shared temporary directory. A separate temporary root resolved the runner error. The updated fixture removes generated credentials during normal teardown, including provisioning errors. Abrupt process termination and storage remnants remain outside that guarantee.
+
+## Two PowerShell stations over a public broker at 24128c3
+
+Two separate Windows PowerShell consoles started Alpha and Bravo through copies of the reviewed station launcher in explicit developer mode with distinct disposable identities. Both used the executable digest recorded above. A temporary test adapter connected each local native stream to its own outbound TLS 1.3 MQTT connection to broker.emqx.io on port 8883. The adapter forwarded received data only through broker callbacks, with separate random topics, an additional disposable AES-GCM envelope, sequence checks and no retained publications. No direct station-to-station TCP connection was used. Local sockets connected each station to the harness. Both stations, both adapter clients and the comparison of authentication strings shared one Windows host.
+
+Two initial attempts observed sequence gaps and failed to reach active messaging. The cause of the gaps was not established. With QoS 1, 380 ms batching and a 6000-byte read limit, the exercise observed the following.
+
+- Both authentication strings matched. The stations exchanged greetings, confirmed epoch 1, exchanged two more replies and both reported authenticated closure. Alpha received 30 batches (96,612 native bytes) and Bravo received 29 (96,114 native bytes).
+- A fresh pair exchanged greetings. After disconnecting Bravo's broker client, the next message did not arrive during a three-second observation while the local sockets and processes remained open. Closing the adapter sockets then produced errors on both stations without authenticated closure. This did not measure automatic detection time for a silent outage.
+
+This is a manual test record. The public broker and temporary adapter are outside the application. Never put sensitive traffic on this test setup. A broker can observe metadata. Separate physical hosts, direct internet connectivity, automatic outage detection and enrolled hardware custody remain unverified.
