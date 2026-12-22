@@ -1347,41 +1347,6 @@ def get_platform_config():
         return config.get("platform", {}).get("darwin", {})
     else:
         return {}
-    # Note: The following code is unreachable due to the early returns above
-    # Keeping it for reference but it will never execute
-    # platform_key = "windows" if IS_WINDOWS else "linux" if IS_LINUX else "darwin" if IS_DARWIN else "default"
-    # platform_config = config.get("platform", {}).get(platform_key, {})
-    # hardware_config = config.get("platform", {}).get("hardware_security", {})
-
-    # Merge platform-specific and general hardware security settings
-    result = {**hardware_config, **platform_config}
-
-    # If empty, set some reasonable defaults
-    if not result:
-        if IS_WINDOWS:
-            result = {
-                "tpm_enabled": True,
-                "pkcs11_enabled": False,
-                "keyring_enabled": True,
-                "tpm_provider": "MS_PLATFORM_CRYPTO_PROVIDER",
-                "libsodium_paths": ["./libsodium.dll", "libsodium.dll"]
-            }
-        elif IS_LINUX:
-            result = {
-                "tpm_enabled": True,
-                "pkcs11_enabled": True,
-                "keyring_enabled": True,
-                "tpm_paths": ["/dev/tpm0", "/dev/tpmrm0"],
-                "libsodium_paths": ["libsodium.so", "libsodium.so.23"]
-            }
-        elif IS_DARWIN:
-            result = {
-                "secure_enclave_enabled": True,
-                "keyring_enabled": True,
-                "libsodium_paths": ["libsodium.dylib"]
-            }
-
-    return result
 
 
 # Load configuration on module import

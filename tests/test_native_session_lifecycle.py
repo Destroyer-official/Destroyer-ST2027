@@ -363,6 +363,9 @@ def test_developer_stream_lifecycle(lab, tmp_path, launcher):
                         P2P_AUTH_PK_FILE=str(tmp_path / (local + ".pk")),
                         P2P_PEER_AUTH_PK_FILE=str(tmp_path / (peer + ".pk")),
                         P2P_PSK_FILE=str(tmp_path / "shared"))
+        for key in ("AUTH_PK", "PEER_AUTH_PK"):
+            public_file = Path(settings["P2P_" + key + "_FILE"])
+            settings["P2P_" + key + "_SHA384"] = hashlib.sha384(public_file.read_bytes()).hexdigest()
         settings["P2P_" + setting] = addr
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         return Station(work, settings, ["-NoProfile", "-NonInteractive", "-File", script,
@@ -377,6 +380,11 @@ def test_developer_stream_lifecycle(lab, tmp_path, launcher):
         for peer in (a, b):
             peer.until("COOKIE_GATE", timeout=45 if launcher else 15)
             peer.until("stream: ACTIVE")
+        if launcher:
+            for key_path in (tmp_path / "a.pk", tmp_path / "b.pk"):
+                with pytest.raises(PermissionError):
+                    with key_path.open("r+b"):
+                        pass
         b.send("/rekey")
         b.until("RATCHET_CONFIRM_RECV epoch=1")
         a.send("developer-message")

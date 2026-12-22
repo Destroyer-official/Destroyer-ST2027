@@ -30,9 +30,35 @@ function Assert-StationFile([string]$Path) {
     }
 }
 
+function Read-EnrolledIdentity([IO.FileStream]$File, [string]$Digest) {
+    if ($Digest -notmatch '\A[a-fA-F0-9]{96}\z' -or $File.Length -gt 5186) {
+        throw 'Missing or invalid identity pin'
+    }
+    $sha = [Security.Cryptography.SHA384]::Create()
+    try {
+        $actual = [BitConverter]::ToString($sha.ComputeHash($File)).Replace('-', '')
+    } finally { $sha.Dispose() }
+    if ($actual -ne $Digest) { throw 'Unrecognized identity' }
+    $File.Position = 0
+    $reader = [IO.StreamReader]::new($File, [Text.Encoding]::ASCII, $false, 4096, $true)
+    try {
+        $identity = $reader.ReadToEnd()
+        if ($identity -notmatch '\A[a-fA-F0-9]{5184}(?:\r?\n)?\z') {
+            throw 'Invalid identity file'
+        }
+        return $identity.Trim()
+    } finally { $reader.Dispose() }
+}
+
+$peerHandle = $null
+$localHandle = $null
 $stream = $null
 $driver = $null
 try {
+    # The child inherits the full environment, including paired station settings.
+    foreach ($name in @('P2P_HSM_PIN', 'P2P_ALPHA_HSM_PIN', 'P2P_BRAVO_HSM_PIN')) {
+        if ([Environment]::GetEnvironmentVariable($name)) { throw 'Forbidden plaintext PIN' }
+    }
     $binary = Join-Path $PWD 'rust_data_plane\target\release\secure-transmit.exe'
     Assert-StationFile $binary
     $expected = $env:P2P_NATIVE_SHA384
@@ -86,15 +112,12 @@ try {
         if ($digest -ne $env:P2P_PKCS11_SHA384) { throw 'Driver identity not confirmed' }
         $provider = @('--production','--auth-pkcs11-label',$label)
     }
-    foreach ($path in @($peer, $local)) {
-        if ((Get-Item -LiteralPath $path).Length -gt 5186 -or
-            [IO.File]::ReadAllText($path).Trim() -notmatch '\A[a-fA-F0-9]{5184}\z') {
-            throw 'Invalid identity file'
-        }
-    }
-    if ([IO.File]::ReadAllText($peer).Trim() -eq [IO.File]::ReadAllText($local).Trim()) {
-        throw 'Station identities must be distinct'
-    }
+    # Hold read-sharing handles from enrollment verification through child exit.
+    $peerHandle = [IO.File]::OpenRead($peer)
+    $localHandle = [IO.File]::OpenRead($local)
+    $peerIdentity = Read-EnrolledIdentity $peerHandle (Read-StationSetting PEER_AUTH_PK_SHA384)
+    $localIdentity = Read-EnrolledIdentity $localHandle (Read-StationSetting AUTH_PK_SHA384)
+    if ($peerIdentity -eq $localIdentity) { throw 'Station identities must be distinct' }
 
     $options = @('node','--require-cookie','--transport','stream','--zero-footprint',
                  '--require-mutual-auth','--psk-file',$psk,'--peer-auth-pk-file',$peer,
@@ -109,15 +132,33 @@ try {
     if (!$endpoint -and $Pair) {
         $endpoint = if ($IPv6) { '[::1]:9060' } else { '127.0.0.1:9060' }
     }
-    if (!$endpoint) { throw 'Missing station endpoint' }
+    # Match native SocketAddr syntax. Do not resolve names during preflight.
+    if (!$endpoint -or $endpoint -notmatch '\A(?:\[([0-9a-fA-F:.]+)\]|([0-9.]+)):([0-9]{1,5})\z') {
+        throw 'Invalid station endpoint'
+    }
+    $ipText = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+    $port = [int]$Matches[3]
+    $ip = $null
+    if (![Net.IPAddress]::TryParse($ipText, [ref]$ip) -or $port -gt 65535) {
+        throw 'Invalid station address or port'
+    }
+    if ($ip.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetwork) {
+        if ($Matches[1] -or $ip.ToString() -ne $ipText) { throw 'Invalid IPv4 address' }
+    } elseif (!$Matches[1]) { throw 'Expected bracketed IPv6 address' }
+    if ($Station -eq 'bravo' -and ($port -eq 0 -or $ip.Equals([Net.IPAddress]::Any) -or
+                                  $ip.Equals([Net.IPAddress]::IPv6Any))) {
+        throw 'A concrete peer endpoint is required'
+    }
     $options += $endpoint
     if ($Preflight) { exit 0 }
     & $binary @options
     exit $LASTEXITCODE
 } catch {
-    [Console]::Error.WriteLine("Station $Station refused. Check release digest, endpoint, provisioned files and hardware settings.")
+    [Console]::Error.WriteLine("Station $Station refused. Check release and identity digests, endpoint, provisioned files and hardware settings.")
     exit 2
 } finally {
+    if ($peerHandle) { $peerHandle.Dispose() }
+    if ($localHandle) { $localHandle.Dispose() }
     if ($driver) { $driver.Dispose() }
     if ($stream) { $stream.Dispose() }
 }

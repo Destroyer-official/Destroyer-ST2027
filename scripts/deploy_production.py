@@ -298,6 +298,14 @@ class ProductionDeployer:
                         "rust_data_plane/src/hardware_enclave.rs", "production_gate.py",
                         "trust_anchor.py", "rust_data_plane/src/x509.rs", "boot_config_trust.py",
                         "config.py", "utils/config_manager.py", "scripts/sign_boot_config.py"}
+            required.update({
+                "network/session_manager.py", "session_shutdown.py", "utils/error_handler.py",
+                "secure_p2p_core/utils/error_handler.py", "file_transfer.py", "secure_file_sharing.py",
+                "entropy_manager.py", "triple_hybrid_kem.py", "pqc_algorithms.py",
+                "protocol_manager.py", "operational_security.py", "scripts/hardware_tamper_monitor.py",
+                "ca_services.py", "dep_impl.py", "cryptographic_errors.py",
+                "air_gapped_operation.py", "hybrid_kex_legacy.py",
+            })
             required.update({"secure_p2p.py", "platform_hsm_interface.py", "liboqs_wrapper.py", "scripts/start_station.ps1",
                              "scripts/witnessed_key_ceremony.py", "launch_native_terminals.bat",
                              "launch_tactical_terminals.bat", "launch_two_terminals.bat",

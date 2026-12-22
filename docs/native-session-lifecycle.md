@@ -21,6 +21,21 @@ The native messaging path combines P-384 and ML-KEM-1024 for key establishment, 
 
 No claim is made about message storage by the recipient, terminal history, device compromise, traffic correlation, disk remnants or complete erasure of RAM. The application deliberately displays received text. Protect the console and avoid output redirection. RAM-only mode covers session keys and replay state. Provisioned credentials and requested document output remain separate. Emergency exit cannot establish that a peer has erased anything.
 
+## Enroll both identities before launching
+
+Both Windows modes require independently authenticated SHA-384 fingerprints. Set `P2P_AUTH_PK_SHA384` for the local public file and `P2P_PEER_AUTH_PK_SHA384` for the peer file after provisioning. Use 96 hexadecimal characters per digest. Hash the exact file bytes including any final LF or CRLF. Each ML-DSA-87 public file contains 5184 ASCII hex characters plus that optional line ending. Do not reformat files in transit.
+
+Display the candidate hashes for comparison with the independent enrollment record.
+
+```powershell
+Get-FileHash -LiteralPath $env:P2P_AUTH_PK_FILE -Algorithm SHA384
+Get-FileHash -LiteralPath $env:P2P_PEER_AUTH_PK_FILE -Algorithm SHA384
+```
+
+Never automatically trust hashes taken from the files being checked. Verify the station mapping and authorize changes through the enrollment process. Paired tests use `P2P_ALPHA_AUTH_PK_SHA384`, `P2P_ALPHA_PEER_AUTH_PK_SHA384` and the corresponding `P2P_BRAVO_` variables. Protect the launcher, enrollment records, environment, manifests, executables and parent directories with host access controls. The launcher holds read handles on the public files until exit. Direct CLI users must independently enforce file identity and custody.
+
+Supply canonical dotted IPv4 or bracketed IPv6 with a numeric port. DNS names are rejected. Only Alpha may use port zero. For test scope and remaining blockers see the [software handoff](software-handoff.md).
+
 ## Development without a hardware signer
 
 Use disposable credentials and synthetic messages. The Windows launcher defaults to hardware and never retries with a software key. Explicitly select `-DeveloperSoftware` for a development session on each station that lacks a token. Software keys are readable by the account running the program. They do not provide hardware isolation. Use a restricted local directory on an encrypted volume. Keep it outside the checkout and cloud sync. Do not reuse production credentials.
@@ -37,7 +52,7 @@ $env:P2P_PSK_FILE = Join-Path $env:P2P_DEV_DIR 'shared.psk'
 if ($LASTEXITCODE) { throw 'Identity generation failed. Inspect the output directory.' }
 ```
 
-Run identity generation once on each station. Output files must be new. On Alpha only, run `& $exe keygen --out $env:P2P_PSK_FILE`. Provision that PSK confidentially to Bravo through an independent authenticated channel. Exchange only public identity files, verify each fingerprint independently and install the other station's local.pk as peer.pk. Keep local.sk private. The native process checks the seed against local.pk before listening.
+Run identity generation once on each station. Output files must be new. On Alpha only, run `& $exe keygen --out $env:P2P_PSK_FILE`. Provision that PSK confidentially to Bravo through an independent authenticated channel. Exchange only public identity files, verify each fingerprint independently and install the other station's local.pk as peer.pk. Keep local.sk private. Set both enrolled fingerprints as described above. The native process checks the seed against local.pk before listening.
 
 Set P2P_BIND_ENDPOINT on Alpha and P2P_PEER_ENDPOINT on Bravo to the direct TCP endpoint. For a local test use 127.0.0.1:9060 and separate station directories and environments. Run the corresponding command in each console.
 
@@ -55,7 +70,7 @@ When the hardware signer becomes available, use the hardware enrollment procedur
 Follow the [hardware setup and acceptance procedure](hw_tpm_hsm_setup.md#native-production-signing) before any token operation. Use two independent test stations. Obtain trusted hashes and public keys through separate authenticated channels. Never enter a PIN in a command or set a plaintext PIN variable.
 
 1. Install the reviewed binary at `rust_data_plane\target\release\secure-transmit.exe`. Configure `P2P_NATIVE_SHA384`, `P2P_PKCS11_MODULE`, `P2P_PKCS11_SHA384` and any required slot or token selectors.
-2. On each station set `P2P_AUTH_PKCS11_LABEL`, `P2P_AUTH_PK_FILE` for the local enrolled public key, `P2P_PEER_AUTH_PK_FILE` for the peer, `P2P_PSK_FILE` and `P2P_HSM_PIN_FILE`. Use absolute paths. Public keys are 2592 bytes encoded as hex. The launcher expects a PIN file. The native process performs the provider and credential checks.
+2. On each station set `P2P_AUTH_PKCS11_LABEL`, `P2P_AUTH_PK_FILE` for the local enrolled public key, `P2P_PEER_AUTH_PK_FILE` for the peer, `P2P_PSK_FILE` and `P2P_HSM_PIN_FILE`. Use absolute paths and set both enrolled fingerprints as described above. Public keys are 2592 bytes encoded as hex. The launcher expects a PIN file. The native process performs the provider and credential checks.
 3. On Alpha, set `P2P_BIND_ENDPOINT` to the local test address and port. On Bravo, set `P2P_PEER_ENDPOINT` to Alpha's address and port. Start `start_native_terminal_alpha.bat`, wait for the listening banner, then start `start_native_terminal_bravo.bat`. These launchers use direct TCP streams and expose endpoint addresses to the network.
 4. Require both active banners and compare the short authentication strings over an independent authenticated channel. Abort if they differ. Exchange synthetic text both ways, request `/rekey`, confirm matching epochs, repeat and finish with `/quit`. Require `AUTHENTICATED_CLOSE` at both stations. Check for unintended session files. Repeat with a missing test token, a mismatched peer pin and a disconnected link. Each must fail safely. Do not submit incorrect PINs.
 

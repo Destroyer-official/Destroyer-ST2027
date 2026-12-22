@@ -51,6 +51,8 @@ def test_station_preflight_and_rejection_without_launch(tmp_path):
         path = tmp_path / var
         path.write_bytes(value)
         env["P2P_ALPHA_" + var] = str(path)
+        if var.endswith("_PK_FILE"):
+            env["P2P_ALPHA_" + var.removesuffix("_FILE") + "_SHA384"] = hashlib.sha384(value).hexdigest()
 
     def preflight(*flags, **overrides):
         powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -59,6 +61,12 @@ def test_station_preflight_and_rejection_without_launch(tmp_path):
                               env={**env, **overrides}, capture_output=True, timeout=45).returncode
 
     assert preflight() == 0
+    assert preflight(P2P_ALPHA_BIND_ENDPOINT="[::1]:9060") == 0
+    for endpoint in ("127.1:9000", "localhost:9000", "[127.0.0.1]:9000", "127.0.0.1:65536"):
+        assert preflight(P2P_ALPHA_BIND_ENDPOINT=endpoint) != 0
+    assert preflight(P2P_BRAVO_HSM_PIN="fixture") != 0
+    assert preflight(P2P_ALPHA_AUTH_PK_SHA384="") != 0
+    assert preflight(P2P_ALPHA_PEER_AUTH_PK_SHA384="a" * 96) != 0
     assert preflight(P2P_NATIVE_SHA384="0" * 96) != 0
     assert preflight(P2P_ALPHA_AUTH_PK_FILE=str(tmp_path / "PEER_AUTH_PK_FILE")) != 0
     assert preflight(P2P_ALPHA_AUTH_PKCS11_LABEL="--lab") != 0
@@ -74,6 +82,9 @@ def test_station_preflight_and_rejection_without_launch(tmp_path):
         del env[key]
     assert preflight() != 0
     assert preflight("-DeveloperSoftware") == 0
+    (tmp_path / "PEER_AUTH_PK_FILE").write_bytes(b"03" * 2592)
+    assert preflight("-DeveloperSoftware") != 0
+    (tmp_path / "PEER_AUTH_PK_FILE").write_bytes(b"02" * 2592)
     for key in ("P2P_PRODUCTION", "SECURE_P2P_PRODUCTION", "P2P_TS_MODE",
                 "P2P_REQUIRE_HARDWARE", "P2P_HARDWARE_STRICT", "P2P_HSM_PIN", "P2P_LAB_MODE"):
         assert preflight("-DeveloperSoftware", **{key: "1"}) != 0

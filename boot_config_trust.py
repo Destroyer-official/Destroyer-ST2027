@@ -42,6 +42,56 @@ def _invalid_constant(_):
     raise ValueError("Invalid JSON number")
 
 
+# Both Python configuration formats use this policy before any side effects.
+# Omitted settings retain their secure defaults. Explicit values must have
+# exactly the required JSON type, including boolean values.
+_REQUIRED = {
+    "security_level": "MAXIMUM",
+    "security.level": "MAXIMUM",
+    "networking.tls.version": "1.3",
+    "networking.tls.min_version": "1.3",
+    **dict.fromkeys((
+        "audit_enabled", "memory_protection", "anti_debugging", "enable_hsm",
+        "security.enable_memory_protection", "security.enable_integrity_checks",
+        "security.hardware_security.enabled", "security.hardware_security.tpm_required",
+        "security.hardware_security.hsm_required", "security.hardware_security.fail_on_software_fallback",
+        "security.quantum_resistance.enabled", "security.hybrid_kex.enabled",
+        "security.double_ratchet.enabled", "security.audit_logging.enabled",
+        "security.memory_protection.enabled", "security.memory_protection.secure_erase",
+        "security.key_management.mandatory_key_rotation",
+        "security.key_management.forward_secrecy.enabled",
+        "security.key_management.forward_secrecy.ephemeral_keys_only",
+        "security.strict_encrypt.auto_on_production",
+        "cryptography.ephemeral_keys", "cryptography.in_memory_only",
+        "networking.certificate_validation", "networking.secure_channels.mutual_authentication",
+        "networking.secure_channels.mandatory_authentication", "authentication.required",
+        "hsm_tpm.enable_hsm", "hsm_tpm.enable_tpm", "hsm_tpm.fail_on_software_fallback",
+        "logging.security_events",
+    ), True),
+    **dict.fromkeys((
+        "authentication.anonymous_mode", "networking.tls.allow_plaintext_fallback",
+        "networking.tls.allow_unauthenticated_fallback", "security.double_ratchet.fallback_to_basic",
+        "security.hybrid_kex.fallback_to_x25519", "security.audit_logging.fallback_to_file",
+    ), False),
+}
+
+
+def _check_security_policy(data):
+    for path, required in _REQUIRED.items():
+        value = data
+        for part in path.split("."):
+            if not isinstance(value, dict):
+                raise ValueError("Invalid production configuration section")
+            if part not in value:
+                break
+            value = value[part]
+        else:
+            if type(value) is not type(required) or value != required:
+                raise ValueError(f"Unsafe production setting {path}")
+    if data.get("hsm_tpm", {}).get("hsm_pin") not in (None, ""):
+        raise ValueError("Do not embed the hardware PIN in configuration")
+
+
 def verify_boot_config(filename, *, require_detached=False) -> VerifiedConfig:
     """Authenticate the exact bytes consumed at boot using an external signer pin."""
     path = Path(filename)
@@ -80,6 +130,7 @@ def verify_boot_config(filename, *, require_detached=False) -> VerifiedConfig:
     if len(signature) != 4627 or LibOQS_MLDSA_87().verify(public, message, signature) is not True:
         raise ValueError("Invalid boot configuration signature")
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_invalid_constant)
+    _check_security_policy(data)
     counter = data["monotonic_counter"]
     if type(counter) is not int or not 0 < counter < 2**64:
         raise ValueError("Positive monotonic counter required")

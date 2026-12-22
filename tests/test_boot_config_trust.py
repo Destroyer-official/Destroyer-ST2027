@@ -147,3 +147,69 @@ def test_legacy_signature_without_lab_signer_is_never_accepted(tmp_path, monkeyp
     Path("config_production.json.sig").write_bytes(b"fixture")
     with pytest.raises(config.ConfigurationError):
         config.ConfigManager("config_production.json")
+
+
+@pytest.mark.parametrize("unsafe", [
+    {"security_level": "LOW"},
+    {"security": {"level": "HIGH"}},
+    {"security": {"double_ratchet": {"fallback_to_basic": "false"}}},
+    {"security": {"hybrid_kex": {"fallback_to_x25519": 1}}},
+    {"security": {"hardware_security": {"tpm_required": False}}},
+    {"networking": {"tls": {"allow_plaintext_fallback": True}}},
+    {"networking": {"certificate_validation": False}},
+    {"authentication": {"required": 1}},
+    {"authentication": {"anonymous_mode": "true"}},
+    {"authentication": None},
+    {"hsm_tpm": {"hsm_pin": "fixture"}},
+])
+def test_signed_downgrade_refused_before_state_changes(signed, monkeypatch, unsafe):
+    signed(json.dumps({"monotonic_counter": 2, **unsafe}).encode())
+    assert not ProductionDeployer().setup_production_config()
+    for module in (config, config_manager):
+        monkeypatch.setattr(module, "_is_production", lambda *args: True)
+        with pytest.raises(module.ConfigurationError):
+            module.ConfigManager("config_production.json")
+    assert not Path("certs/config_counter.json").exists()
+    assert not Path("config.json").exists()
+
+
+@pytest.mark.parametrize("module", [config, config_manager])
+def test_signed_settings_cannot_be_mutated_or_saved(signed, monkeypatch, module):
+    monkeypatch.setattr(module, "_is_production", lambda *args: True)
+    signed(b'{"monotonic_counter":1,"authentication":{"required":true}}')
+    manager = module.ConfigManager("config_production.json")
+    manager.get("authentication")["required"] = False
+    manager.config["authentication"]["required"] = False
+    with pytest.raises(module.ConfigurationError):
+        manager.set("authentication", {"required": False})
+    with pytest.raises(module.ConfigurationError):
+        manager.config = {}
+    if module is config_manager:
+        manager.get_all()["authentication"]["required"] = False
+        assert not manager.save("unsigned.json")
+        assert not Path("unsigned.json").exists()
+        assert not manager.should_fallback("hybrid_kex")
+    else:
+        manager.to_dict()["authentication"]["required"] = False
+    assert manager.get("authentication")["required"] is True
+
+
+def test_cached_lab_settings_never_survive_production_transition(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config_manager, "_config_instance", None)
+    monkeypatch.setattr(config_manager, "_is_production", lambda: False)
+    config_manager.get_config()
+    monkeypatch.setattr(config_manager, "_is_production", lambda: True)
+    with pytest.raises(config_manager.ConfigurationError):
+        config_manager.get_config()
+    assert config_manager._config_instance is None
+
+
+def test_recursive_redaction_never_emits_secret_values(tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "_is_production", lambda *args: False)
+    manager = config.ConfigManager()
+    with caplog.at_level("DEBUG"):
+        manager.set("devices", [{"hsm_pin": "secret-fixture", "token": "secret-fixture"}])
+    assert "secret-fixture" not in caplog.text
+    assert manager.to_dict()["devices"] == [{"hsm_pin": "[REDACTED]", "token": "[REDACTED]"}]

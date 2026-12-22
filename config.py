@@ -3,6 +3,7 @@ Configuration management for the P2P system.
 Handles loading, validation, and management of system configuration.
 """
 import os
+import copy
 import json
 import logging
 from typing import Dict, Any, Optional
@@ -380,6 +381,19 @@ class ConfigManager:
         'anti_debugging': True,
     }
 
+    _signed = False
+
+    @property
+    def config(self):
+        """Expose snapshots of production settings, preserving lab editability."""
+        return copy.deepcopy(self._config) if self._signed else self._config
+
+    @config.setter
+    def config(self, value):
+        if self._signed:
+            raise ConfigurationError("Cannot replace a signed configuration")
+        self._config = value
+
     def __init__(self, config_file: Optional[str] = None):
         """
         Initialize configuration manager.
@@ -389,13 +403,16 @@ class ConfigManager:
         self.logger = logging.getLogger(__name__)
         self.config = self.DEFAULTS.copy()
         self._is_prod_config = False
+        self._signed = False
         
-        if _is_production(self.logger):
+        production = _is_production(self.logger)
+        if production:
             self._load_from_file(config_file or "config.json")
         elif config_file and os.path.exists(config_file):
             self._load_from_file(config_file)
             
         self._load_from_environment()
+        self._signed = production
 
     def _load_from_file(self, config_file: str) -> None:
         """Load configuration from JSON file (fail-closed model, Item 45 / Finding 7.2)."""
@@ -665,14 +682,14 @@ class ConfigManager:
                         except Exception:
                             _emit_config_audit(
                                 self.logger,
-                                f"Ignoring invalid P2P_LISTEN_PORT={value!r} in production "
+                                f"Ignoring invalid P2P_LISTEN_PORT in production "
                                 "(must be integer 1024-65535)",
                             )
                             continue
                         if not 1024 <= port <= 65535:
                             _emit_config_audit(
                                 self.logger,
-                                f"Ignoring out-of-range P2P_LISTEN_PORT={port} in production "
+                                f"Ignoring out-of-range P2P_LISTEN_PORT in production "
                                 "(must be 1024-65535)",
                             )
                             continue
@@ -683,13 +700,13 @@ class ConfigManager:
                         if not _is_log_dir_allowed(value):
                             _emit_config_audit(
                                 self.logger,
-                                f"Ignoring disallowed P2P_LOG_DIR={value!r} in production "
+                                f"Ignoring disallowed P2P_LOG_DIR in production "
                                 "(must be under ./logs)",
                             )
                             continue
                         norm = os.path.normpath(str(value).strip())
                         self.config[config_key] = norm
-                        self.logger.info(f"Applied production allowlisted env {env_var}->{config_key}={norm}")
+                        self.logger.info(f"Applied production allowlisted env {env_var}->{config_key}")
                         continue
                     # P2P_LOG_LEVEL: allow as-is.
                     self.config[config_key] = value
@@ -755,17 +772,16 @@ class ConfigManager:
             key: Configuration key
             value: Configuration value
         """
+        if self._signed:
+            raise ConfigurationError("Signed configuration cannot be changed at runtime")
         self.config[key] = value
-        # A4-19 (2026-10-17): never log raw values for secret-looking keys —
-        # the previous debug line wrote passphrases/tokens to log files.
-        if self._is_sensitive_key(key):
-            self.logger.debug(f"Set configuration {key}=[REDACTED]")
-        else:
-            self.logger.debug(f"Set configuration {key}={value}")
+        self.logger.debug("Updated configuration setting")
 
     @staticmethod
     def _is_sensitive_key(key: Any) -> bool:
         k_upper = str(key).upper()
+        if k_upper == "PIN" or k_upper.endswith("_PIN"):
+            return True
         return any(
             pat in k_upper
             for pat in ('KEY', 'SECRET', 'PASSWORD', 'PASSPHRASE', 'TOKEN', 'CREDENTIAL')
@@ -773,10 +789,11 @@ class ConfigManager:
 
     def to_dict(self) -> Dict[str, Any]:
         """Get configuration as dictionary with sensitive variables redacted (Item 53 / Finding 7.3)."""
-        redacted = {}
-        for k, v in self.config.items():
-            if self._is_sensitive_key(k):
-                redacted[k] = "[REDACTED]"
-            else:
-                redacted[k] = v
-        return redacted
+        def redact(value):
+            if isinstance(value, dict):
+                return {k: "[REDACTED]" if self._is_sensitive_key(k) else redact(v)
+                        for k, v in value.items()}
+            if isinstance(value, list):
+                return [redact(item) for item in value]
+            return value
+        return redact(self.config)

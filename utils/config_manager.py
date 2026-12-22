@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import secrets
+import threading
 from typing import Dict, Any, Optional
 from pathlib import Path
 
@@ -429,6 +430,19 @@ class ConfigManager:
         }
     }
     
+    _signed = False
+
+    @property
+    def config(self):
+        """Expose snapshots of production settings, preserving lab editability."""
+        return copy.deepcopy(self._config) if self._signed else self._config
+
+    @config.setter
+    def config(self, value):
+        if self._signed:
+            raise ConfigurationError("Cannot replace a signed configuration")
+        self._config = value
+
     def __init__(self, config_path: str = "config.json"):
         """
         Initialize configuration manager.
@@ -436,6 +450,8 @@ class ConfigManager:
         Args:
             config_path: Path to configuration file
         """
+        self._signed = False
+        self._source_path = os.path.abspath(config_path)
         self.config_path = config_path
         self.config: Dict[str, Any] = {}
         self._load_config()
@@ -684,7 +700,9 @@ class ConfigManager:
             raise ConfigurationError(
                 f"Invalid configuration '{self.config_path}': {'; '.join(errors)}"
             )
-    
+
+        self._signed = signed is not None
+
     def _merge_configs(self, user_config: Dict[str, Any], default_config: Dict[str, Any], _prefix: str = "") -> Dict[str, Any]:
         """
         Recursively merge user configuration with defaults.
@@ -797,13 +815,13 @@ class ConfigManager:
                         port = int(str(raw).strip())
                     except Exception:
                         _emit_config_audit(
-                            f"Ignoring invalid P2P_LISTEN_PORT={raw!r} in production "
+                            f"Ignoring invalid P2P_LISTEN_PORT in production "
                             "(must be integer 1024-65535)"
                         )
                         continue
                     if not 1024 <= port <= 65535:
                         _emit_config_audit(
-                            f"Ignoring out-of-range P2P_LISTEN_PORT={port} in production "
+                            f"Ignoring out-of-range P2P_LISTEN_PORT in production "
                             "(must be 1024-65535)"
                         )
                         continue
@@ -819,13 +837,13 @@ class ConfigManager:
                 if env_var == 'P2P_LOG_DIR':
                     if not _is_log_dir_allowed(raw):
                         _emit_config_audit(
-                            f"Ignoring disallowed P2P_LOG_DIR={raw!r} in production "
+                            f"Ignoring disallowed P2P_LOG_DIR in production "
                             "(must be under ./logs)"
                         )
                         continue
                     norm = os.path.normpath(str(raw).strip())
                     self.set(dotted, norm)
-                    logger.info(f"Applied production allowlisted env {env_var}->{dotted}={norm}")
+                    logger.info(f"Applied production allowlisted env {env_var}->{dotted}")
                     continue
                 if env_var == 'P2P_LOG_LEVEL':
                     self.set(dotted, str(raw).strip())
@@ -901,7 +919,7 @@ class ConfigManager:
                 return default
         
         return value
-    
+
     def set(self, key_path: str, value: Any) -> None:
         """
         Set configuration value by dot-separated key path.
@@ -910,6 +928,8 @@ class ConfigManager:
             key_path: Dot-separated path to configuration value
             value: Value to set
         """
+        if self._signed:
+            raise ConfigurationError("Signed configuration cannot be changed at runtime")
         keys = key_path.split('.')
         config = self.config
         
@@ -955,7 +975,7 @@ class ConfigManager:
         elif "audit" in module_name:
             fallback_key = "security.audit_logging.fallback_to_file"
 
-        return bool(self.get(fallback_key, False))
+        return not self._signed and self.get(fallback_key, False) is True
     
     def save(self, path: Optional[str] = None) -> bool:
         """
@@ -967,6 +987,9 @@ class ConfigManager:
         Returns:
             True if saved successfully, False otherwise
         """
+        if self._signed or _is_production():
+            logger.error("Refusing unsigned configuration write in production")
+            return False
         save_path = path or self.config_path
         target_dir = os.path.dirname(save_path) if os.path.dirname(save_path) else '.'
         temp_path = None
@@ -1003,7 +1026,7 @@ class ConfigManager:
         Returns:
             Complete configuration dictionary
         """
-        return self.config.copy()
+        return copy.deepcopy(self._config)
     
     def validate(self) -> tuple[bool, list[str]]:
         """
@@ -1028,19 +1051,19 @@ class ConfigManager:
             errors.append(f"Invalid security.level: {security_level}. Must be one of {valid_levels}")
 
         # Fail-closed invariants (military zero-trust): any violation is fatal.
-        if self.get("networking.tls.allow_plaintext_fallback", False) is True:
+        if self.get("networking.tls.allow_plaintext_fallback", False) is not False:
             errors.append("networking.tls.allow_plaintext_fallback must be false")
-        if self.get("networking.tls.allow_unauthenticated_fallback", False) is True:
+        if self.get("networking.tls.allow_unauthenticated_fallback", False) is not False:
             errors.append("networking.tls.allow_unauthenticated_fallback must be false")
-        if self.get("security.double_ratchet.fallback_to_basic", False) is True:
+        if self.get("security.double_ratchet.fallback_to_basic", False) is not False:
             errors.append("security.double_ratchet.fallback_to_basic must be false")
-        if self.get("security.hybrid_kex.fallback_to_x25519", False) is True:
+        if self.get("security.hybrid_kex.fallback_to_x25519", False) is not False:
             errors.append("security.hybrid_kex.fallback_to_x25519 must be false")
-        if self.get("security.audit_logging.fallback_to_file", False) is True:
+        if self.get("security.audit_logging.fallback_to_file", False) is not False:
             errors.append("security.audit_logging.fallback_to_file must be false")
         if self.get("authentication.required", True) is not True:
             errors.append("authentication.required must be true")
-        if self.get("authentication.anonymous_mode", False) is True:
+        if self.get("authentication.anonymous_mode", False) is not False:
             errors.append("authentication.anonymous_mode must be false")
 
         return (len(errors) == 0, errors)
@@ -1048,6 +1071,7 @@ class ConfigManager:
 
 # Global configuration instance
 _config_instance: Optional[ConfigManager] = None
+_config_lock = threading.RLock()
 
 
 def get_config(config_path: str = "config.json") -> ConfigManager:
@@ -1062,10 +1086,12 @@ def get_config(config_path: str = "config.json") -> ConfigManager:
     """
     global _config_instance
     
-    if _config_instance is None:
-        _config_instance = ConfigManager(config_path)
-    
-    return _config_instance
+    with _config_lock:
+        if (_config_instance is None or _config_instance._source_path != os.path.abspath(config_path)
+                or (_is_production() and not _config_instance._signed)):
+            return reload_config(config_path)
+
+        return _config_instance
 
 
 def reload_config(config_path: str = "config.json") -> ConfigManager:
@@ -1079,6 +1105,9 @@ def reload_config(config_path: str = "config.json") -> ConfigManager:
         New ConfigManager instance
     """
     global _config_instance
-    _config_instance = ConfigManager(config_path)
-    return _config_instance
+    with _config_lock:
+        # Never serve stale settings after a rejected reload.
+        _config_instance = None
+        _config_instance = ConfigManager(config_path)
+        return _config_instance
 

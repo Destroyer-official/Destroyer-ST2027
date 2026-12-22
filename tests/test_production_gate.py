@@ -133,13 +133,13 @@ def _module_gates():
         probes.append(("double_ratchet._pq_ratchet_production_mode",
                        double_ratchet._pq_ratchet_production_mode))
     except Exception as exc:  # pragma: no cover
-        probes.append(("double_ratchet IMPORT FAILED", lambda: (_ for _ in ()).throw(exc)))
+        probes.append(("double_ratchet IMPORT FAILED", lambda error=exc: (_ for _ in ()).throw(error)))
     try:
         import platform_hsm_interface
         probes.append(("platform_hsm_interface._softhsm_prod_strict",
                        platform_hsm_interface._softhsm_prod_strict))
     except Exception as exc:  # pragma: no cover
-        probes.append(("platform_hsm_interface IMPORT FAILED", lambda: (_ for _ in ()).throw(exc)))
+        probes.append(("platform_hsm_interface IMPORT FAILED", lambda error=exc: (_ for _ in ()).throw(error)))
     try:
         from security import hardening, monitor, graceful_degradation
         probes.append(("security.hardening._is_production", hardening._is_production))
@@ -147,14 +147,14 @@ def _module_gates():
         probes.append(("security.graceful_degradation._is_production",
                        graceful_degradation._is_production))
     except Exception as exc:  # pragma: no cover
-        probes.append(("security.* IMPORT FAILED", lambda: (_ for _ in ()).throw(exc)))
+        probes.append(("security.* IMPORT FAILED", lambda error=exc: (_ for _ in ()).throw(error)))
     try:
         import liboqs_wrapper
         if hasattr(liboqs_wrapper, "_liboqs_strict_mode"):
             probes.append(("liboqs_wrapper._liboqs_strict_mode",
                            liboqs_wrapper._liboqs_strict_mode))
     except Exception as exc:  # pragma: no cover
-        probes.append(("liboqs_wrapper IMPORT FAILED", lambda: (_ for _ in ()).throw(exc)))
+        probes.append(("liboqs_wrapper IMPORT FAILED", lambda error=exc: (_ for _ in ()).throw(error)))
     return probes
 
 

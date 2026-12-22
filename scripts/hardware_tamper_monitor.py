@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import ctypes.util
 import hashlib
 import json
 import logging
@@ -384,7 +385,6 @@ class DoD7PassMemoryWiper:
             if sys.platform == "win32":
                 return bool(ctypes.windll.kernel32.VirtualLock(ctypes.c_void_p(addr), ctypes.c_size_t(len(buffer))))
             elif sys.platform.startswith("linux"):
-                import ctypes.util
                 libc = ctypes.CDLL(ctypes.util.find_library("c"))
                 return libc.mlock(ctypes.c_void_p(addr), ctypes.c_size_t(len(buffer))) == 0
         except Exception:
@@ -399,7 +399,6 @@ class DoD7PassMemoryWiper:
             if sys.platform == "win32":
                 ctypes.windll.kernel32.VirtualUnlock(ctypes.c_void_p(addr), ctypes.c_size_t(len(buffer)))
             elif sys.platform.startswith("linux"):
-                import ctypes.util
                 libc = ctypes.CDLL(ctypes.util.find_library("c"))
                 libc.munlock(ctypes.c_void_p(addr), ctypes.c_size_t(len(buffer)))
         except Exception:
@@ -414,7 +413,6 @@ class DoD7PassMemoryWiper:
                 pass
         elif sys.platform.startswith("linux"):
             try:
-                import ctypes.util
                 libc = ctypes.CDLL(ctypes.util.find_library("c"))
                 libc.sync()
             except Exception:
