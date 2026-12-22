@@ -25,3 +25,15 @@ Python shutdown discards the pending queue by default. Production disallows pers
 ## Independent assessment
 
 Retain the [acceptance register](stage9/current.csv) and resolve V04, V05, V08, V11, V13 and V15 against authenticated originals. The missing historical evidence cannot be replaced by a new local run. Validate enrolled physical signers, independently verified measured boot, separate devices, interruption and recovery, and protected release signing. Recheck dependencies and run the complete platform suites on the candidate. Record failures and skips alongside passes. Only the responsible authority can approve a defined deployment.
+
+## Single-host internet exercise on 4d39462 with updated test harness
+
+Windows reported TPM 2.0 ready for storage and attestation. The project TBS provider returned two distinct nonzero 32-byte GetRandom responses. This checks availability only. The configured PKCS#11 module was SoftHSM. No hardware identity signing or remote attestation occurred.
+
+Two separate hidden Windows consoles ran the native developer stream under one account using disposable identities and a shared test PSK. The tested release executable had SHA-256 digest `31C22BFFBD6E2B05A2537E098EA92F92F0775D12C646F03EFF7A7EACFCA4E492`. This identifies the local build only.
+
+A temporary external test adapter bound only to loopback and sent native stream bytes as binary frames over TLS to echo.websocket.org. It forwarded the returned bytes to the opposite process only after matching each outgoing batch digest in order. Both directions shared one outbound WebSocket. Alpha sent 64,242 bytes and Bravo sent 80,676 bytes through the echo path, excluding WebSocket and TLS overhead. The harness compared the displayed authentication strings, checked receipt of two greetings, confirmed epoch 1, checked two further messages and required authenticated closure on both sides. Both station working directories were empty at exit.
+
+The adapter was used only for this exercise. The service could observe network metadata and protocol traffic. Do not use public echo services with real credentials or sensitive data. This route does not test independent networks, NAT traversal, direct internet listeners, relay tampering or a compromised host. Same-host comparison cannot replace independent operator verification.
+
+The local native lifecycle suite passed 26 tests with the strict release executable. An initial run hit a Windows permission error during pytest cleanup of its shared temporary directory. A separate temporary root resolved the runner error. The updated fixture removes generated credentials during normal teardown, including provisioning errors. Abrupt process termination and storage remnants remain outside that guarantee.

@@ -4,6 +4,7 @@ from pathlib import Path
 import queue
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -16,12 +17,18 @@ pytestmark = pytest.mark.skipif(not BIN.is_file(), reason="requires native relea
 
 
 class Station:
-    def __init__(self, cwd, env, args, executable=BIN):
+    def __init__(self, cwd, env, args, executable=BIN, *, console=False):
         self.log = []
         self.lines = queue.Queue()
+        options = {}
+        if console and os.name == "nt":
+            startup = subprocess.STARTUPINFO()
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = subprocess.SW_HIDE
+            options.update(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup)
         self.proc = subprocess.Popen(
             [executable, *args], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace",
+            stderr=subprocess.STDOUT, text=True, encoding="utf8", errors="replace", **options,
         )
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
@@ -65,16 +72,24 @@ class Station:
 
 
 @pytest.fixture
-def lab(tmp_path):
+def station_root():
+    # pytest normally retains several runs. Delete disposable credentials
+    # even when provisioning fails before the lab fixture yields.
+    with tempfile.TemporaryDirectory() as directory:
+        yield Path(directory)
+
+
+@pytest.fixture
+def lab(station_root):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("P2P_", "SECURE_P2P_", "ST2027_", "CNSA_"))}
     for name in ("a", "b", "other"):
         subprocess.run([BIN, "auth-keygen", "--out-sk", name + ".sk", "--out-pk", name + ".pk"],
-                       cwd=tmp_path, env=env, check=True, capture_output=True, timeout=10)
+                       cwd=station_root, env=env, check=True, capture_output=True, timeout=10)
     for key in ("shared", "different"):
-        subprocess.run([BIN, "keygen", "--out", key], cwd=tmp_path, env=env,
+        subprocess.run([BIN, "keygen", "--out", key], cwd=station_root, env=env,
                        check=True, capture_output=True, timeout=10)
-    work = tmp_path / "work"
+    work = station_root / "work"
     work.mkdir()
     peers = []
 
@@ -83,9 +98,9 @@ def lab(tmp_path):
         args = ["node", "--transport", transport, "--role", role,
                 "--interval-ms", "5", "--quantum", "496" if transport == "stream" else "512",
                 "--zero-footprint", "--require-mutual-auth", "--timeout-ms", "25000",
-                "--auth-sk-file", str(tmp_path / (local + ".sk")),
-                "--peer-auth-pk-file", str(tmp_path / ("other.pk" if wrong == "pin" else peer + ".pk")),
-                "--psk-file", str(tmp_path / ("different" if wrong == "psk" else "shared"))]
+                "--auth-sk-file", str(station_root / (local + ".sk")),
+                "--peer-auth-pk-file", str(station_root / ("other.pk" if wrong == "pin" else peer + ".pk")),
+                "--psk-file", str(station_root / ("different" if wrong == "psk" else "shared"))]
         if not terminal:
             args += ["--headless", "--stdin"]
         if addr:
@@ -240,9 +255,9 @@ def test_startup_deadline_covers_accept_and_stalled_handshake(lab, stalled_peer)
     assert "ACTIVE" not in log and "EMIT_MSG" not in log
 
 
-def test_unprovisioned_document_directory_refused_before_listening(lab, tmp_path):
+def test_unprovisioned_document_directory_refused_before_listening(lab, station_root):
     start, _, _ = lab
-    directory = tmp_path / "not-provisioned"
+    directory = station_root / "not-provisioned"
     a = start("responder", "stream", "127.0.0.1:0", None, extra=["--recv-dir", str(directory)])
     log = a.finish(False)
     assert "--recv-dir" in log and "LISTENING" not in log
@@ -250,11 +265,11 @@ def test_unprovisioned_document_directory_refused_before_listening(lab, tmp_path
 
 
 @pytest.mark.parametrize("collision", [True, False])
-def test_document_commit_or_abort(lab, tmp_path, collision):
+def test_document_commit_or_abort(lab, station_root, collision):
     start, _, _ = lab
-    directory = tmp_path / "inbox"
+    directory = station_root / "inbox"
     directory.mkdir(mode=0o700)
-    source = tmp_path / "binary.dat"
+    source = station_root / "binary.dat"
     source.write_bytes(bytes(range(256)) * 9 + b"\x00")
     dest = directory / source.name
     if collision:
@@ -314,9 +329,9 @@ def developer_args(root, role, endpoint):
             "--peer-auth-pk-file", root / (peer + ".pk"), "--psk-file", root / "shared"]
 
 
-def test_developer_refuses_downgrade_before_listening(lab, tmp_path):
+def test_developer_refuses_downgrade_before_listening(lab, station_root):
     _, env, work = lab
-    good = developer_args(tmp_path, "responder", "127.0.0.1:0")
+    good = developer_args(station_root, "responder", "127.0.0.1:0")
     def refused(args, **overrides):
         child = subprocess.run([BIN, *args], cwd=work, env={**env, **overrides},
                                capture_output=True, timeout=8)
@@ -330,46 +345,48 @@ def test_developer_refuses_downgrade_before_listening(lab, tmp_path):
         refused([v for v in good if v != "--developer-session"], **{setting: "1"})
     for option in ("--production", "--burst-only", "--lab", "--strict-hardware"):
         refused(good + [option])
-    refused(good + ["--auth-sk-file", tmp_path / "b.sk"])
+    refused(good + ["--auth-sk-file", station_root / "b.sk"])
     refused([v for v in good if v != "--require-cookie"])
-    refused([tmp_path / "other.pk" if v == tmp_path / "a.pk" else v for v in good])
-    refused(good[:-1] + [tmp_path / "a.sk"])
+    refused([station_root / "other.pk" if v == station_root / "a.pk" else v for v in good])
+    refused(good[:-1] + [station_root / "a.sk"])
 
 
 @pytest.mark.parametrize("launcher", [False, pytest.param(True, marks=pytest.mark.skipif(
     os.name != "nt", reason="Windows station launcher"))])
-def test_developer_stream_lifecycle(lab, tmp_path, launcher):
+def test_developer_stream_lifecycle(lab, station_root, launcher):
     import hashlib
     import shutil
 
     _, env, work = lab
     if launcher:
-        script = tmp_path / "scripts/start_station.ps1"
+        script = station_root / "scripts/start_station.ps1"
         script.parent.mkdir()
         shutil.copyfile(ROOT / "scripts/start_station.ps1", script)
-        binary = tmp_path / "rust_data_plane/target/release/secure-transmit.exe"
+        binary = station_root / "rust_data_plane/target/release/secure-transmit.exe"
         binary.parent.mkdir(parents=True)
         shutil.copyfile(BIN, binary)
         env["P2P_NATIVE_SHA384"] = hashlib.sha384(binary.read_bytes()).hexdigest()
 
     def start(role, addr):
+        station_dir = work / role
+        station_dir.mkdir()
         if not launcher:
-            return Station(work, env, developer_args(tmp_path, role, addr))
+            return Station(station_dir, env, developer_args(station_root, role, addr), console=True)
         local, peer, station, setting = (("a", "b", "alpha", "BIND_ENDPOINT") if role == "responder"
                                           else ("b", "a", "bravo", "PEER_ENDPOINT"))
         # Keep PowerShell's own module cache outside the session work directory.
-        settings = dict(env, PSModuleAnalysisCachePath=str(tmp_path / "ModuleAnalysisCache"),
-                        LOCALAPPDATA=str(tmp_path), P2P_AUTH_SK_FILE=str(tmp_path / (local + ".sk")),
-                        P2P_AUTH_PK_FILE=str(tmp_path / (local + ".pk")),
-                        P2P_PEER_AUTH_PK_FILE=str(tmp_path / (peer + ".pk")),
-                        P2P_PSK_FILE=str(tmp_path / "shared"))
+        settings = dict(env, PSModuleAnalysisCachePath=str(station_root / "ModuleAnalysisCache"),
+                        LOCALAPPDATA=str(station_root), P2P_AUTH_SK_FILE=str(station_root / (local + ".sk")),
+                        P2P_AUTH_PK_FILE=str(station_root / (local + ".pk")),
+                        P2P_PEER_AUTH_PK_FILE=str(station_root / (peer + ".pk")),
+                        P2P_PSK_FILE=str(station_root / "shared"))
         for key in ("AUTH_PK", "PEER_AUTH_PK"):
             public_file = Path(settings["P2P_" + key + "_FILE"])
             settings["P2P_" + key + "_SHA384"] = hashlib.sha384(public_file.read_bytes()).hexdigest()
         settings["P2P_" + setting] = addr
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        return Station(work, settings, ["-NoProfile", "-NonInteractive", "-File", script,
-                                        "-Station", station, "-DeveloperSoftware"], shell)
+        return Station(station_dir, settings, ["-NoProfile", "-NonInteractive", "-File", script,
+                                        "-Station", station, "-DeveloperSoftware"], shell, console=True)
 
     a = start("responder", "127.0.0.1:0")
     b = None
@@ -377,11 +394,18 @@ def test_developer_stream_lifecycle(lab, tmp_path, launcher):
         # Allow cold PowerShell startup on shared Windows runners only.
         addr = a.until("LISTENING addr=", timeout=45 if launcher else 15).split("addr=")[1].split()[0]
         b = start("initiator", addr)
+        codes = []
         for peer in (a, b):
             peer.until("COOKIE_GATE", timeout=45 if launcher else 15)
-            peer.until("stream: ACTIVE")
+            banner = peer.until("stream: ACTIVE")
+            codes.append(banner.split("sas=")[1].split()[0])
+        assert codes[0] and codes[0] == codes[1]
+        a.send("exercise-alpha-ready")
+        b.until("exercise-alpha-ready")
+        b.send("exercise-bravo-ready")
+        a.until("exercise-bravo-ready")
         if launcher:
-            for key_path in (tmp_path / "a.pk", tmp_path / "b.pk"):
+            for key_path in (station_root / "a.pk", station_root / "b.pk"):
                 with pytest.raises(PermissionError):
                     with key_path.open("r+b"):
                         pass
@@ -389,6 +413,8 @@ def test_developer_stream_lifecycle(lab, tmp_path, launcher):
         b.until("RATCHET_CONFIRM_RECV epoch=1")
         a.send("developer-message")
         b.until("developer-message")
+        b.send("exercise-bravo-complete")
+        a.until("exercise-bravo-complete")
         b.send("/quit")
         for peer in (a, b):
             output = peer.finish()
@@ -397,14 +423,18 @@ def test_developer_stream_lifecycle(lab, tmp_path, launcher):
         a.close()
         if b:
             b.close()
+        for role in ("responder", "initiator"):
+            directory = work / role
+            if directory.exists():
+                directory.rmdir()  # Any unexpected session files fail the test.
 
 
 @pytest.mark.parametrize("collision", ["psk", "seed", "public", "same"])
-def test_provisioning_does_not_replace_existing_keys(lab, tmp_path, collision):
+def test_provisioning_does_not_replace_existing_keys(lab, station_root, collision):
     _, env, work = lab
-    existing = tmp_path / "shared"
+    existing = station_root / "shared"
     before = existing.read_bytes()
-    seed, public = tmp_path / "new.sk", tmp_path / "new.pk"
+    seed, public = station_root / "new.sk", station_root / "new.pk"
     if collision == "psk":
         args = ["keygen", "--out", existing]
     else:
