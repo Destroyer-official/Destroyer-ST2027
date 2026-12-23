@@ -1439,7 +1439,7 @@ Dispatched by [`tor_transport/src/main.rs`](tor_transport/src/main.rs) over anon
 
 | Mode Flag | Arguments | Purpose |
 | :--- | :--- | :--- |
-| `--mode client-auth-keygen` | `[--out-pk PATH] [--out-sk PATH]` | Generates Curve25519 `ClientAuthV3` descriptor keypair. |
+| `--mode client-auth-keygen` | `--out-pk PATH --out-sk PATH` | Requires two new files. Never prints private keys. Generates Curve25519 `ClientAuthV3` descriptor keypair. |
 | `--mode responder` | `[--port 443] [--client-auth-pk KEY|PATH] [--require-restricted-discovery] [--quantum BYTES] [--tor-circuits 1..4] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]` | Hosts ephemeral Arti onion service with `vanguards = Full` and MILS quantum/circuit guards. |
 | `--mode initiator` | `--to <56-char>.onion:<port> [--auth-sk-file PATH | --auth-sk-stdin] [--quantum BYTES] [--tor-circuits 1..4] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]` | Connects over isolated Arti circuits without exposing localhost SOCKS5 ports. |
 

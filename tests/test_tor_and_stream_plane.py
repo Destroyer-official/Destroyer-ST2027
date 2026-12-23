@@ -257,26 +257,33 @@ def test_tor_production_requires_bridge_sha384_pin_fail_closed(tmp_path: Path):
     assert "--tor-bridge-sha384" in (resp.stderr + resp.stdout)
 
 
-@pytest.mark.skipif(not TOR_BIN.exists(), reason="release secure-transmit-tor binary not built")
-def test_tor_bridge_client_auth_keygen_and_clearnet_refusal(tmp_path: Path):
-    """Verify embedded Arti bridge generates valid ClientAuthV3 keys, refuses overwrites, and refuses clearnet/IP targets."""
-    gen = subprocess.run(
-        [str(TOR_BIN), "--mode", "client-auth-keygen"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert re.search(r"CLIENT_AUTH_PK=descriptor:x25519:[A-Z2-7]{52}", gen.stdout)
-    assert re.search(r"CLIENT_AUTH_SK_HEX=[0-9a-f]{64}", gen.stdout)
+@pytest.fixture
+def bridge_key_dir():
+    # Do not retain disposable authorization keys in pytest's run history.
+    with tempfile.TemporaryDirectory() as folder:
+        yield Path(folder)
 
-    pk_out = tmp_path / "cauth.pk"
-    sk_out = tmp_path / "cauth.sk"
-    subprocess.run(
-        [str(TOR_BIN), "--mode", "client-auth-keygen", "--out-pk", str(pk_out), "--out-sk", str(sk_out)],
-        check=True,
-        capture_output=True,
-        text=True,
+
+@pytest.mark.skipif(not TOR_BIN.exists(), reason="release secure-transmit-tor binary not built")
+def test_tor_bridge_client_auth_keygen_and_clearnet_refusal(bridge_key_dir: Path):
+    """Verify embedded Arti bridge generates valid ClientAuthV3 keys, refuses overwrites, and refuses clearnet/IP targets."""
+    pk_out = bridge_key_dir / "cauth.pk"
+    sk_out = bridge_key_dir / "cauth.sk"
+    command = [str(TOR_BIN), "--mode", "client-auth-keygen"]
+    for args in ([], ["--out-pk", str(pk_out)], ["--out-sk", str(sk_out)],
+                 ["--out-pk", str(pk_out), "--out-sk", str(pk_out)],
+                 ["--out-pk", str(pk_out), "--out-sk", str(sk_out), "--out-sk", str(sk_out)]):
+        rejected = subprocess.run(command + args, capture_output=True, text=True, timeout=15)
+        assert rejected.returncode != 0
+        assert not rejected.stdout
+        assert not re.search(r"[a-fA-F0-9]{64}", rejected.stderr)
+        assert not pk_out.exists() and not sk_out.exists()
+    generated = subprocess.run(
+        command + ["--out-pk", str(pk_out), "--out-sk", str(sk_out)],
+        check=True, capture_output=True, text=True, timeout=15,
     )
+    assert not generated.stdout
+    assert not re.search(r"[a-fA-F0-9]{64}", generated.stderr)
     assert re.search(r"^descriptor:x25519:[A-Z2-7]{52}$", pk_out.read_text(encoding="utf-8").strip())
     assert re.search(r"^[0-9a-f]{64}$", sk_out.read_text(encoding="utf-8").strip())
     overwrite = subprocess.run(
@@ -300,20 +307,16 @@ def test_tor_bridge_client_auth_keygen_and_clearnet_refusal(tmp_path: Path):
     not (RUST_BIN.exists() and TOR_BIN.exists()),
     reason="release binaries not built",
 )
-def test_tor_bridge_bad_sha384_pin_refused_fail_closed(tmp_path: Path):
+def test_tor_bridge_bad_sha384_pin_refused_fail_closed(bridge_key_dir: Path):
     """--tor-bridge-sha384 must verify the exact SHA-384 of secure-transmit-tor before spawning."""
     env = _clean_lab_env()
-    psk_path, i_sk, _i_pk, _r_sk, r_pk = _provision_identity_and_psk(tmp_path, env)
-    gen = subprocess.run(
-        [str(TOR_BIN), "--mode", "client-auth-keygen"],
-        check=True,
-        capture_output=True,
-        text=True,
+    psk_path, i_sk, _i_pk, _r_sk, r_pk = _provision_identity_and_psk(bridge_key_dir, env)
+    cauth_sk = bridge_key_dir / "client_auth.sk"
+    subprocess.run(
+        [str(TOR_BIN), "--mode", "client-auth-keygen", "--out-pk", str(bridge_key_dir / "client_auth.pk"),
+         "--out-sk", str(cauth_sk)],
+        check=True, capture_output=True, text=True, timeout=15,
     )
-    m_sk = re.search(r"CLIENT_AUTH_SK_HEX=([0-9a-f]{64})", gen.stdout)
-    assert m_sk is not None
-    cauth_sk = tmp_path / "client_auth.sk"
-    cauth_sk.write_text(m_sk.group(1), encoding="utf-8")
 
     # Wrong 96-hex SHA-384 pin must fail closed before spawning Tor.
     wrong_pin = "00" * 48

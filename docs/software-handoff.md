@@ -65,4 +65,25 @@ Push-Location tor_transport
 try { cargo deny --locked check } finally { Pop-Location }
 ```
 
-This is local software evidence. The separate cargo-audit check, cross-platform CI, independent review of the downstream patches, live Tor behavior and release provenance still require verification. No hardware signing, public Tor session or anonymity verification was performed. The Windows launcher remains loopback by default. Deployment is blocked.
+This is local software evidence. The separate cargo-audit check, cross-platform CI, independent review of the downstream patches, live Tor behavior and release provenance still require verification. That offline run involved no hardware signing, public Tor session or anonymity verification. The Windows launcher remains loopback by default. Deployment is blocked.
+
+## Live Tor console exercise on Windows
+
+Two separate native Windows console processes shared one host and account. The temporary harness used disposable software credentials, the release messaging executable and a debug bridge built from the patched lockfile. Only the two test stations were involved. It sampled sockets on the test process trees, compared the two authentication strings, checked receipt of synthetic text in each direction before and after rekey and counted bridge work directories before removing the harness directory. No third-party endpoint testing was performed.
+
+The first attempt timed out waiting for the service to become reachable. In the second, Bravo rejected a copied authorization file because copying lost the explicit Windows owner permission. Alpha timed out and one work directory remained. A fresh pair using the originally permissioned files exchanged four messages over Tor and confirmed epoch 1. Both clients reported authenticated closure, but two work directories still existed. The harness removed them. A timeout, forced termination or power loss can still leave files. Do not infer secure erasure from an empty directory.
+
+The bridge now requires both output paths for client authorization generation. It refuses to print private keys or overwrite existing files. Use the generated private file under its original restricted permissions. Verify the pair before enrollment. If the public output fails after the private file is written, the private file remains and the command reports failure.
+
+Two intermediate builds delivered the messages but failed to confirm both shutdowns. Closing the writer immediately could end a circuit while the final close was in transit. The single-stream bridge now allows up to four seconds after flushing local input for pending traffic to drain before shutting down the writer. A partial frame header or payload is an error. The client releases session key owners before waiting for the worker, and requires successful worker exit before reporting authenticated closure. The worker reports failure if its temporary directory remains. A separate test covers simultaneous EOF.
+
+### Final retest
+
+Both consoles reached TOR-ONION-STREAM with matching authentication strings. Each received a message before and after confirmed rotation to epoch 1. Both reported authenticated close and returned zero. In 1,155 process samples without sampling errors, only the two Tor workers showed network sockets. No surviving child or bridge work directory was observed before harness cleanup. This is one successful run on this build. Sampling cannot exclude brief connections, system-level network activity, memory remnants or correlation. No packet capture, independent devices, release-mode bridge, hardware-backed signing or anonymity assurance was established. The startup timeout case above remains a cleanup concern.
+
+| Local binary | SHA-256 |
+| --- | --- |
+| Release messaging client | `0D7E17A50A8FF24B1FD76852D86FFD20C6A351F2F6AE8850F0A2C91D195761D8` |
+| Debug Tor bridge | `0F5B81043BB8FAA0386729EF2E40FD5DF521CFF4A1FB8D4403D164300C6FB820` |
+
+The locked offline Rust suite passed 17 checks. Four Python command-line tests were also invoked directly with the above binaries. The release client passed 47 selected local lifecycle, custody and deployment checks. The 21 custody and deployment checks were repeated against the final bridge source manifest. Earlier debug builds and the public broker exercise are separate runs. The default launcher remains loopback only.

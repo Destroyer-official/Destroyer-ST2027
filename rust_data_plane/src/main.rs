@@ -6180,7 +6180,6 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                 close_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
             }
             if close_sent && close_received {
-                println!("stream: AUTHENTICATED_CLOSE");
                 break;
             }
 
@@ -6532,17 +6531,6 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         reader_task.abort();
         let _ = reader_task.await;
         drop(tx_half);
-        if let Some(mut child) = bridge_child.take() {
-            // Closing stdin triggers clean EOF in `secure-transmit-tor` so its
-            // `VolatileWorkDir::drop` 3-pass wipe runs before process exit.
-            if tokio::time::timeout(Duration::from_secs(3), child.wait())
-                .await
-                .is_err()
-            {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
-        }
         drop(current_frame_key);
         drop(pending_frame_key.take());
         drop(pcs_ratchet);
@@ -6551,10 +6539,27 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         drop(outbound_docs);
         drop(stdin_rx);
 
+        if let Some(mut child) = bridge_child.take() {
+            // The transport close and the local worker exit are separate
+            // outcomes. Release session keys before waiting for the worker.
+            let exited_cleanly = match tokio::time::timeout(Duration::from_secs(15), child.wait()).await {
+                Ok(Ok(status)) => status.success(),
+                _ => {
+                    let _ = child.kill().await;
+                    false
+                }
+            };
+            if !exited_cleanly {
+                return Err("Tor bridge shutdown incomplete".into());
+            }
+        }
         if let Some(err_msg) = confirm_failure {
             return Err(err_msg);
         }
 
+        if close_sent && close_received {
+            println!("stream: AUTHENTICATED_CLOSE");
+        }
         if zeroized || zero_footprint {
             print!("\x1b[2J\x1b[3J\x1b[H");
             let _ = std::io::stdout().flush();
