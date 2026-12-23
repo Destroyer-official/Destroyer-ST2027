@@ -45,9 +45,9 @@
     "sha3_512": "bc5664b1c7aa82294f1efba356f729110530a5b5850e1c12dc355c7de8ad27f6bcca813f3f0021326766a977d8f60a3b17212c1b7a1a2623b8b52c354874f1e0"
   },
   "scripts/deploy_production.py": {
-    "size_bytes": 28111,
-    "sha512": "12574d31d26ebef44854a387af44a6d1775a6bebc1114ef30e92d5786457f8a28903c18ac8fab01b807c2970a7f9dd82d0197cd01a76b95594f2bb424431e08d",
-    "sha3_512": "6d43ca4a2794c75bb01e3df0ff5a23b1ff9151f8e20433ea02a63a598414e7984a04374d17485d7c3ae0b70468d91fa2e1fb636c4f2070c2f001d338bf6d7ed2"
+    "size_bytes": 28756,
+    "sha512": "5b97ed8cefd745f5fe9b2cf1817cc90e4926d9ce14f7eb68faa717e68b1d58e638c1983e2e7e651d267707921c2e365a9da19e96384986a809f9341d5e6997df",
+    "sha3_512": "d31420ce6c30f69e88afb3bcc1b0ac41b670797cf20820bf3a21f58eaae33fc8f45eddf1d6606639f0f2c1c70f7b977c4f461ee5576652c72cdde17975d40107"
   },
   "secure_p2p.py": {
     "size_bytes": 937895,
@@ -195,14 +195,14 @@
     "sha3_512": "093f39eeebc8aac0cb55f5bbc5eda9c05b0e52c2067f8f06b0704ffc2feb28671645db04f5fd381993b1256247fd33d2caa4ea17b588fa6dfd2b1cc39f763b22"
   },
   "tor_transport/Cargo.toml": {
-    "size_bytes": 1594,
-    "sha512": "587b7c028acd307eca7652f7340df6347b7557532b2702cf99343b7ace5c1e9e233f4d6cbb097900c1e2662413ead2039110056174a462e39b2663550b29a7e2",
-    "sha3_512": "8efe62c9fe5dab7a0688c9f2e00dd8b20ddf1f0bd7ca5927bd3c592288bd9308e7c64727fde67a7e17788add9d8547695075cfc0fee0aab5a44dd73484ed9f88"
+    "size_bytes": 1789,
+    "sha512": "834d2832141f3ab100afa3675f4fb56b7b21d71e48103a2f2f035a491a07f16236247d19bfb7a46cfde2363ba24a1a611584863464ef27f2c2f1a09c6a29730d",
+    "sha3_512": "2d4145cad20308c13b00fb99293ef0609d92dd1aabaf87fceadf4544fb984795fd7b76aab7da4fe979a64a1b67efd801277983cbe5dbc97a51130ad36c68063c"
   },
   "tor_transport/Cargo.lock": {
-    "size_bytes": 134405,
-    "sha512": "6f19270e998bf55b07a76f257381b92efa474800e00650c2f0e9ff30404cdb391dfbcd9e3d3a8585c2915b87c7070e27eccf507451b644fc54578f1b3d22525a",
-    "sha3_512": "65d86bb3d2bf409548c4417af55caa15de1949607503c80146928640e4bec9f8be68cba7cda65d578214d2d28250270fc8c2084ad996e6507448a3f8421f2828"
+    "size_bytes": 130340,
+    "sha512": "33e95bcb8ca2d4cd081073436524c80cecc31054f765e5ff666f1966a979959addced4214961263d102ecd600d1a358304025f89ebd8e09338b77fee9fc1e933",
+    "sha3_512": "4df4cda8dff4a9d1e73e9141b83820d04c066b7213ed3b67fefbfd434df6e0bff938a1eaf96d93dda68d67216083f77e9324b87a99806efb6816e91a76e10448"
   },
   "tor_transport/deny.toml": {
     "size_bytes": 1003,
@@ -348,5 +348,365 @@
     "size_bytes": 184030,
     "sha512": "d958c4087ed98a25fe91b5fc73287c69e398b668229dfb2f8387553651847b0f0a629fa54ab3526a608048d7f011ecfcc5d5de3a8e0009212d3bd10b35b55180",
     "sha3_512": "1eb29b307688893b01ff3cb144fd47eaa06d79e5c50dc37b457d9e4dfe28d7a431f711addeb16a1e06232ca353deaf8774f55f52238c5cd02b81ef8b3d8ce351"
+  },
+  "tor_transport/tests/rsa_compat.rs": {
+    "size_bytes": 2305,
+    "sha512": "b19707d8736e87174084c2be2921e665a276396513d3ef9c99de84d59e0807d5310d6ec76ca7c2393d0435fb10cffd4023f3a6e540ed726421ae5d48c8b9931c",
+    "sha3_512": "3b6b24e5acd33aebfa6b6acf47a94f2dc1cbbd28eaab783b2d2fa54817f035d9ebace2313f51b8240e8b5237080200458b1687e192920b8b7c233c69790014bf"
+  },
+  "tor_transport/vendor/NOTICE.md": {
+    "size_bytes": 1973,
+    "sha512": "4f61fc2ec2a19b0bde44b0d42f297a888cd7bd103881aba26f5f6f10f8cb96fd843d63e2979c4f164a37616f5af24b87892ed285106c1c0b091118c76b701f79",
+    "sha3_512": "214927b49445c9322277867f9c607b6c32c4e6ebad09810e2c370382cd4c2df06a36fc2174f0c2cf265d20047769d96c6da431374fe15c740ee7e6936a131993"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/.cargo_vcs_info.json": {
+    "size_bytes": 101,
+    "sha512": "7384d9ff57d1d3956651e4d3d890ced0dd405c75cbfcb2f5476a473f737172ba65b342a275a34d92361c4af76d77016abd8bbe0b7c2968a387bce77c8a616572",
+    "sha3_512": "711143bdfc45924cb37b7ff71b69eff6954591670e0631af3af81cf40fa1a2a43742727b96daf735dbb452e85e431d828ea9b83537149440f91b2bcceaf65914"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/Cargo.toml": {
+    "size_bytes": 4008,
+    "sha512": "f26a263bcdef84f4290f6114ae71a722d35dc58f22b96889b62da1d93d4b00e4df641299249033127a906740f9fc3d1ad7403182a0d774c0c5546128f7bcb045",
+    "sha3_512": "09c0987663d3a63d4ad52e55b767a941870799817880b4a0aff52d3f1b900a617f044aa75bc593493ac730e1ec87f5446a2e695a92eee82b0384f35ae5179bdc"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/LICENSE-APACHE": {
+    "size_bytes": 10849,
+    "sha512": "5119f6179b85acc303cf17cd6dbe86193ccb831c3176f0cc2633e1b0ca9e832cac5fcff83992f181db06bb22d8ec273d4faec59dbbd897d242dd696c38d42830",
+    "sha3_512": "da86c07abe6d2e0a0bc117b01518b75960eb9657519db7eb4c101eb398cc0ea01ec277fbdfed1bfde66557cef331b4b416971989f51f846ec00f6fe7bffd1be9"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/LICENSE-MIT": {
+    "size_bytes": 1082,
+    "sha512": "0b6f6937311a6d0300258a7390b96af8e6f840a126364863b6bd59fb89a5ac7193e005c41f725c5de1320bb2358cf38263adf2727238d2625535aa6027c8fbea",
+    "sha3_512": "8445e4da4c3c3f09e9c3d2b328bd39ff6099e27ba98ef86d782d1463345a900bd4318c20802d4608c233b7e000cf4e47fe8c3448119b0583b2b2afd7f57312ba"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/README.md": {
+    "size_bytes": 6769,
+    "sha512": "eac1a8c1f68de8fe67a882c3b44758dfb1df3d850357e2d16cba25a303df981b555d28509abf3a9149124885987597addca38f4a9ee402136c243009bbe48634",
+    "sha3_512": "814afc070fd7a58b504ccf0cc98791e0381732b9c371f9bd8e83d515a620f94112a585807264768307b303eef381ab0768704b962f693a3000fc0b177cb00fad"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/algorithm.rs": {
+    "size_bytes": 14910,
+    "sha512": "416d8ad37fbff09f2367ed38464cf413efad34452b0aecb8c05355729aee8e755100fea28c10dcd9f727192d31f00e82ce098368a7130b8d9236ed9739f4b1bf",
+    "sha3_512": "96eeb4e19bd73482a987c1621e986e658a3c709e3a509b4d35dbee937ed0f41e7d242b2a6f3ab1bf6fe938bf0ae27930dfe2fb216fdc88e667e551cd86076e06"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/algorithm/name.rs": {
+    "size_bytes": 3706,
+    "sha512": "9bdbe9a1edb5d7d9b62538ec1a6e6bee42f21464e4590fff62ed78563c5d5db6aba4891f76e3e8c1224bf680b9647ee953f7ca5735eada915b963d37d4f63cd3",
+    "sha3_512": "77ec378f3e438e75734d26e45ce18d9a5488414cde871f06a0ead1efd7d92a90df6bacec6dae48546a51b9271816734f8d8b76cf36f2dfbf9e3dfbd5b405ca93"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/authorized_keys.rs": {
+    "size_bytes": 10867,
+    "sha512": "b1df0e8e2509b31f00ae1b21ea0b31ab5fbeff9eec9b6fe2d730037c209ee0674aea111254607e9486ede2e75b2d61fc5637571311f4399e4374ce9c09d7d055",
+    "sha3_512": "751ca72dce59499e5b67919782e9d915218d1bfae9bbfa4bf6b512f842a33b8b801fd8f9a8fe5517de760c536c2fc9e6b67bea686ac052c3d82eb6e8853fab90"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/certificate.rs": {
+    "size_bytes": 19134,
+    "sha512": "bb4feb3c870f43ffa444a4c644beca4689530293048843991d3510e5ccd199192f2130797c4eccbdad7262aa707a3083931de4fe3a26ab6bb5326e4675bc2198",
+    "sha3_512": "f7e89a1086275b96a5bcc8c645035b67ee70b44a29eaeb07a0d805dba801e7915d6e33689bf98b540931adfcb13d7a842e721abd3dcb90565ed4914d52768c7d"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/certificate/builder.rs": {
+    "size_bytes": 10397,
+    "sha512": "28bcac162c1ad196347fef73bfb092a7e49876ff14154f5c10620a405501a120eeef3361688aa0abc477c3185421688cb6348f8a8ad29b2e9dc36561193828f2",
+    "sha3_512": "fe83809c048126ed5d5340c85dcb1a29f867df7c14eba2ac3dcc44c76fade19376faacc3cb82adaaddef67ca796aabf84d4db75f5a9d98721c1be3fa4a5c2555"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/certificate/cert_type.rs": {
+    "size_bytes": 1420,
+    "sha512": "dd0e9711402c641c513a10aa53a6458e463078ad2a4280851337e9fa224b2bff3536dee1d1dc1ee0cb7e2f0e0c66537f142a067442cca44bec8c68ea6ee7aa15",
+    "sha3_512": "cbc599d479f5d70c2e6d94dc03d1c848313939b62fead2c782a98167bd5e5f8a5bbdda8c0d21bde8851275f650cfb489716cfac37751475f45fc1828f1f3b40e"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/certificate/field.rs": {
+    "size_bytes": 1887,
+    "sha512": "6067d52ee1e5a7563393df63a9be5d00150472e3a9769b738ff0622f80076177e5715fc216d26431e77f82b483623af0f6074feed3f0308b2cb465f7e1976720",
+    "sha3_512": "8a18b473f45767fadc55ffd0efd035f3570a4b6a904b153a946210b0c2422240d3b6ea71bedd94126cfd4ccd1fa39abb43056b1cf96e9c66ad0ea6e4388d6507"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/certificate/options_map.rs": {
+    "size_bytes": 3443,
+    "sha512": "7dccc7d1654039375d922f4feb2ee4c62d11178b0996936109d3595c5af17de383712bfbafa9969901fa3cb1dd1d12af5450ff60bc38af7dea3e5d48325750dd",
+    "sha3_512": "cdea92733877fc064e8cef673f881046521088283ef4130c3fb5a9b98aa0bf8d8794f9c955eed7e9bf8f3343ae85cce7cc3ada87b1d9e1e6b0443c2f396e4cb9"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/certificate/signing_key.rs": {
+    "size_bytes": 124,
+    "sha512": "0064edf53dc999e14ecfe0fad1cd862a30ac960cd2e3a4f67c437c801e4073df51222fd5b8595eab435ec2548ab762491c9b63e3a487040af5b8620a30bbb4bf",
+    "sha3_512": "8f64f9542b0ebc2be579185d63de495b49c79037d9ffa118e6baaf3a21642f599ada34706a90744f858a58dfbc4daee44f621a6d31e89ee07151e31de70a1787"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/certificate/unix_time.rs": {
+    "size_bytes": 3168,
+    "sha512": "a1c005a34eae283c250b9e2ab2f09a6a222511a7f93a8692c480b137a7f64dac236083f5342ef880c508a81394f4ef8edf93de242f57f382acb1720234c27550",
+    "sha3_512": "c02a7c1756143ccad12ec8bbe094198dcc36b2e1b03e81fb3d4f0139c0f07d05c4163388e2dcc7861a6658f2dcf8c853c9fa5399060695f7c73492186f48e36e"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/error.rs": {
+    "size_bytes": 6385,
+    "sha512": "ed3d76a47beec8c7d0388113531aab50862f0665ab716ecd2bfbb61d1a01c1e5f6bd3b17d129b24812aa22bdb67f2504eebe76c6da7f952680e9888d701c6404",
+    "sha3_512": "c05944ad029686ab1010213381f1ba2ac4633b3932f7f003ae1d052a7fccce83cd9d794ceae43464063aa477bd26d149e7914b431c733f93a0aa9d3505cc25df"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/fingerprint.rs": {
+    "size_bytes": 6769,
+    "sha512": "eeb6cdc0c0533e13be20b601cfa97154944e4f649ac6a9e4b01846c2c648e5cd035eecceaf2c8fceb014fc258b874a3b91237c480b49551b9a1bc90831390963",
+    "sha3_512": "b7480031c86025708d0892d86bcc324e70d17dd5136585f6d6aeab6d28a1e955c8e9731f91b438098449ef389f591902979f6247158454459d507642e94395b8"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/fingerprint/randomart.rs": {
+    "size_bytes": 3061,
+    "sha512": "4c487bcf4602bbac30d97cb03c194b4a8355bd16bfc0950fd0ef23b8412735ddec73dbe94db91c2053561a34b5e0be1b9a558e9c028b4d79e9ebc90c8977413f",
+    "sha3_512": "c568ced1a018c090b3d5b60ba48b81458c3f5c1721579ae11925525a94477036e1528da99612b2de33779f7c49c1a2bf626e4dbf8952178fe555616b302fbfd2"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/kdf.rs": {
+    "size_bytes": 5030,
+    "sha512": "675d38434d7d666e2a44eaf7ce8700c05b5a857422ef4032316a02b0910f87807597f0e77f7b5d34dabba9235257b796f16125c12db10d26e4c1d842e617e012",
+    "sha3_512": "3919a0365c5544e43fba980e91f3b0ada73c068a739fb17643066bfd556dc3f4c58275ba69397a86d49c8acd6e8bbbcf560e11af90aa3a9ad456b66152565ad1"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/known_hosts.rs": {
+    "size_bytes": 11245,
+    "sha512": "4ff1af8faa10dac2b2a4bdf9dfc308bedc104d3e2e4ddd35964f9e97a2b8c145db483bd40b135d7181a81981f0c29b1c93ca740bbacd9a85ad8e52616820f52b",
+    "sha3_512": "806372f63a6cc87316b7f9ff770cebd9676183b43093a31ee81cf7f286850e31f25923632621a6cf412853abb1ddfd21a72ea35778a41438b96e5a600c08228c"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/lib.rs": {
+    "size_bytes": 5824,
+    "sha512": "fd57d4dfc63fbf973bc9ed9a07d880cf79b77b61c0acdb1ec4b2ce4d6297fedf0ca6396d628eba3e434b45aa1fa140e4b0b7e60f7d3714068863115b87bfba51",
+    "sha3_512": "01486db4418299d09bbdf43929238ae7bb0ceebb2d47ab4ca2101ee50986538d226ee4de0bdefcd3bd638eb13b5b68c68146fad95fa6f6a5b7e2c8bba8bbb3d5"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/mpint.rs": {
+    "size_bytes": 8347,
+    "sha512": "0971583ad7846b33d63851ea3a45eaedbfa066f17cd54b26d4fc687d3b286c22b08804d0029e6e06023adf4bcaf7f7f47d79ed38da8ad57e720f82cc2680483b",
+    "sha3_512": "d015439ec08774f6f650e54915963ba4e1f0a605f1f1785bec5be05f33b4b95272c3fdebde78b7e5783896fb14b9d8dcedf682be3140a35d6590766ed0309f57"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/private.rs": {
+    "size_bytes": 27782,
+    "sha512": "6c3635a6f8eae6bb884331ea20fcde9226b3737847fd5a7082b25da5a07ecfc948af4ff90fe865ad3596c82e969d63c2ffdca19d7a7542944b2fd5948b28ecea",
+    "sha3_512": "eec8f32cdafefd4f81dbf247c8d0d323bdc7ee481dfa7f88fc766a47f76cee9566ec0e93e2ad66c5fc826a99e8ed09bd3131fe52e9f301010f6b8d3b0fbf79ba"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/private/dsa.rs": {
+    "size_bytes": 6071,
+    "sha512": "cc235e478b088c533c9b6e8084e84d6636575ee56c140b63a59a650e3fcca6faf8574490a661887d976600df1d9b9661460b104e3cdb41d5a1b7c5ca2d49f1ec",
+    "sha3_512": "28b6fedb82fefb6daaa13e1288320eb79d4f24341dcc2434cdbbfcf57292b39660306f9b04c293b17b0e19712f2e9c311a23795fd538c08feb639d14e205f315"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/private/ecdsa.rs": {
+    "size_bytes": 10615,
+    "sha512": "1b341673eaabbae1858c4c896bcd179ee3cd53599d9edad928741c8b0fa1680d758625a899beb92730f727a5ca3ea04d7e88b2c0c35a0cde36c25db78ece32bf",
+    "sha3_512": "5738f518ee0b630ae3220142270ff9cf98da6c8e718d4b2c9befbaf09e91cbeeaa043c4a594cb08945c936f9c2bcedca33dd75fd04812a9cf721765f1d2625e3"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/private/ed25519.rs": {
+    "size_bytes": 9133,
+    "sha512": "69e133dc7033fcf732f723bc5c856f7c22f2ae709255d71615d8087f2f754cf940707582666ffb01041ef4e3fef73240d61f04d522bf44125047b88205978de9",
+    "sha3_512": "9ef9ae1e7bda72c2bf95a02cb1c2d2d95b74074e6b046b744f7867ded1e3dc8e4cd4772055cc11b72c940566a8701c9d7b19dd352ae38b10fa4069c40f956685"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/private/keypair.rs": {
+    "size_bytes": 14783,
+    "sha512": "58a74d4adbd293e9cab5e6889744b200c1e77fd01bbdf87f38d5882756e6e1d65d708c0635c691859e843e378eb5e0a52a369fb1556a6069c0c3fed972e52cab",
+    "sha3_512": "69b08853983f7919b638fa5ae5e2930583c34debcaebd56a35aeffdc086047fbd2d89eb1afff0d5d5ac8db31ac24c2c682bbf1adff0b8dbb3fe43c33e33a534b"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/private/opaque.rs": {
+    "size_bytes": 4458,
+    "sha512": "faa0ec45bedafca66f9e60993f616b0415fd574f9f3bae8dc76a26ae550ac6dede0f99de2867aad80da8780b4eb3294a70f20cc75fe6885d8dc37ba19ce9230d",
+    "sha3_512": "60cf5b1cc1cb989619bdb79a73a3927fbe815d493257251a524b694feba9feda80654c80e34a48c277365938ec60387bf7f09ab3f8bffbfcaefdc832c1b0f425"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/private/rsa.rs": {
+    "size_bytes": 6142,
+    "sha512": "c68ab468bf04877da5e3f77fb5848132a5d808c292238622f3d82c8e3a3193c6fb927d452a32c8a1f033c2af8a1e3dc4818d69e93a43ea7ba58c1626f340fd15",
+    "sha3_512": "f8a9d63e1d86f461714f96272d8940a283e72b602b1a98dfa500f3805d7515e337932a7c1da9bce21e75ffbeb80397268deee06e70c1ffdbc9a619db890a7bdd"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/private/sk.rs": {
+    "size_bytes": 4861,
+    "sha512": "744e4e7bec2300592f31922604dc2486b96275dfbcfe6de444be1d28d76cbbb287f72f6ed14d5878f22c20828aa74c03f2c2b3a6cefc70f08e0a07d2c4aacadc",
+    "sha3_512": "798b1b55795293ed05cab2e273af95e6f21c6fca1b23eca8aa2448cf81d75fc8f01f58e0b9c51659425d5d28c180f8287f08841ac4542cd0c6ff8a95e5885add"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/public.rs": {
+    "size_bytes": 11849,
+    "sha512": "eab99212717cb27305e925d6abde5dcf8f59e5b459c51a224646e763de473a4b63c9e6d5a36489480ac3044b0e7ea3cf02a8b4a3ff20d7d609afcab332b987f1",
+    "sha3_512": "127173f4a66a1df0fc647546a38e211ab53ea9cfce8f7949a13411c37d3674a24c80d3b03bab79c75d0f786012c4de5e9345b407027ebf1c1aed183d3386b80f"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/public/dsa.rs": {
+    "size_bytes": 3100,
+    "sha512": "5f198daf7cc7e39037fa494ca258b9efe781d49799d997faf97c6045c4bcbaf314717e0864efe4d1affe088c2e1b2e073b3348023e4ce3ff6ec8c2320acacac6",
+    "sha3_512": "1e1d0ff1ce0a9c516636632e3707630fe171ea1b36f78ac8c4b0a9728bfd5a56d79cd86da5caf8a935a5bc133e84bd1a13361a33d9a725f08afa95104193b36e"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/public/ecdsa.rs": {
+    "size_bytes": 6593,
+    "sha512": "1ca99623c3e93c9f1c663e4e93763002c1cc48c43d216bf8c49bdcdac2de874c98da40c903b39ab271a10c84d5d8f3a6cccb42a7515a6d49c9a09db4ec222f4c",
+    "sha3_512": "c57a01b7793ccc23c713a1eed52b48b56204fd7d1bd699e09e8025838f6f39e876c23f35c115517f5deaa15f6fe51c4395c5c38ead711a1f5e61bcc131833c15"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/public/ed25519.rs": {
+    "size_bytes": 2889,
+    "sha512": "69bc178b687c9e27d9fcc88496d91d873ff67ef41e7a321d9ca326cc1ee8507b1a10559182cba465e0b7a6d5feb9db892c209de2c0f9b97d71b476aa91737746",
+    "sha3_512": "17044c3ee31c9b5750724cb34a204a790dc01bb667d42e059f86178fa4cdd832a45ec937e3596323ddbe5e33dc4cdf380c9736774a3d95c8d8c5a3ef220650ed"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/public/key_data.rs": {
+    "size_bytes": 9534,
+    "sha512": "467c4e74fe35bd4b2ece57c9803636d6ca1c687884984aedfecb3681178dd47b0df3fdc13fdcb5748e2a9e896c647ed8ddaf735992bb055dac532dd5323ce2d0",
+    "sha3_512": "fc5aa3994143a483a04b195f3a2baa6a4cd5eada5a981bcbbb07e12030f601e4ab2a93b1323a5b1e86a1e4c983f0239a2c420cca38cb8354c9bccb75d21162b7"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/public/opaque.rs": {
+    "size_bytes": 2828,
+    "sha512": "9ce65e6aed8fb6d9c19be39f69f3277f4abff753f90dca6e1c3031acb7426af12ed7fbb80c774bff96226ee70e9fe160afed45944a40afa4a948e86089c82d24",
+    "sha3_512": "bd0997c7abd8348681b868d4a58115833326a22f4bd9f65b3a1a4582c1537a92c0c0e282301cdb52e816b0019ee124af60d5478118b602a178dba6eb8a6667cb"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/public/rsa.rs": {
+    "size_bytes": 2713,
+    "sha512": "dfa6b1cda1092cb0ffdbb00fcaeffe8d980a7c4b17509e02f626ff97a1417a44cad79800e82a7b96a214a16e54ca8d19d06cf4aedff195004831ae780cad9cce",
+    "sha3_512": "2f51092341a0e5ee5cb2b1f539e69e348e716223ce2161130872e75b6457eeafe103b1e27b44fd959b112521d46db997b647c145d08fb3f9597adf6b9f8502eb"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/public/sk.rs": {
+    "size_bytes": 5989,
+    "sha512": "8c2b2780e45bda7f78566f568956bb70f19c105c9020a7788d98ac9fc05f684010e89972d6f27f2c41b962e6087ec4d6a5bd7353d1baefff32bffea2c141deb0",
+    "sha3_512": "612fea51f49075a6f7c1e69ddf80551b5ffbf0d89dd3349acfae48474cb98a405eae5dc54abd2ace7f858f5911826f95a06ec38f22f0b44ea6956d14aa0d4531"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/public/ssh_format.rs": {
+    "size_bytes": 5840,
+    "sha512": "215698a66cb94db6e6744882ad8f8fc7b08953af40ecaff778711f3bfbce6dfec920af9cc66dbb012d2e7bf43c7a1d2d124a981fb9bdb08f574d7552002c7ca2",
+    "sha3_512": "fe82743809a01a103bb02b0af70ba386979434607a2d1c084911508097e051ff6cd6fb77bf437d8661da7a87b078ab7b7f7c5e4eab671088f88f17ed3eddf35e"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/signature.rs": {
+    "size_bytes": 36615,
+    "sha512": "6bd9b32611119f7f99e188475c1fc291b3e093179247492b8f1ccc06fc3eff9aa07b743390e47737544c42c594a95ac4fee756dd45d1051711ada82d259eb5d2",
+    "sha3_512": "d031b971b0084acd61d0e093cfbc9655c27e54f5e6711b5a5a53d86862acbb5fb4563322e71f7e661265698c8f15c3bab0586a44b01d9e40383eca6bcea3d40e"
+  },
+  "tor_transport/vendor/ssh-key-fork-arti-0.6.7/src/sshsig.rs": {
+    "size_bytes": 10422,
+    "sha512": "1dc8461428c76030e234163aa0fb880a7a8d925d46586f38a3660f9af8af327eb28b64a45aecbdda391e988b7f53c81b33d243a98097164710672ea278f5e8d2",
+    "sha3_512": "339daf16dbc6c2d3a8c88819faadb945ae9d0cdb57218ade2646fd8afda0458ca811675bbac4b6b25955c0dd847fa73856d76b1692f5a6044a3a1fa001933ed9"
+  },
+  "tor_transport/vendor/tor-key-forge-0.49.0/.cargo_vcs_info.json": {
+    "size_bytes": 114,
+    "sha512": "2d33cce94dee6cb2ff5dc2448148e567f245f8e37227cc4e4b0c11de2178e3be9acbd34fd943c0f5906deb8b82a68ee44a395497b96cae7eab34490399940b94",
+    "sha3_512": "83d6d94f14cab3f898fd263c21b7dd1813684e41bf991ac6ab4f1ce3b65a618dc20c39e07bb2b43614da1a8e7102a7c86ae65392cca9c1c1aa10b696e8367437"
+  },
+  "tor_transport/vendor/tor-key-forge-0.49.0/Cargo.toml": {
+    "size_bytes": 2251,
+    "sha512": "66735af5a3cc3c253597446481aaf182b02cf31cb282c457eebac1bbf8d28210f0f3131fdc627244fe975729410cb7b31c4fd5d44204641d841010f26614ca7c",
+    "sha3_512": "5d0e6c29670aa01b40a6de3a6e92b6866ff90a8fdd05ba154a90c74ff43ac1ca3ad16feffef17f9455deec3bc40b20f681804506dd17360fe2adaacff82fd50e"
+  },
+  "tor_transport/vendor/tor-key-forge-0.49.0/README.md": {
+    "size_bytes": 696,
+    "sha512": "745aa1796bf3f4c22a4a49a078b34e0f2fc0092670c33299aca7d654ada64ad8b976de74309e5282011c5e55a6fc067c62f3beccdfa639db130505a10745e243",
+    "sha3_512": "b4f883f7e1f4222cfde0f329f224f3cbda910ce1b46fecc8c28d81b23ce592f2500fd1d2cbb226eb8bbe0578697a34edd0f97d2cbb14f9d90ab880990c87cbbb"
+  },
+  "tor_transport/vendor/tor-key-forge-0.49.0/src/certs.rs": {
+    "size_bytes": 3946,
+    "sha512": "8e760207240dee452cedd7366a84aa14844377833d0bbb426f73262b85dfb84723c0f78dd2a7a7fa10b798c04fc96057b897e89c2327182c27fc53408751753e",
+    "sha3_512": "1671e64bf9b8320f63f5acb615abf710e4b8886667af03566e26107b40aec20bcfbba7a3513055dbb0902ad4ae06960af261fdc1b665d4961f4664d001bc8902"
+  },
+  "tor_transport/vendor/tor-key-forge-0.49.0/src/err.rs": {
+    "size_bytes": 541,
+    "sha512": "d125e57bef01d95b4ec7c6e4062f3e3536313c1c4c765c76b09f52ddf794e0a8c85856ef70697e466a1e4840e05244a0cec121f20f230375652bbc32f2d5c7fb",
+    "sha3_512": "0578ced93732685f4153ac2b579b176a952440a4199a253ed79074310ce1bf43724c8d088d097144e863e925680fe6b019ca345d341c86b7962c9c29ce0a8d1a"
+  },
+  "tor_transport/vendor/tor-key-forge-0.49.0/src/key_type.rs": {
+    "size_bytes": 12441,
+    "sha512": "7eb7ece3e40f76fa560fc8302562d2e9ed2453f65859e7b71af91d1438de059f54069b07db188b44150db1f455e74ad7608dc18312559f1db050c98522b0f714",
+    "sha3_512": "1556e2c1b848f6305f6a0ee5cfc9ab87d64cbe5e5b9d408cfb22f1cda04c7b31ebea3bf9eaf352caff9e7038443d9951c2717d8ebba0a7b5a4f121a59d09f792"
+  },
+  "tor_transport/vendor/tor-key-forge-0.49.0/src/lib.rs": {
+    "size_bytes": 3052,
+    "sha512": "6169452149424ec07dd710ed985440ef0b54d292997f4790757176b868aa668f28e3351dff82b4d3b52ed844e5f0977ffd6ba98105a342f700ac1de5bc88025d",
+    "sha3_512": "1759fb19205985df080ed42e6c10ee938f7e7fa35439619047faba8a5b0ba14d7f1be696b3e98059d463f48d1a3e1bd5c3bad851831228989985592b34775ea2"
+  },
+  "tor_transport/vendor/tor-key-forge-0.49.0/src/macros.rs": {
+    "size_bytes": 21776,
+    "sha512": "64ae3da439a75d911d3cbd0cc0087612a176822ed714261943be50f51327c505afb4e37aba70c53070578a5b9714b127cb84d3f78ecbd96f358092de94e1fde1",
+    "sha3_512": "9c74ce3b70bddfdf536e58a5522e7a664f6e9b748cb651d405603e19e0eb211f89cf9183db17cbe7dc801d7a8b6d85c4607c4a73c6bbcce7fea24c1e6a2b2c01"
+  },
+  "tor_transport/vendor/tor-key-forge-0.49.0/src/ssh.rs": {
+    "size_bytes": 11782,
+    "sha512": "fdfadd773a3efa907e7acb42000877ce221e5c74c1436a8679f9b25e579fba104d3402edb02be6a8554c11e8908639e65cac3f453312e0dcd802c5ddfe4aae3c",
+    "sha3_512": "1d9b49d3354e4757a38a6abe3aba83d72b114717487b74c236d5db466fed794c4b0cc86b579855dd732d665732ffbaabdc538c0f76a5fddea8aed294a8a9d89e"
+  },
+  "tor_transport/vendor/tor-key-forge-0.49.0/src/traits.rs": {
+    "size_bytes": 11664,
+    "sha512": "30240c48d474c719a51770cc842061b3f1b55d3d78252274e20dc5ac7a524c85ff65dd7501a4ff426bedf3e91ce5113909964a8f370184a364954612e187015f",
+    "sha3_512": "5bde3cfeaa2d3d380d061e7f7546a24d67df962b94611df223841b2b368eb277940926e2e12a9bfef91750bd4ed59a6b832111783d671ae90e0f7bba9e005b9e"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/.cargo_vcs_info.json": {
+    "size_bytes": 113,
+    "sha512": "6db6c12865804fe1df3648a19cab3ab658c449d8e996d0b3f50a04827b1a0db8b63ed2405b0591531aaea79c2526de1bf7797df13ea0cca6c1e943b9395a12f1",
+    "sha3_512": "466f26b32f067e08cda2e1c3c77133c5828885da4ee8b06ba978d293eb9c720686c38117a909147f11ca7b3b2722c4a06b628ae89f00d880f718b1564ce5e352"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/Cargo.toml": {
+    "size_bytes": 4579,
+    "sha512": "ae597c6c8f2ceda020e93a9888baee2288ebd04ee6f4326295ebdccfb4d21b7ecff45aeca719231bcb32289ddb5024db71613dc2336d9facab4f953440172cbb",
+    "sha3_512": "833af8529b2d1add4a855f94688ca78362991f86106ef7b47e761f2481290f567530017d4c17acda6875b328ec45a61ab694f60b3e7ff8c0686106a83f2ea12d"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/README.md": {
+    "size_bytes": 3385,
+    "sha512": "d33b1b3d35aa889da755501d48decee1f6a904ad82408ad793e5bb3929dd390c72203ab3c2aa357482cd363e672d32f057f30c29c88667c328a600dcfd4bcc1e",
+    "sha3_512": "c06ec6975004a63b99d8453a2fce0ae94a18738302adc652aab46fa1c5ad1f8e1d8d1296a5915d354aa33f34ae7e12cee979235efc47a76153631162c56d437f"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/src/cipher.rs": {
+    "size_bytes": 5231,
+    "sha512": "81ff6db04d4e4c063f55dbc2a9d611f1338a4ac5538e6edf0c21739a466b87c04fceb7bb29700ab10a23b62297a616ed3eaba409b6ca42d6088fbbb34f5e9393",
+    "sha3_512": "c06b73de4663e71bc7f5479e9481c8912ef7a5aa60e3c2c7e16b87e45ff6a3f5d1cd3c555c1e6cc230fe713b68acaa5cad3efd719df10f5880528a086412ea7f"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/src/d.rs": {
+    "size_bytes": 1318,
+    "sha512": "b017bff1c57d6c23c870ed7daad1a7ef46f4d88f150bc6e2a306db87df1182c47205e9ee979b964a058f524fa2df491e9549d535f9bf8f94816b0749492816cc",
+    "sha3_512": "820ed50c8652610544151969d0c6b9807233149f194dbe0bd465f63fed7bb74de2241385576f4dcf1e5839af15983a801ee53d0ec88c98b45aa3b7e5dad78cfa"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/src/lib.rs": {
+    "size_bytes": 2919,
+    "sha512": "11f568794258c7046a5785c9952e09765028a599c8267a1d6dcccc76b25641e23cb08dd90aa8a689276fb859264283dd294118e9eb5b6d1834dfa6c2c958cf5a",
+    "sha3_512": "f6ac2d39627477d47ac9cd1457ccd07689063ce900605c93f792a6412dbde5f4e64fefe564121a9821ddc67b046795c9f4446481a766002c5665d8253c6990d9"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/src/pk.rs": {
+    "size_bytes": 9074,
+    "sha512": "6f489b4a87188d3c1c413f17d07ce715a1959be78ad2cae3140dc0a8f0543f8019925c509f6008c14ce3b295a1b3308c7060cb8bd41df7216cfa360bf445e4d9",
+    "sha3_512": "a7107e49e0f17e29b0765fa68524f149d1af3ff87961dea49436f2e3f5f0d9155a299809aa06ea905263811423b691b30aea7259c71d2aa409cd45b79b9095ad"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/src/pk/ed25519.rs": {
+    "size_bytes": 20358,
+    "sha512": "daf54da67269fbbf5925624c2d5e8f999ebd6e099512a541621e668be8d8ad66da9d4089b4481b0522361e5ec7cbb168ff502288896d5826e61a4139e0b0359c",
+    "sha3_512": "92b1ba861c22aecc0f842f144b8e40476dbecdba632c9e82a12fa1eea89bbe25cbe8600ef66ba0c3a0c474096f7271a3fc2d30499130db2ea327c4f07f16e91a"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/src/pk/keymanip.rs": {
+    "size_bytes": 23837,
+    "sha512": "cb58c0b19ad17d4ab15d344dce8e69f71105bd4616b0d601b2cd800137e0ed1aada6bb656f5fe2462c5e8d7af09b92fc1f2361972c8eca5b0aac418a0b04d6c0",
+    "sha3_512": "df4fc5e9ff161c0959bf9d83047bc11d7e8188e3a5bc4d1d5514116f25620c987e4861d95226fe8377e1808f7d49f1105a34d99d4a4d2eac903a21709482be97"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/src/pk/rsa.rs": {
+    "size_bytes": 13031,
+    "sha512": "dbff7e3fcc86077c661a67181fa1fbdcec69f54f3a08c6d076fa5e135bdd95ccedd895280321741d128591ac482ee5408012b3b8c5c42a3f9c704e9448c1a939",
+    "sha3_512": "6642d4132fad6764b53a1f37305936c717b34984e86927c4db9af6a75a4dc02e1e3ddf742e7481d7d2f488a0e4a372c98aad587aa4134f001cbf057b3b8459ca"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/src/rng.rs": {
+    "size_bytes": 7798,
+    "sha512": "1ab1e122b8ba083776f2c9800721ec3ba0f70cb8a29132c92d4b6d8bc262de10cb8f8b6b182b141ac84e021ec55c1eb3b37f039ed89786af5da2abea92632d4f",
+    "sha3_512": "698cb75ebeddc1024ec9a7e7c22f4909847f1a67f7ebe104fe62c1be4b39162b0fe18496465f47b487e315d6819c9de4bfdb7698a2f751728585fcfc664ad43d"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/src/traits.rs": {
+    "size_bytes": 686,
+    "sha512": "d4ddaec49cecf25c0609021dce1cc385022aba87a65bb7bd051e13bf75f3f15151ad16045d08c8e5465c93257cc0d6d3df82049a654c417a2652fc60a9795b2b",
+    "sha3_512": "605bac7f2263487e6851b50ee568678b767decb7133bf05b2d802d189698edf27ea8e433bb25ab42fc8830e66eef7868c8176d9331a59cb4c88a5920ca5f9326"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/src/util.rs": {
+    "size_bytes": 5087,
+    "sha512": "ed0880328aa9fa56fb329ffec4b5e2a814b6a4a0c4d406e2b687329efc0766736ca622a1e51fc216a7f16455924c78dee4c1169a9eb9ade49843c4751c1082c2",
+    "sha3_512": "e56e89f907a9e0efd0b92d3e4803127b8a46c6634fc2f24b19c0551797daa90b5f36050fe7154ed89de427e28b9b3a588cf6a261fa5e949d00d05bb04c7c83cf"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/src/util/ct.rs": {
+    "size_bytes": 8163,
+    "sha512": "b4ea7d0a02a9072af5eda4c80f02964687a76d3b69b1ffddf52d96bcd47e236931466d8538bcc83cfb60db496b8be25e758894e1f68da87b40d3d4b7b0333245",
+    "sha3_512": "ced5d19ead16062f4eac923be55fc07ce6b82fab3d65967fb56594e8a2422841a6f4f30aeca69415825f06e94e89214ef07fae026f0158ae31bde858a2a1451d"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/src/util/rng.rs": {
+    "size_bytes": 1760,
+    "sha512": "20a2228875da37ccd49195b6344d14867bd381eef888e07e04d52ad36e1f714544c5ef607a7b88d5fb9ae0b37b53a86227e5795915785a3a42373b8c88c8dfcb",
+    "sha3_512": "e7e096e2eff93c444f6bafd056c6a4b6f33f26c54a63238350da26e1ec4b60d99c02c5133a460956a70d28d2c0eb85ce380b21c94a03fc6236cc3852882fd3da"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/testdata/tor.der": {
+    "size_bytes": 583,
+    "sha512": "ebdb9f5cd98cd6d54b28998438a38f9c37b419ee19a3cfe50a7ae4100f6f674a2b0af86cf279832d4af0e4650be2bd6ea99bb1bdae55e2d11adbbd194a45ea1c",
+    "sha3_512": "fda96633742309b434d9ad4000115d2919eca59557bba6dcc621bdc1bd35b473139f1a8f04f1d14f12197e859ae0669eeb6fe7102e75e6c25fb721133c21714f"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/testdata/tpo.der": {
+    "size_bytes": 1633,
+    "sha512": "8adc25eef45b300d6b5ced5815b4ce149e5a5c615fc3ddabab6e097ca411ad6092d7af2701d0a3eca102c70a43204505fe90db15ee10fe071958552539b303e7",
+    "sha3_512": "f40608d18572dc9383709655cc1d6e64a56b02f1bf0b53502d95ceb3b8c6b17feaacf44a46c73d0947d945f3736df789ec124e08c156a82e5a4cdfef75144b6f"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/tests/misc.rs": {
+    "size_bytes": 4653,
+    "sha512": "641f5c579a6943737240b1feeccf263e0102be55004dee2f1dad7d73c0a14dd433e05c4af396e55d9647cf347a26771da8f15c9fb1290cbf15fb2c51ff29c471",
+    "sha3_512": "ba4f338efc694bc115afce5a538d718fdadd7d3b596e3469aa35b7be253f36064bd905eae1757b02b0f432cadd284ba22652c70a7b11df752b86f25f4ae5880f"
+  },
+  "tor_transport/vendor/tor-llcrypto-0.49.0/tests/testvec.rs": {
+    "size_bytes": 18773,
+    "sha512": "941fb3388c1b2d2c260ae639db86f1b59c57804f79144532637d5c17860d43bea4eea56ae763e2154ef20b54af6d568414552c2d2853ee1b2676556c1c35f374",
+    "sha3_512": "161cff9aa67a1360d8a00c549b66c6cd8438fd50554efc632b27b0d36bcb0ea5973ed9d2fff2cc523d8b0c1fbbccfe2fefc65872fa999d4ac02e74f247868bbb"
   }
 }

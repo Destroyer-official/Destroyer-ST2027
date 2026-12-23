@@ -29,8 +29,6 @@ class DeploymentEvidence(unittest.TestCase):
             self.assertTrue(target.resolve().is_relative_to(root))
             target.parent.mkdir(exist_ok=True, parents=True)
             target.write_bytes((deploy.ROOT / name).read_bytes())
-        # A synthetic lock lets the independent binary and evidence gates run.
-        self.set_bridge_lock("0.10.0")
         self.bin = root / f"rust_data_plane/target/release/secure-transmit{EXE}"
         self.tor = root / f"tor_transport/target/release/secure-transmit-tor{EXE}"
         self.public = root / "enrolled.pub"
@@ -100,6 +98,13 @@ class DeploymentEvidence(unittest.TestCase):
             self.assertFalse(self.check())
         self.run_native.side_effect = subprocess.CalledProcessError(1, "production-check")
         self.assertFalse(self.check())
+
+    def test_untracked_bridge_build_script_is_rejected(self):
+        path = self.manifest.parent / "tor_transport/vendor/tor-llcrypto-0.49.0/build.rs"
+        path.write_bytes(b"fn main() {}")
+        self.run_native.return_value.stdout = json.dumps(self.evidence)
+        self.assertFalse(self.check())
+        self.run_native.assert_not_called()
 
     def test_unverified_inputs_never_start_native_code(self):
         for path in (self.bin, self.tor, self.manifest.parent / "rust_data_plane/src/auth.rs"):

@@ -21,3 +21,6 @@ scripts/* linguist-vendored=true
 
 # Preserve the original CRLF bytes covered by the historical CMT manifest.
 compliance_reports/canary_pilot_telemetry.json -text -eol whitespace=cr-at-eol
+
+tor_transport/vendor/** text eol=lf linguist-vendored=true
+tor_transport/vendor/**/*.der binary

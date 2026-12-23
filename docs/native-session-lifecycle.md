@@ -101,7 +101,7 @@ The previous Windows test build had SHA-256 `46496fe9f52b54d07dde000c9854db43b92
 - The release CLI passed Clippy with warnings denied and the native self-test. The separate release library run passed 183 tests with 133 outside the selection.
 - The Windows startup, custody and packet verification selection passed 318 tests. Two Linux NV checks were skipped.
 - All 26 lifecycle and provisioning tests passed on loopback with software identities. These covered both developer entry points, configuration conflicts, mismatched pins, file collisions, short UDP sessions, signed rotations, wrong credentials, interrupted streams and authenticated close.
-- The Arti 0.49 bridge passed 12 offline unit tests. The bundled libsqlite3-sys dependency moved to 0.40.0. **The bridge remains blocked.** The local dependency check rejected rsa 0.9.10. The [previous GitHub audit](https://github.com/Destroyer-official/Destroyer-ST2027/actions/runs/50649565865) also flagged crypto-bigint 0.5.5, which remains in the bridge lockfile. Neither dependency is used by the direct developer launcher. No live Tor session was attempted.
+- The [bridge migration](software-handoff.md#tor-bridge-dependency-migration) replaced rsa 0.9.10 and removed crypto-bigint 0.5.5 from the bridge lockfile. Local cargo-deny and offline tests passed. The launcher still uses direct streams. Live Tor behavior and the downstream changes require independent verification.
 
 ### Earlier software evidence
 

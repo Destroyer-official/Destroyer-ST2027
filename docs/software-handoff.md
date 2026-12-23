@@ -20,7 +20,7 @@ Python shutdown discards the pending queue by default. Production disallows pers
 - 314 selected Python checks passed across signed configuration, deployment gates, compatibility sessions and shutdown, key exchange profiles, file handling and related regressions.
 - 36 separate launcher, native session and custody checks passed, including loopback sessions, rekey, close and public file protection. Paired processes share one host.
 - Python 3.15.2 compiled 537 tracked Python sources. Ruff F821/F822/F823 reported two unresolved references in separate command and tracker paths, `_gate_is_prod` in `secure_p2p.py` and `json` in `simple_chat_implementation.py`. Exclude those paths from evaluation pending separate review.
-- The deployment check refused unverifiable acceptance evidence. No full clean platform matrix was established. The prior GitHub run on fe9248c reported failures in `test_nc3_cli_single_officer_msg_gate_blocks_send_and_node` and `test_05_strict_mode_refuses_legacy_fallback`. Keep these failures visible. The Tor bridge dependency advisory RUSTSEC-2023-0071 also remains open.
+- The deployment check refused unverifiable acceptance evidence. No full clean platform matrix was established. The prior GitHub run on fe9248c reported failures in `test_nc3_cli_single_officer_msg_gate_blocks_send_and_node` and `test_05_strict_mode_refuses_legacy_fallback`. Keep these failures visible. The Tor dependency finding from that run is addressed in the bridge migration below.
 
 ## Independent assessment
 
@@ -49,10 +49,20 @@ Two initial attempts observed sequence gaps and failed to reach active messaging
 
 This is a manual test record. The public broker and temporary adapter are outside the application. Never put sensitive traffic on this test setup. A broker can observe metadata. Separate physical hosts, direct internet connectivity, automatic outage detection and enrolled hardware custody remain unverified.
 
-## Tor dependency veto and offline checks
+## Tor bridge dependency migration
 
-The deployment preparation script checks the same normalized bridge lockfile bytes used for the manifest comparison. It rejects the current graph even with matching binary digests. Arti 0.49.0 pulls in tor-llcrypto 0.49.0, which requires the rsa 0.9 series. [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) lists 0.10.0 as the minimum patched release. The locked advisory check failed for rsa 0.9.10. This is a dependency finding. It does not establish that the affected operation is reachable through a chat session.
+The original Arti 0.49.0 dependency graph failed the locked advisory check for rsa 0.9.10. [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) lists 0.10.0 as the minimum patched version. The previous deployment guard remains active and rejects vulnerable, mixed and malformed RSA version records. It operates on the normalized lockfile bytes checked against the manifest.
 
-The offline version check is a narrow additional safeguard in deployment preparation. It does not govern direct executable invocation or attest which source produced a binary. Keep reviewing the full dependency graph when updating Arti. Repeat cargo-deny and cargo-audit and verify release provenance. Do not suppress the advisory or treat a passing unit test as clearance.
+The bridge now uses rsa 0.10.0 and crypto-bigint 0.7.12. Three scoped [source patches](../tor_transport/vendor/NOTICE.md) are maintained locally until compatible upstream releases are available. The bridge rejects SSH RSA key storage and retains Tor legacy public signature verification. These changes do not alter application identity keys or provide a post-quantum Tor network. The deployment manifest covers local dependency sources and rejects extra files under the vendor tree.
 
-Windows MSVC ran 12 bridge tests with the locked dependencies offline. Another 22 checks passed across native custody, deployment acceptance and production refusals for missing Tor client authorization and missing bridge digest. Positive deployment fixtures use synthetic lock records. The production lockfile remains blocked. No live Tor sessions, hardware signing or anonymity verification were performed. The Windows launcher remains loopback by default.
+Windows checks passed for 12 offline bridge tests, the upstream public signature and DER interoperability fixture, and 23 selected deployment, custody and startup tests. The positive deployment fixture uses the actual lockfile with simulated hardware evidence. The full locked cargo-deny check passed with warnings including duplicate dependency versions. No advisory suppression was added.
+
+Repeat these checks from the repository root with the locked dependencies available.
+
+```powershell
+cargo test --manifest-path tor_transport/Cargo.toml --locked --offline
+Push-Location tor_transport
+try { cargo deny --locked check } finally { Pop-Location }
+```
+
+This is local software evidence. The separate cargo-audit check, cross-platform CI, independent review of the downstream patches, live Tor behavior and release provenance still require verification. No hardware signing, public Tor session or anonymity verification was performed. The Windows launcher remains loopback by default. Deployment is blocked.

@@ -355,6 +355,18 @@ class ProductionDeployer:
             required.update(f"{prefix}_{station}.bat"
                             for prefix in ("start_native_terminal", "start_tactical", "start_terminal")
                             for station in ("alpha", "bravo"))
+            # Cargo path patches lack registry checksums. Cover the full local
+            # source tree, including any unexpected build scripts.
+            vendor = ROOT / "tor_transport/vendor"
+            if vendor.is_symlink() or not vendor.is_dir():
+                self.log_error("Missing or redirected bridge dependencies")
+                return False
+            for item in vendor.rglob("*"):
+                if item.is_symlink():
+                    self.log_error("Redirected bridge dependency")
+                    return False
+                if item.is_file():
+                    required.add(item.relative_to(ROOT).as_posix())
             if not isinstance(manifest, dict) or not required.issubset(manifest):
                 self.log_error("Critical source manifest is incomplete")
                 return False
