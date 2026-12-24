@@ -18,10 +18,10 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-RUST_BIN = ROOT / "rust_data_plane" / "target" / "release" / (
+RUST_BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "rust_data_plane/target")).resolve() / "release" / (
     "secure-transmit.exe" if sys.platform == "win32" else "secure-transmit"
 )
-TOR_BIN = ROOT / "tor_transport" / "target" / "release" / (
+TOR_BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "tor_transport/target")).resolve() / "release" / (
     "secure-transmit-tor.exe" if sys.platform == "win32" else "secure-transmit-tor"
 )
 

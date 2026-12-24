@@ -87,3 +87,19 @@ Both consoles reached TOR-ONION-STREAM with matching authentication strings. Eac
 | Debug Tor bridge | `0F5B81043BB8FAA0386729EF2E40FD5DF521CFF4A1FB8D4403D164300C6FB820` |
 
 The locked offline Rust suite passed 17 checks. Four Python command-line tests were also invoked directly with the above binaries. The release client passed 47 selected local lifecycle, custody and deployment checks. The 21 custody and deployment checks were repeated against the final bridge source manifest. Earlier debug builds and the public broker exercise are separate runs. The default launcher remains loopback only.
+## Release client and release bridge exercise
+
+The [Windows exercise](native-session-lifecycle.md#repeat-the-public-tor-exercise) ran two separate native consoles under one account using software identities and synthetic text. It explicitly selected Tor. Python provisioned the lab, drove the consoles and sampled their process trees. The Rust executables handled the messaging protocol and Tor transport.
+
+| Windows x64 executable | SHA-256 of tested local build |
+| --- | --- |
+| secure-transmit.exe | `586CFEB45C453F9E054EED69F5DA7AD78FE1F706EF9CD736238E3026591C4066` |
+| secure-transmit-tor.exe | `D071E59EEDF97DB0FC56B30F86177D58D2F0F9494B5878FAFE435F32FA4E5411` |
+
+Earlier release attempts exposed overlapping rotation requests and shutdown failures on whichever station requested closure. The ordered stream now has one coordinator. Both stations must upgrade together. The bridge accepts a boundary disconnect during drain after local EOF and successful flush. Early disconnects and truncated frames remain errors. The client requires authenticated closure and a successful worker exit.
+
+A nine-second startup limit with no peer produced the expected worker timeout. No active session, surviving child or residual bridge work directory was observed.
+
+Two fresh public Tor pairs completed. Alpha requested closure in the first and Bravo in the second. Each pair matched authentication strings, delivered six messages across two rotations, reported zero drops and authenticated closure on both consoles. All four client exits were zero. Only Tor workers showed sockets across 764 and 1,650 process samples respectively, with zero sampling errors. No surviving children or residual bridge directories were observed before harness cleanup. These observations cannot establish anonymity, complete erasure or independent device security.
+
+Local checks passed for 317 release Rust library tests, 19 Rust bridge tests and 45 selected release CLI and custody checks. Bandit reported zero medium or higher findings across 538 tracked Python files. Both cargo-deny checks passed with warnings. The staged content matched all 143 integrity records. These are scoped checks. Release remains blocked pending the outstanding acceptance evidence and independent review.

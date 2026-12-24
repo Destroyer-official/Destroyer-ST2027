@@ -6,6 +6,26 @@ For Python deployment, follow the [production boot configuration migration](boot
 
 The threshold certificate profile now encodes serials as minimal positive DER integers. Verification restores each serial to 16 bytes for signed data and revocation lookup. Reissue any old certificates and revocation lists with nonminimal integers through the trusted issuer before upgrading. Retain the revocation history.
 
+## Stream rotation compatibility
+
+Upgrade both stations together. The initiator coordinates key rotation in ordered streams. Either operator can still use `/rekey`. When the responder requests a change, it pauses application sends and issues one authenticated, sequenced control cell. The initiator can combine this with an automatic change already underway. An authenticated request by itself never advances the epoch. The existing signed step, peer key checks, confirmation and timeout remain in force. Older clients may reject the new request. There is no fallback to weaker checks. Datagram behavior is unchanged.
+
+For a bounded Tor startup the client reserves up to five seconds of the existing deadline for worker shutdown. The worker timer stops on connection. The client continues to enforce its own deadline through authentication. This does not guarantee cleanup after forced termination, interruption during key exchange or power loss.
+
+## Repeat the public Tor exercise
+
+Use a disposable Windows account with Python, pytest and psutil. The script opens two separate console processes on one host using temporary software credentials. It connects to the public Tor network and publishes a temporary service with client authorization. Run it only on an approved network. Normal tests never invoke this script. The default station launcher stays on loopback.
+
+Set `CARGO_TARGET_DIR` to the absolute shared Cargo build directory. Build the release client with default features disabled and the release bridge with its normal features. Set `CHECK_SECURE_TRANSMIT` and `CHECK_SECURE_TRANSMIT_TOR` to the expected SHA-256 digests of the client and bridge from the reviewed build record. The script checks both files before starting either one. A local checksum comparison does not authenticate the publisher.
+
+```powershell
+python -Bu tests/live_tor_consoles.py timeout
+python -Bu tests/live_tor_consoles.py alpha
+python -Bu tests/live_tor_consoles.py bravo
+```
+
+Run each separately and check its exit code. The first case intentionally leaves the responder without a peer and requires a startup timeout before any active session. Each other case uses a fresh pair, compares authentication strings, checks six synthetic deliveries across two rotations, and asks the named side to close. Require both authenticated closures, zero reported drops, no unexpected sampled sockets and no remaining bridge processes or work directories. Sampling can miss short-lived sockets. The same host controls both identities, so repeat with independent devices before relying on the results.
+
 ## What the session protects
 
 The native messaging path combines P-384 and ML-KEM-1024 for key establishment, ML-DSA-87 for identity signatures and a separately provisioned 32-byte pre-shared key. AES-256-GCM protects message frames. This is hybrid cryptography. The presence of algorithms described in [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) and [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) does not validate this protocol or its implementation.

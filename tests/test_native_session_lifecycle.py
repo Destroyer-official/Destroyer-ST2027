@@ -81,6 +81,10 @@ def station_root():
 
 @pytest.fixture
 def lab(station_root):
+    yield from software_lab(station_root)
+
+
+def software_lab(station_root):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("P2P_", "SECURE_P2P_", "ST2027_", "CNSA_"))}
     for name in ("a", "b", "other"):
@@ -131,11 +135,11 @@ def pair(start, transport, wrong=None, terminal=False, udp_args=()):
     with ExitStack() as stack:
         endpoints = []
         for _ in range(32):
-            udp = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-            udp.bind(("127.0.0.1", 0))
             tcp = stack.enter_context(socket.socket())
+            tcp.bind(("127.0.0.1", 0))
+            udp = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
             try:
-                tcp.bind(udp.getsockname())
+                udp.bind(tcp.getsockname())
             except OSError:
                 continue
             endpoints.append(f"127.0.0.1:{udp.getsockname()[1]}")
@@ -181,6 +185,30 @@ def test_authenticated_lifecycle(lab, transport, terminal):
         assert "TERMINATED" in output
         if transport == "stream":
             assert "AUTHENTICATED_CLOSE" in output
+
+
+@pytest.mark.parametrize("both_request", [False, True])
+def test_ordered_stream_responder_request_has_one_coordinator(lab, both_request):
+    alpha, bravo = pair(lab[0], "stream", terminal=True)
+    for station in (alpha, bravo):
+        station.until("stream: ACTIVE")
+    alpha.send("/rekey")
+    if both_request:
+        bravo.send("/rekey")
+    alpha.until("RATCHET_STEP_RECV epoch=1")
+    bravo.until("RATCHET_CONFIRM_RECV epoch=1")
+    alpha.send("after-request")
+    bravo.until("after-request")
+    bravo.send("after-confirmation")
+    alpha.until("after-confirmation")
+    alpha.send("/quit")
+    for station in (alpha, bravo):
+        log = station.finish()
+        assert "AUTHENTICATED_CLOSE" in log
+        assert "conflicting ratchet step" not in log
+        assert "drops=0" in log
+    assert "Rekey step emitted" not in "".join(alpha.log)
+    assert "".join(bravo.log).count("Rekey step emitted for Epoch 1") == 1
 
 
 @pytest.mark.parametrize("transport", ["stream", "udp"])

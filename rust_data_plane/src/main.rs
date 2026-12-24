@@ -4920,6 +4920,15 @@ fn build_verified_tor_command_with_bridge(
     cmd
 }
 
+// Reserve cleanup time within the parent's original connection deadline.
+// A stalled worker still cannot extend that deadline.
+fn set_bridge_startup_budget(cmd: &mut tokio::process::Command, timeout_ms: u64) {
+    if timeout_ms != 0 {
+        let reserve = (timeout_ms / 3).min(5_000);
+        cmd.arg("--startup-timeout-ms").arg((timeout_ms - reserve).to_string());
+    }
+}
+
 async fn spawn_tor_initiator_pipe(
     args: &[String],
     target_onion: &str,
@@ -4970,6 +4979,7 @@ async fn spawn_tor_initiator_pipe_with_bridge(
     if tor_circuits > 1 {
         cmd.arg("--tor-circuits").arg(tor_circuits.to_string());
     }
+    set_bridge_startup_budget(&mut cmd, timeout_ms);
     cmd.arg("--mode").arg("initiator").arg("--to").arg(&to_norm);
     if let Some(ref skf) = sk_file_opt {
         let skf_meta = std::fs::symlink_metadata(skf)
@@ -5871,6 +5881,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     .ok()
                     .filter(|&p| p > 0)
                     .ok_or("bad --tor-port: must be 1..=65535")?;
+                set_bridge_startup_budget(&mut cmd, kex_timeout_ms);
                 cmd.arg("--mode").arg("responder").arg("--port").arg(tor_port.to_string());
                 if let Some(ca_pk) = get_flag(args, "--onion-client-auth-pk") {
                     cmd.arg("--client-auth-pk").arg(ca_pk);
@@ -6068,6 +6079,11 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         let auth_drops = 0u64;
         let mut draining: Option<u64> = None;
         let mut post_cover_remaining: Option<u64> = None;
+        // A request uses the existing authenticated, sequenced rekey cell.
+        // Its exact length cannot be confused with a fragment header.
+        const REQUEST_ROTATION: &[u8] = b"RK-REQ-1";
+        const _: () = assert!(REQUEST_ROTATION.len() < fragment::FRAGMENT_HEADER_LEN);
+        let mut request_sent = false;
         let mut manual_rekey_queued = false;
         let mut stdin_open = use_stdin;
         let mut rekey_started = None;
@@ -6293,7 +6309,9 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     if session_ready && (!quitting || manual_rekey_queued) {
                         manual_rekey_queued |= pending_frame_key.is_none() && rekey_interval > 0 && ticks_emitted > 0
                             && ticks_emitted.is_multiple_of(rekey_interval) && role == "initiator";
-                        if role == "initiator" || manual_rekey_queued {
+                        // Only the initiator advances the stream. A responder
+                        // request crossing an automatic step joins that step.
+                        if role == "initiator" {
                             match maybe_queue_cer_or_step(
                                 &mut pcs_ratchet, &mut pending_frame_key, &mut outbound_rekeys,
                                 rekey_chunk_size, manual_rekey_queued, Some(&signer), "[POST-QUANTUM RATCHET]",
@@ -6310,8 +6328,10 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     let allow_app_data = session_ready && ticks_emitted >= pre_cover_ticks
                         && pending_frame_key.is_none() && !manual_rekey_queued && !pcs_ratchet.needs_rollover();
                     let has_app_data = allow_app_data && (!outbound_msgs.is_empty() || !outbound_docs.is_empty());
+                    let request_due = role == "responder" && session_ready
+                        && manual_rekey_queued && !request_sent && outbound_rekeys.is_empty();
                     let action = if peer_confirmed && wire_cells_emitted > 0 {
-                        shaper.next_action(!outbound_rekeys.is_empty(), has_app_data)
+                        shaper.next_action(request_due || !outbound_rekeys.is_empty(), has_app_data)
                     } else {
                         // Both peers must decrypt an authenticated frame before ACTIVE.
                         TamarawAction::EmitChaff
@@ -6332,6 +6352,11 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     next_send_seq += 1;
                     let mut emitted_msg_len: Option<usize> = None;
                     let frame = match action {
+                        TamarawAction::EmitControlOrRekey if peer_confirmed && request_due => {
+                            request_sent = true;
+                            pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, REQUEST_ROTATION)
+                                .unwrap_or_else(|_| fail("build rotation request failed"))
+                        }
                         TamarawAction::EmitControlOrRekey if peer_confirmed => {
                             let p = outbound_rekeys.pop_front().unwrap_or_default();
                             pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, &p)
@@ -6483,6 +6508,15 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         msgs_received += 1;
                         println!("stream: RECV_DOC seq={seq2} file={} size={} sha384={} saved={saved}",
                             meta.filename, meta.size_bytes, meta.sha384_hex);
+                    } else if ftype == FTYPE_REKEY && pt.as_slice() == REQUEST_ROTATION {
+                        if !session_ready || role != "initiator" || close_sent || post_cover_remaining.is_some()
+                            || !inbound_rekey_buffers.is_empty() {
+                            confirm_failure = Some("unexpected stream rotation request".into());
+                            break;
+                        }
+                        if pending_frame_key.is_none() {
+                            manual_rekey_queued = true;
+                        }
                     } else if ftype == FTYPE_REKEY || ftype == FTYPE_IN_BAND_EPOCH_REKEY {
                         match reassemble_stream_payload(&mut inbound_rekey_buffers, &pt, rekey_chunk_size,
                             frame::IN_BAND_REKEY_AUTH_PAYLOAD_LEN) {
@@ -6491,6 +6525,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                     confirm_failure = Some("expected a signed initial peer advertisement".into());
                                     break;
                                 }
+                                let prior_epoch = pcs_ratchet.epoch();
                                 if let Err(e) = handle_inbound_rekey_bytes(
                                     &raw_rekey,
                                     &mut pcs_ratchet,
@@ -6508,6 +6543,10 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                 {
                                     confirm_failure = Some(e.to_string());
                                     break;
+                                }
+                                if role == "responder" && pcs_ratchet.epoch() != prior_epoch {
+                                    request_sent = false;
+                                    manual_rekey_queued = false;
                                 }
                             }
                             Ok(None) => {}

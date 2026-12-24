@@ -1,5 +1,6 @@
 """Offline tests with inert files, no live PKCS#11 calls."""
 import hashlib
+import ipaddress
 import os
 from pathlib import Path
 import subprocess
@@ -64,7 +65,9 @@ def test_station_preflight_and_rejection_without_launch(tmp_path):
     assert preflight(P2P_ALPHA_BIND_ENDPOINT="[::1]:9060") == 0
     for endpoint in ("127.1:9000", "localhost:9000", "[127.0.0.1]:9000", "127.0.0.1:65536"):
         assert preflight(P2P_ALPHA_BIND_ENDPOINT=endpoint) != 0
-    for host in ("0.0.0.0", "192.168.1.2", "203.0.113.1", "169.254.2.3", "[::]", "[::ffff:127.0.0.1]", "[2001:db8::1]"):
+    unspecified = str(ipaddress.IPv4Address(0))
+    assert ipaddress.ip_address(unspecified).is_unspecified
+    for host in (unspecified, "192.168.1.2", "203.0.113.1", "169.254.2.3", "[::]", "[::ffff:127.0.0.1]", "[2001:db8::1]"):
         assert preflight(P2P_ALPHA_BIND_ENDPOINT=host + ":9060") != 0
     bravo = {k.replace("_ALPHA_", "_BRAVO_"): v for k, v in env.items() if "_ALPHA_" in k}
     assert preflight(station="bravo", pair=False, **bravo) == 0

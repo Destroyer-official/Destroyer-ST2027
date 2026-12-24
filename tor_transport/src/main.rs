@@ -671,24 +671,41 @@ where
         tor_w.flush().await
     };
     let down = async {
-        while let Some(frame) = read_ipc_frame(&mut tor_r, enforced_quantum).await? {
-            write_ipc_frame(&mut pipe_out, &frame).await?;
+        loop {
+            match read_ipc_frame(&mut tor_r, enforced_quantum).await {
+                Ok(Some(frame)) => write_ipc_frame(&mut pipe_out, &frame).await?,
+                Ok(None) => break,
+                // Only a disconnect before the first header byte qualifies.
+                // incomplete_frame converts every mid-frame loss to UnexpectedEof.
+                Err(e) if e.kind() == io::ErrorKind::NotConnected => {
+                    pipe_out.flush().await?;
+                    return Ok(Some(e));
+                }
+                Err(e) => return Err(e),
+            }
         }
-        pipe_out.flush().await
+        pipe_out.flush().await?;
+        Ok(None)
     };
     tokio::pin!(down);
     tokio::select! {
+        biased;
         res = up => {
             res?;
             // A successful Arti flush queues cells. Keep the circuit alive
             // briefly so the final authenticated close can reach the peer.
             // Never wait for both endpoints to close their writers first.
             match tokio::time::timeout(std::time::Duration::from_secs(4), down).await {
-                Ok(result) => result,
+                // Local EOF and a successful flush are both required before
+                // treating Arti's boundary disconnect as transport teardown.
+                Ok(result) => result.map(|_| ()),
                 Err(_) => tor_w.shutdown().await,
             }
         },
-        res = &mut down => res,
+        res = &mut down => match res? {
+            Some(e) => Err(e),
+            None => Ok(()),
+        },
         _ = tokio::signal::ctrl_c() => Ok(()),
     }
 }
@@ -1248,7 +1265,11 @@ where
     }
 }
 
-async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), String> {
+async fn run_responder(
+    args: &[String],
+    work: &VolatileWorkDir,
+    ready: tokio::sync::oneshot::Sender<()>,
+) -> Result<(), String> {
     let enforced_quantum = parse_enforced_quantum(args)?;
     let tor_circuits = parse_tor_circuits(args)?;
     let (_client, _svc, rend_requests, port) = setup_responder_onion(args, work).await?;
@@ -1274,6 +1295,7 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
     let Some(data_stream) = accepted else {
         return Err("onion service closed before receiving an authorized stream".to_string());
     };
+    let _ = ready.send(());
     eprintln!("[CONNECTED]");
 
     if tor_circuits == 1 {
@@ -1351,7 +1373,11 @@ async fn run_multi_responder(args: &[String], work: &VolatileWorkDir) -> Result<
     res
 }
 
-async fn run_initiator(args: &[String], work: &VolatileWorkDir) -> Result<(), String> {
+async fn run_initiator(
+    args: &[String],
+    work: &VolatileWorkDir,
+    ready: tokio::sync::oneshot::Sender<()>,
+) -> Result<(), String> {
     let enforced_quantum = parse_enforced_quantum(args)?;
     let tor_circuits = parse_tor_circuits(args)?;
     let target = get_flag(args, "--to")
@@ -1440,6 +1466,7 @@ async fn run_initiator(args: &[String], work: &VolatileWorkDir) -> Result<(), St
     }
     let data_stream =
         data_stream.ok_or_else(|| "Tor .onion connect exhausted retries".to_string())?;
+    let _ = ready.send(());
     eprintln!("[CONNECTED]");
 
     if tor_circuits == 1 {
@@ -1571,6 +1598,34 @@ fn suppress_core_dumps() {
 #[cfg(all(not(windows), not(target_os = "linux")))]
 fn suppress_core_dumps() {}
 
+fn startup_budget(args: &[String]) -> Result<Option<std::time::Duration>, String> {
+    let flag = "--startup-timeout-ms";
+    match args.iter().filter(|s| s.as_str() == flag).count() {
+        0 => Ok(None),
+        1 => get_flag(args, flag)
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|n| *n > 0)
+            .map(|n| Some(std::time::Duration::from_millis(n)))
+            .ok_or_else(|| "invalid startup timeout".into()),
+        _ => Err("duplicate startup timeout".into()),
+    }
+}
+
+async fn startup_expired(
+    budget: Option<std::time::Duration>,
+    connected: tokio::sync::oneshot::Receiver<()>,
+) {
+    let Some(duration) = budget else {
+        return std::future::pending::<()>().await;
+    };
+    if tokio::time::timeout(duration, connected).await.is_err() {
+        return;
+    }
+    // The deadline applies only before connection. If the sender was
+    // dropped, let the worker return its own error.
+    std::future::pending::<()>().await;
+}
+
 fn main() {
     suppress_core_dumps();
     let args: Vec<String> = std::env::args().collect();
@@ -1587,6 +1642,8 @@ fn main() {
         return;
     }
 
+    let budget = startup_budget(&args).unwrap_or_else(|e| fail(&e));
+    let started = std::time::Instant::now();
     let work = VolatileWorkDir::create()
         .unwrap_or_else(|e| fail(&format!("failed creating volatile Arti dir: {e}")));
 
@@ -1596,12 +1653,18 @@ fn main() {
         .unwrap_or_else(|e| fail(&format!("tokio runtime error: {e}")));
 
     let res = rt.block_on(async {
+        let (ready, connected) = tokio::sync::oneshot::channel();
+        let remaining = budget.map(|d| d.saturating_sub(started.elapsed()));
+        if remaining == Some(std::time::Duration::ZERO) {
+            return Err("bridge startup timed out".into());
+        }
         tokio::select! {
+            _ = startup_expired(remaining, connected) => Err("bridge startup timed out".into()),
             r = async {
                 match mode.as_str() {
-                    "responder" => run_responder(&args, &work).await,
+                    "responder" => run_responder(&args, &work, ready).await,
                     "multi-responder" => run_multi_responder(&args, &work).await,
-                    "initiator" => run_initiator(&args, &work).await,
+                    "initiator" => run_initiator(&args, &work, ready).await,
                     _ => Err(format!("unknown --mode '{mode}'")),
                 }
             } => r,
@@ -1627,6 +1690,26 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn startup_budget_only_limits_unconnected_workers() {
+        use std::time::Duration;
+        let flag = "--startup-timeout-ms".to_owned();
+        assert_eq!(startup_budget(&[]).unwrap(), None);
+        for invalid in ["0", "-1", "bad"] {
+            assert!(startup_budget(&[flag.clone(), invalid.into()]).is_err());
+        }
+        assert!(startup_budget(&[flag.clone(), "1".into(), flag.clone(), "2".into()]).is_err());
+        let budget = startup_budget(&[flag, "10".into()]).unwrap();
+        let (sender, rx) = tokio::sync::oneshot::channel();
+        tokio::time::timeout(Duration::from_secs(1), startup_expired(budget, rx))
+            .await.expect("unconnected worker never timed out");
+        drop(sender);
+        let (sender, rx) = tokio::sync::oneshot::channel();
+        sender.send(()).unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(60), startup_expired(budget, rx))
+            .await.is_err());
+    }
+
+    #[tokio::test]
     async fn truncated_headers_and_payloads_are_not_clean_eof() {
         for bytes in [&[0u8][..], &[0, 2, 1]] {
             let mut reader = bytes;
@@ -1634,6 +1717,34 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
         }
         assert!(read_ipc_frame(&mut tokio::io::empty(), None).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn boundary_disconnect_requires_local_eof_and_complete_frames() {
+        struct Disconnected;
+        impl AsyncRead for Disconnected {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+                _: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<io::Result<()>> {
+                std::task::Poll::Ready(Err(io::ErrorKind::NotConnected.into()))
+            }
+        }
+        let stream = |prefix: &'static [u8]| {
+            tokio::io::join(prefix.chain(Disconnected), tokio::io::sink())
+        };
+        pump_single_io(stream(&[]), tokio::io::empty(), tokio::io::sink(), None)
+            .await.unwrap();
+        let (open, _writer) = tokio::io::duplex(32);
+        let err = pump_single_io(stream(&[]), open, tokio::io::sink(), None)
+            .await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotConnected);
+        for prefix in [&[0u8][..], &[0, 2, 1]] {
+            let err = pump_single_io(stream(prefix), tokio::io::empty(), tokio::io::sink(), None)
+                .await.unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        }
     }
 
     #[tokio::test]
