@@ -375,6 +375,7 @@ class TestSecurityAuditRemediations(unittest.TestCase):
             skm.secure_dir = temp_dir
             legacy_file = temp_dir / "unencrypted_legacy.key"
             legacy_file.write_bytes(b"RAW_BASE64_KEY_DATA_PLAINTEXT")
+            legacy_file.chmod(0o600)
 
             # Without P2P_ALLOW_LEGACY_KEY_MIGRATION set, must return None
             os.environ.pop("P2P_ALLOW_LEGACY_KEY_MIGRATION", None)

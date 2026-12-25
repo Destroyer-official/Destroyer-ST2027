@@ -421,29 +421,9 @@ class TestOscalSarSuite:
 
 
 class TestAoDecisionEngineAndAto:
-    """Self-assessment evidence pack suite (NOT an Authorizing Official).
-
-    Asserts the pack assembles with all 10 evidence gates passing and that
-    its decision record is explicitly self-assessment (never GRANTED).
-    """
+    """Separate software evidence from hardware attestation and authorization."""
 
     def test_ao_evaluation_and_evidence_pack_complete(self, tmp_path):
-        """Evaluate all 10 gates honestly: software dev fixtures cannot spoof hardware Gate 4 on hosts without TPM."""
-        import platform_hsm_interface as phi
-
-        snap = os.environ.get("P2P_ALLOW_TPM_NATIVE")
-        os.environ["P2P_ALLOW_TPM_NATIVE"] = "1"
-        try:
-            host_has_tpm = bool(
-                (hasattr(phi, "_windows_tbs_available") and phi._windows_tbs_available())
-                or (hasattr(phi, "is_tpm_available") and phi.is_tpm_available())
-            )
-        finally:
-            if snap is None:
-                os.environ.pop("P2P_ALLOW_TPM_NATIVE", None)
-            else:
-                os.environ["P2P_ALLOW_TPM_NATIVE"] = snap
-
         engine = AODecisionEngine(verbose=False)
         decision = engine.evaluate_all_and_package_evidence(output_dir=tmp_path)
 
@@ -457,28 +437,26 @@ class TestAoDecisionEngineAndAto:
         auth = decision["authorization_decision"]
         assert "GRANTED" not in auth["status"]  # nosec: B101
         assert auth["valid_through_utc"] is None  # nosec: B101
-        if host_has_tpm:
-            assert summary["passed_gates"] == 10  # nosec: B101
-            assert summary["all_gates_passed"] is True  # nosec: B101
-            assert auth["status"] == "SELF-ASSESS-PASS"  # nosec: B101
-            assert auth["authorization_type"] == "SELF-ASSESSMENT EVIDENCE PACK FOR AO REVIEW"  # nosec: B101
-        else:
-            # F-10 honesty: without hardware TPM on host, Gate 4 MUST fail closed rather than trust dev fixture affidavit
-            assert gate_map["G4"]["status"] == "FAIL"  # nosec: B101
-            assert summary["passed_gates"] == 9  # nosec: B101
-            assert summary["all_gates_passed"] is False  # nosec: B101
-            assert auth["status"] == "SELF-ASSESS-FAIL"  # nosec: B101
+        assert gate_map["G4"]["status"] == "FAIL"
+        assert summary["passed_gates"] == 9
+        assert summary["all_gates_passed"] is False
+        assert auth["status"] == "SELF-ASSESS-FAIL"
 
-    def test_ao_evaluation_passes_all_gates_with_hardware_tpm(self, tmp_path, monkeypatch):
-        """When platform hardware TPM probe returns True, all 10/10 self-assessment gates pass."""
+    def test_tpm_presence_and_unsigned_affidavit_cannot_prove_attestation(self, tmp_path, monkeypatch):
         import platform_hsm_interface as phi
+        import verify_ato_deployment_package as verifier
 
+        monkeypatch.setattr(verifier, "REPO_ROOT", tmp_path)
+        monkeypatch.delenv("P2P_ALLOW_TPM_NATIVE", raising=False)
         monkeypatch.setattr(phi, "_windows_tbs_available", lambda: True)
+        (tmp_path / "certs").mkdir()
+        (tmp_path / "certs/key_ceremony_affidavit.json").write_text(
+            json.dumps({"hardware_root_of_trust": {"verified": True}})
+        )
         engine = AODecisionEngine(verbose=False)
-        decision = engine.evaluate_all_and_package_evidence(output_dir=tmp_path)
-        assert decision["evaluation_summary"]["passed_gates"] == 10  # nosec: B101
-        assert decision["evaluation_summary"]["all_gates_passed"] is True  # nosec: B101
-        assert decision["authorization_decision"]["status"] == "SELF-ASSESS-PASS"  # nosec: B101
+        assert engine.evaluate_gate_4_hardware_root() is False
+        assert "P2P_ALLOW_TPM_NATIVE" not in os.environ
+        assert engine.gate_results[0]["status"] == "FAIL"
 
 
 class TestTwinFileParityPhase4:

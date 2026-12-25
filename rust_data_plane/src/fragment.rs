@@ -165,6 +165,15 @@ pub struct ReassemblyBuffer {
     slots: Vec<Option<Vec<u8>>>,
 }
 
+impl Drop for ReassemblyBuffer {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        for bytes in self.slots.iter_mut().flatten() {
+            bytes.zeroize();
+        }
+    }
+}
+
 impl ReassemblyBuffer {
     /// Create a new reassembly buffer for a specific transaction ID.
     pub fn new(tx_id: [u8; TX_ID_LEN], total: u16) -> Result<Self, CoreError> {

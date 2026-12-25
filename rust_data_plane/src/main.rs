@@ -129,12 +129,12 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
         "secure-transmit {VERSION} — standalone post-quantum secure core & data plane\n\
          \n\
          keygen [--out PATH]              print fresh 32B frame key (hex)\n\
-         auth-keygen --out-sk PATH --out-pk PATH       generate ML-DSA-87 (FIPS 204) keypair\n\
-         auth-sign   --sk-file PATH [--domain TEXT] --in PATH --out PATH  sign file with ML-DSA-87\n\
+         auth-keygen --out-sk PATH --out-pk PATH       offline lab only, generate ML-DSA-87 (FIPS 204) keypair\n\
+         auth-sign   --sk-file PATH [--domain TEXT] --in PATH --out PATH  offline lab only, sign file with ML-DSA-87\n\
          auth-verify --pk-file PATH [--domain TEXT] --in PATH --sig-file PATH verify ML-DSA-87 signature\n\
-         auth-tpm-seal   --out-priv PATH --out-pub PATH [--pcrs 0,1,2,7] seal ML-DSA-87 seed to TPM 2.0\n\
+         auth-tpm-seal   (--seed-stdin | --seed-file PATH) --out-priv PATH --out-pub PATH [--pcrs 0,1,2,7] seal ML-DSA-87 seed to TPM 2.0\n\
          auth-tpm-unseal --in-priv PATH --in-pub PATH                    unseal TPM 2.0 key in locked RAM\n\
-         hsm-probe                                                       probe configured PKCS#11 HSM slot\n\
+         hsm-probe                                                       check PKCS#11 driver path and pin only\n\
          kex-listen  --bind ADDR --out-key PATH --psk-file PATH --auth-sk-file PATH --peer-auth-pk-file PATH [--timeout-ms MS]  negotiate SecP384r1MLKEM1024 key (listen)\n\
          kex-connect --to ADDR --out-key PATH --psk-file PATH --auth-sk-file PATH --peer-auth-pk-file PATH [--timeout-ms MS]    negotiate SecP384r1MLKEM1024 key (connect)\n\
          \n\
@@ -184,7 +184,7 @@ fn usage_with_pause(pause_if_explorer: bool) -> ! {
          pir-recover --in PATH1,PATH2[,...] --out PATH [--byzantine]                    XOR or DGH Byzantine GF(2^16) recovery\n\
          pir-server --store PATH --record-bytes B (--bind ADDR | --tor) [--byzantine] --psk-file PATH (--auth-sk-file PATH | --auth-tpm-sealed PATH | --auth-pkcs11-label LABEL) --peer-auth-pk-file PATH [--require-cookie] [--max-requests N] [--timeout-ms MS] [--strategic-mode]\n\
          pir-fetch  --mirrors ADDR1,ADDR2[,...] --records N (--index I | --dummy) --out PATH [--byzantine --threshold T --min-responses M] [--mirror-bridges B1,B2,...] [--stagger-max-ms MS] [--allow-loopback-mirrors] [--require-cookie] [--tor] [--timeout-ms MS] [--strategic-mode] [--psk-file PATH ...]\n\
-         production-check [--strict-hardware] [--tor-bridge-bin PATH]                   verify CNSA 2.0 POST self-tests, build purity, OS hardening, and hardware TPM/PKCS#11 posture\n\
+         production-check [--production --strict-hardware --auth-pk-file PATH --tor-bridge-sha384 HEX] [--tor-bridge-bin PATH]                   verify CNSA 2.0 POST self-tests, build purity, OS hardening, and hardware TPM/PKCS#11 posture\n\
          zeroize --target PATH...|--state PATH|--key-file PATH  NIST SP 800-88 3-pass cryptographic media purge\n\
          selftest                        deterministic module self-checks\n\
          \n\
@@ -270,6 +270,9 @@ fn parse_pcr_list(spec: &str) -> Vec<u32> {
 }
 
 fn reject_forbidden_cli(args: &[String]) {
+    if args.iter().any(|v| v == "--seed-hex" || v.starts_with("--seed-hex=")) {
+        fail("refusing --seed-hex in process arguments, use --seed-stdin");
+    }
     if get_flag(args, "--key").is_some() {
         fail("refusing --key on command line (secret in ps argv); use --key-file or --key-stdin");
     }
@@ -280,8 +283,8 @@ fn reject_forbidden_cli(args: &[String]) {
         fail("refusing --psk on command line (secret in ps argv); use --psk-file");
     }
     if destroyer_core::policy::is_production_env() {
-        if get_flag(args, "--seed-hex").is_some() {
-            fail("refusing --seed-hex on command line in production (secret in ps argv); use --in-seed-file or --seed-stdin");
+        if has_flag(args, "--auth-sk-file") || has_flag(args, "--sk-file") {
+            fail("production posture refuses plaintext disk --auth-sk-file / --sk-file");
         }
         if get_flag(args, "--pin1").is_some()
             || get_flag(args, "--pin2").is_some()
@@ -301,6 +304,7 @@ fn reject_forbidden_cli(args: &[String]) {
 fn load_psk_file(path: &str) -> [u8; 32] {
     let guard = keystore::read_key_file(path)
         .unwrap_or_else(|_| fail("psk file unreadable or permission-hardening failed"));
+    enforce_strict_memlock_if_required(&guard);
     let mut out = [0u8; 32];
     out.copy_from_slice(guard.as_bytes());
     out
@@ -313,6 +317,7 @@ fn load_auth_signing_key(path: &str) -> Mldsa87SigningKey {
     let guard = keystore::read_key_file(path).unwrap_or_else(|_| {
         fail("auth signing-key file unreadable or permission-hardening failed")
     });
+    enforce_strict_memlock_if_required(&guard);
     let mut seed = [0u8; 32];
     seed.copy_from_slice(guard.as_bytes());
     let (sk, _vk) = Mldsa87SigningKey::from_seed(&seed);
@@ -320,31 +325,50 @@ fn load_auth_signing_key(path: &str) -> Mldsa87SigningKey {
     sk
 }
 
+fn open_token_signer(args: &[String]) -> Result<AuthSigner, &'static str> {
+    for flag in ["--auth-pkcs11-label", "--auth-pkcs11-id", "--auth-pk-file"] {
+        if has_flag(args, flag)
+            && (args.iter().filter(|a| *a == flag).count() != 1
+                || get_flag(args, flag).is_none_or(|s| s.trim().is_empty() || s.starts_with("--")))
+        {
+            return Err("missing or ambiguous PKCS#11 selection");
+        }
+    }
+    let label = get_flag(args, "--auth-pkcs11-label");
+    let id = get_flag(args, "--auth-pkcs11-id")
+        .map(|h| decode_hex(&h).map_err(|_| "bad --auth-pkcs11-id HEX"))
+        .transpose()?;
+    let public_path = get_flag(args, "--auth-pk-file")
+        .or_else(|| std::env::var("P2P_HSM_PUBLIC_KEY_FILE").ok());
+    let public = match public_path {
+        Some(path) => {
+            let encoded = read_bounded_regular_input(&path, "--auth-pk-file", MLDSA87_PK * 2 + 2)
+                .map_err(|_| "cannot read local ML-DSA-87 public key")?;
+            let bytes = std::str::from_utf8(&encoded).ok().and_then(|s| decode_hex(s).ok())
+                .filter(|pk| pk.len() == MLDSA87_PK).ok_or("invalid local ML-DSA-87 public key")?;
+            Some(bytes)
+        }
+        None if policy::is_production_env() => return Err("production requires enrolled --auth-pk-file"),
+        None => None,
+    };
+    AuthSigner::open_pkcs11(label.as_deref(), id.as_deref(), public)
+        .map_err(|_| "PKCS#11 signing unavailable, check driver pin, token and key custody")
+}
+
 /// Load ML-DSA-87 signing authority from PKCS#11 HSM (hardware silicon),
 /// TPM 2.0 PCR-sealed custody, or (outside production ONLY) hardened disk seed file.
 fn load_auth_signing_key_from_args(args: &[String]) -> AuthSigner {
-    let pkcs11_label = get_flag(args, "--auth-pkcs11-label");
-    let pkcs11_id = get_flag(args, "--auth-pkcs11-id");
-    let pkcs11_flag = has_flag(args, "--auth-pkcs11");
+    let use_pkcs11 = ["--auth-pkcs11", "--auth-pkcs11-label", "--auth-pkcs11-id"]
+        .iter()
+        .any(|flag| has_flag(args, flag));
     let tpm_sealed = get_flag(args, "--auth-tpm-sealed").or_else(|| get_flag(args, "--tpm-sealed"));
     let sk_file = get_flag(args, "--auth-sk-file").or_else(|| get_flag(args, "--sk-file"));
 
-    if pkcs11_flag || pkcs11_label.is_some() || pkcs11_id.is_some() {
-        let id_bytes = pkcs11_id
-            .as_deref()
-            .map(|h| decode_hex(h).unwrap_or_else(|_| fail("bad --auth-pkcs11-id HEX")));
-        let pub_override = get_flag(args, "--auth-pk-file").map(|p| {
-            let hex_str = std::fs::read_to_string(&p)
-                .unwrap_or_else(|_| fail("local auth public-key file unreadable"));
-            decode_hex(&hex_str)
-                .unwrap_or_else(|_| fail("local auth public-key file is not valid hex"))
-        });
-        eprintln!(
-            "PKCS#11 HARDWARE SILICON CUSTODY: Binding ML-DSA-87 signing key (label={:?})",
-            pkcs11_label
-        );
-        return AuthSigner::open_pkcs11(pkcs11_label.as_deref(), id_bytes.as_deref(), pub_override)
-            .unwrap_or_else(|e| fail(&format!("PKCS#11 hardware signing custody failed: {e}")));
+    if use_pkcs11 {
+        if tpm_sealed.is_some() || sk_file.is_some() {
+            fail("select exactly one signing provider");
+        }
+        return open_token_signer(args).unwrap_or_else(|e| fail(e));
     }
 
     if let Some(priv_path) = tpm_sealed {
@@ -399,10 +423,11 @@ fn load_auth_signing_key_from_args(args: &[String]) -> AuthSigner {
 /// Load a pinned peer ML-DSA-87 verifying key (2592 bytes, hex encoded).
 /// Pinning is the trust anchor: a self-supplied peer key proves nothing.
 fn load_peer_verifying_key(path: &str) -> Mldsa87VerifyingKey {
-    let hex_str = std::fs::read_to_string(path)
-        .unwrap_or_else(|_| fail("peer auth public-key file unreadable"));
+    let encoded = read_bounded_regular_input(path, "--peer-auth-pk-file", MLDSA87_PK * 2 + 2)
+        .unwrap_or_else(|_| fail("peer auth public-key file unreadable or oversized"));
+    let hex_str = std::str::from_utf8(&encoded).unwrap_or_else(|_| fail("invalid peer key encoding"));
     let bytes =
-        decode_hex(&hex_str).unwrap_or_else(|_| fail("peer auth public-key file is not valid hex"));
+        decode_hex(hex_str).unwrap_or_else(|_| fail("peer auth public-key file is not valid hex"));
     Mldsa87VerifyingKey::from_bytes(&bytes)
         .unwrap_or_else(|_| fail("peer auth public-key is not a valid ML-DSA-87 key"))
 }
@@ -537,6 +562,9 @@ fn enforce_strict_memlock_if_required(out: &LockedKey32) {
 
 fn load_key_material(args: &[String]) -> (LockedKey32, [u8; 16]) {
     reject_forbidden_cli(args);
+    if policy::is_production_env() {
+        fail("production refuses static transport keys, use a mutually authenticated node session");
+    }
     let from_file = get_flag(args, "--key-file");
     let from_stdin = has_flag(args, "--key-stdin");
     if from_file.is_some() == from_stdin {
@@ -1029,7 +1057,8 @@ fn cmd_keygen(args: &[String]) {
     let hex = Zeroizing::new(hex_of(&*k));
     drop(k);
     if let Some(out) = get_flag(args, "--out") {
-        write_key_file(&out, &hex);
+        keystore::write_secret_hex_file_exclusive(&out, &hex, 64)
+            .unwrap_or_else(|_| fail("keygen requires a new private output file"));
     } else {
         print!("{}", *hex);
     }
@@ -1062,27 +1091,42 @@ fn decode_hex(s: &str) -> Result<Vec<u8>, &'static str> {
 }
 
 fn cmd_auth_keygen(args: &[String]) {
+    if policy::is_production_env() {
+        fail("production refuses auth-keygen disk seed export");
+    }
     reject_forbidden_cli(args);
     let out_sk = get_flag(args, "--out-sk").unwrap_or_else(|| fail("missing --out-sk PATH"));
     let out_pk = get_flag(args, "--out-pk").unwrap_or_else(|| fail("missing --out-pk PATH"));
 
-    let mut seed = [0u8; 32];
-    if getrandom::fill(&mut seed).is_err() {
+    if out_sk == out_pk || std::fs::symlink_metadata(&out_pk).is_ok() {
+        fail("auth-keygen requires separate, new output files");
+    }
+    if !os_hardening::harden_process(true).dumps_suppressed {
+        fail("cannot suppress crash dumps during identity generation");
+    }
+    let mut seed = Zeroizing::new([0u8; 32]);
+    if getrandom::fill(&mut *seed).is_err() {
         fail("OS RNG unavailable");
     }
-    let (_sk, vk) = Mldsa87SigningKey::from_seed(&seed);
-    let seed_hex = Zeroizing::new(hex_of(&seed));
-    seed.zeroize();
-    write_key_file(&out_sk, &seed_hex);
-
-    let vk_bytes = vk.to_bytes();
-    let vk_hex = hex_of(&vk_bytes);
-    std::fs::write(&out_pk, vk_hex.as_bytes()).unwrap_or_else(|_| fail("pk out unwritable"));
+    let (sk, vk) = Mldsa87SigningKey::from_seed(&seed);
+    drop(sk);
+    let seed_hex = Zeroizing::new(hex_of(&*seed));
+    drop(seed);
+    let saved = keystore::write_secret_hex_file_exclusive(&out_sk, &seed_hex, 64);
+    drop(seed_hex);
+    if saved.is_err() {
+        fail("auth-keygen requires a new private seed file");
+    }
+    keystore::write_secret_hex_file_exclusive(&out_pk, &hex_of(&vk.to_bytes()), MLDSA87_PK * 2)
+        .unwrap_or_else(|_| fail("public key write refused, private seed exists, do not use incomplete pair"));
 
     println!("auth-keygen SUCCESS: ML-DSA-87 keypair generated -> sk:{out_sk} pk:{out_pk}");
 }
 
 fn cmd_auth_sign(args: &[String]) {
+    if policy::is_production_env() {
+        fail("production refuses offline auth-sign with a disk seed");
+    }
     reject_forbidden_cli(args);
     let sk_file = get_flag(args, "--sk-file").unwrap_or_else(|| fail("missing --sk-file PATH"));
     let in_file = get_flag(args, "--in").unwrap_or_else(|| fail("missing --in PATH"));
@@ -2514,6 +2558,8 @@ enum OpenFrameError {
     Auth,
 }
 
+type OpenSessionFrame = (u64, u8, Zeroizing<Vec<u8>>, bool);
+
 /// Try opening an encrypted session frame across `[current, pending, prev]` keys.
 /// Advances nothing until AEAD tag verification succeeds.
 fn try_open_session_frame(
@@ -2523,7 +2569,7 @@ fn try_open_session_frame(
     current: &FrameKey,
     pending: Option<&FrameKey>,
     prev: Option<&FrameKey>,
-) -> Result<(u64, u8, Vec<u8>, bool), OpenFrameError> {
+) -> Result<OpenSessionFrame, OpenFrameError> {
     let mut saw_replay = false;
     for (slot_idx, key_opt) in [Some(current), pending, prev].into_iter().enumerate() {
         let Some(k) = key_opt else { continue };
@@ -2534,7 +2580,7 @@ fn try_open_session_frame(
             }
             if let Ok((seq2, ftype, pt)) = aead::open_indexed(k, rx_dir, bytes) {
                 if seq2 == seq {
-                    return Ok((seq2, ftype, pt, slot_idx == 1));
+                    return Ok((seq2, ftype, Zeroizing::new(pt), slot_idx == 1));
                 }
             }
         }
@@ -2546,274 +2592,217 @@ fn try_open_session_frame(
     })
 }
 
-/// Queue either an automatic in-band CER (`0x07` wire payload via `needs_rollover()`)
-/// or a periodic/manual `RekeyMessage::Step` when idle and peer bundle is present.
-fn maybe_queue_cer_or_step(
-    pcs_ratchet: &mut PcsRatchet,
-    pending_frame_key: &mut Option<FrameKey>,
-    outbound_rekeys: &mut std::collections::VecDeque<Vec<u8>>,
-    rekey_chunk_size: usize,
-    trigger_step: bool,
-    signer_opt: Option<&destroyer_core::auth::AuthSigner>,
-    log_tag: &str,
-) {
-    if pcs_ratchet.peer_bundle().is_none()
-        || pending_frame_key.is_some()
-        || !outbound_rekeys.is_empty()
-    {
-        return;
-    }
-    if pcs_ratchet.needs_rollover() {
-        match pcs_ratchet.build_in_band_epoch_rekey_auto_signed(signer_opt) {
-            Ok(cer_bytes) => {
-                let next_epoch = pcs_ratchet.epoch();
-                if let Ok(fk) = pcs_ratchet.current_frame_key() {
-                    *pending_frame_key = Some(fk);
-                }
-                if let Ok(frags) = fragment::fragment(&cer_bytes, rekey_chunk_size) {
-                    for f in frags {
-                        outbound_rekeys.push_back(f.to_wire());
-                    }
-                }
-                println!("{log_tag} In-band CER rollover queued for Epoch {next_epoch}");
-            }
-            Err(e) => {
-                println!("{log_tag} CER rollover error: {e:?}");
-            }
-        }
-        return;
-    }
-    if trigger_step {
-        match pcs_ratchet.send_step_auto() {
-            Ok((step, _)) => {
-                let next_epoch = step.epoch;
-                if let Ok(fk) = pcs_ratchet.current_frame_key() {
-                    *pending_frame_key = Some(fk);
-                }
-                if let Ok(step_wire) = PcsRatchet::step_signed_wire(&step, signer_opt) {
-                    if let Ok(frags) = fragment::fragment(&step_wire, rekey_chunk_size) {
-                        for f in frags {
-                            outbound_rekeys.push_back(f.to_wire());
+/// Bound the line before allocation. A detached reader avoids blocking Tokio
+/// shutdown on an idle console. Dropped lines and queued messages wipe on drop.
+fn session_input(enabled: bool) -> tokio::sync::mpsc::Receiver<Zeroizing<String>> {
+    use std::io::{BufRead, Read};
+    let (tx, rx) = tokio::sync::mpsc::channel(32);
+    if enabled {
+        std::thread::spawn(move || {
+            let stdin = std::io::stdin();
+            let mut input = stdin.lock();
+            loop {
+                let mut line = Zeroizing::new(String::new());
+                match input.by_ref().take(8193).read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(1..=8192) => {
+                        if tx.blocking_send(line).is_err() {
+                            break;
                         }
                     }
-                }
-                if log_tag == "channel:" {
-                    println!("channel: RATCHET_STEP_EMIT epoch={next_epoch}");
-                } else {
-                    println!("{log_tag} Rekey step emitted for Epoch {next_epoch}");
+                    _ => {
+                        eprintln!("invalid or oversized session input, closing input");
+                        break;
+                    }
                 }
             }
-            Err(e) => {
-                println!("{log_tag} Rekey step error: {e:?}");
-            }
+        });
+    }
+    rx
+}
+
+// The peer is authenticated, but its text is untrusted terminal input.
+fn display_message(bytes: &[u8]) -> Zeroizing<String> {
+    let mut text = Zeroizing::new(String::with_capacity(bytes.len()));
+    for c in String::from_utf8_lossy(bytes).chars() {
+        if c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            text.extend(c.escape_default());
+        } else {
+            text.push(c);
         }
+    }
+    text
+}
+
+/// Keep the authenticated KEX identities for the lifetime of the ratchet.
+struct SessionIdentity {
+    sas: String,
+    signer: AuthSigner,
+    peer: Mldsa87VerifyingKey,
+}
+
+type NegotiatedSession = (LockedKey32, [u8; 16], Option<SessionIdentity>);
+
+fn session_identity(
+    sas: String,
+    signer: Option<AuthSigner>,
+    peer: Option<Mldsa87VerifyingKey>,
+) -> Option<SessionIdentity> {
+    match (signer, peer) {
+        (Some(signer), Some(peer)) => Some(SessionIdentity { sas, signer, peer }),
+        (None, None) if !policy::is_production_env() => None,
+        _ => fail("incomplete ratchet identity after KEX"),
     }
 }
 
-/// Process a reassembled inbound `FTYPE_REKEY` / `FTYPE_IN_BAND_EPOCH_REKEY` payload
-/// uniformly across `channel`, `terminal`, and `stream_node`.
+type RekeyQueue = std::collections::VecDeque<Vec<u8>>;
+
+fn queue_wire(queue: &mut RekeyQueue, wire: &[u8], chunk: usize) -> Result<(), &'static str> {
+    let fragments = fragment::fragment(wire, chunk).map_err(|_| "rekey fragmentation failed")?;
+    queue.extend(fragments.into_iter().map(|f| f.to_wire()));
+    Ok(())
+}
+
+fn queue_advert(
+    ratchet: &PcsRatchet,
+    signer: Option<&AuthSigner>,
+    queue: &mut RekeyQueue,
+    chunk: usize,
+) -> Result<(), &'static str> {
+    let wire = ratchet.advertise_signed_wire(signer).map_err(|_| "ratchet advert signing failed")?;
+    queue_wire(queue, &wire, chunk)
+}
+
+/// A signing error can follow a ratchet state change. The caller must end the
+/// session on any error, even when the current transport key is still usable.
+fn maybe_queue_cer_or_step(
+    ratchet: &mut PcsRatchet,
+    pending: &mut Option<FrameKey>,
+    queue: &mut RekeyQueue,
+    chunk: usize,
+    trigger: bool,
+    signer: Option<&AuthSigner>,
+    log_tag: &str,
+) -> Result<bool, &'static str> {
+    let rollover = ratchet.needs_rollover();
+    if !(trigger || rollover) || ratchet.peer_bundle().is_none() || pending.is_some() || !queue.is_empty() {
+        return Ok(false);
+    }
+    let wire = if rollover {
+        ratchet.build_in_band_epoch_rekey_auto_signed(signer).map_err(|_| "signed rollover failed")?
+    } else {
+        let (step, mut key) = ratchet.send_step_auto().map_err(|_| "ratchet step failed")?;
+        key.zeroize();
+        PcsRatchet::step_signed_wire(&step, signer).map_err(|_| "ratchet signing failed")?
+    };
+    let next = ratchet.current_frame_key().map_err(|_| "ratchet key derivation failed")?;
+    queue_wire(queue, &wire, chunk)?;
+    *pending = Some(next);
+    let epoch = ratchet.epoch();
+    if rollover {
+        println!("{log_tag} In-band CER rollover queued for Epoch {epoch}");
+    } else if log_tag == "channel:" {
+        println!("channel: RATCHET_STEP_EMIT epoch={epoch}");
+    } else {
+        println!("{log_tag} Rekey step emitted for Epoch {epoch}");
+    }
+    Ok(true)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_inbound_rekey_bytes(
-    raw_rekey: &[u8],
-    pcs_ratchet: &mut PcsRatchet,
+    raw: &[u8],
+    ratchet: &mut PcsRatchet,
     role: &str,
-    rekey_chunk_size: usize,
-    outbound_rekeys: &mut std::collections::VecDeque<Vec<u8>>,
-    current_frame_key: &mut FrameKey,
-    pending_frame_key: &mut Option<FrameKey>,
-    prev_frame_key: &mut Option<FrameKey>,
-    prev_key_remaining_ticks: &mut u64,
-    grace_ticks: u64,
-    signer_opt: Option<&destroyer_core::auth::AuthSigner>,
+    chunk: usize,
+    queue: &mut RekeyQueue,
+    current: &mut FrameKey,
+    pending: &mut Option<FrameKey>,
+    previous: &mut Option<FrameKey>,
+    remaining: &mut u64,
+    grace: u64,
+    signer: Option<&AuthSigner>,
     log_tag: &str,
-) -> Result<(), ()> {
-    if raw_rekey.len() == destroyer_core::frame::IN_BAND_REKEY_PAYLOAD_LEN
-        || raw_rekey.len() == destroyer_core::frame::IN_BAND_REKEY_AUTH_PAYLOAD_LEN
-    {
-        match pcs_ratchet.process_in_band_epoch_rekey(raw_rekey) {
-            Ok(_new_key) => {
-                let new_epoch = pcs_ratchet.epoch();
-                println!("{log_tag} IN_BAND_EPOCH_REKEY_RECV epoch={new_epoch}");
-                if let Ok(tag) = pcs_ratchet.compute_confirm_tag(new_epoch) {
-                    let conf_msg = ratchet::RekeyMessage::Confirm {
-                        epoch: new_epoch,
-                        auth_tag: tag,
-                    };
-                    if let Ok(frags) = fragment::fragment(&conf_msg.to_wire(), rekey_chunk_size) {
-                        for f in frags {
-                            outbound_rekeys.push_back(f.to_wire());
-                        }
-                    }
-                }
-                if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
-                    if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                        for f in frags {
-                            outbound_rekeys.push_back(f.to_wire());
-                        }
-                    }
-                }
-                if let Ok(new_fk) = pcs_ratchet.current_frame_key() {
-                    *prev_frame_key = Some(std::mem::replace(current_frame_key, new_fk));
-                    *prev_key_remaining_ticks = grace_ticks;
-                    println!("{log_tag} EPOCH_ADVANCED epoch={new_epoch}");
-                }
-                Ok(())
-            }
-            Err(e) => {
-                println!("{log_tag} IN_BAND_EPOCH_REKEY_ERR {e:?}");
-                Err(())
-            }
+) -> Result<(), &'static str> {
+    use ratchet::RekeyMessage::*;
+    let rollover = matches!(raw.len(), destroyer_core::frame::IN_BAND_REKEY_PAYLOAD_LEN
+        | destroyer_core::frame::IN_BAND_REKEY_AUTH_PAYLOAD_LEN);
+    if rollover {
+        if pending.is_some() {
+            return Err("conflicting epoch rollover");
         }
+        ratchet.process_in_band_epoch_rekey(raw).map_err(|_| "invalid rollover")?.zeroize();
     } else {
-        match ratchet::RekeyMessage::from_wire(raw_rekey) {
-            Ok(ratchet::RekeyMessage::Advert(bundle)) => {
-                if pcs_ratchet.verify_peer_advert(&bundle, None).is_err() {
-                    println!("{log_tag} PEER_ADVERT_REJECTED: missing pinned ML-DSA-87 signature");
-                    return Err(());
+        let msg = ratchet::RekeyMessage::from_wire(raw).map_err(|_| "invalid rekey encoding")?;
+        match &msg {
+            Advert(bundle) | SignedAdvert { bundle, .. } => {
+                let signature = match &msg {
+                    SignedAdvert { sig, .. } => Some(sig.as_slice()),
+                    _ => None,
+                };
+                ratchet.verify_peer_advert(bundle, signature).map_err(|_| "invalid ratchet advert signature")?;
+                // A signed advert can cross our step on a duplex link. It must
+                // never replace the bundle for the newly selected epoch.
+                if bundle.epoch < ratchet.epoch() {
+                    return Ok(());
                 }
+                if bundle.epoch > ratchet.epoch() {
+                    return Err("future ratchet advert");
+                }
+                let repeated = ratchet.peer_bundle().is_some();
+                ratchet.set_peer_bundle(bundle.clone());
                 println!("{log_tag} PEER_ADVERT_STORED epoch={}", bundle.epoch);
-                pcs_ratchet.set_peer_bundle(bundle);
-                if role == "responder" && outbound_rekeys.is_empty() {
-                    if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
-                        if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                            for f in frags {
-                                outbound_rekeys.push_back(f.to_wire());
-                            }
-                        }
-                    }
+                if grace > 0 && role == "responder" && queue.is_empty() && (repeated || signer.is_none()) {
+                    queue_advert(ratchet, signer, queue, chunk)?;
                 }
-                Ok(())
+                return Ok(());
             }
-            Ok(ratchet::RekeyMessage::SignedAdvert { bundle, sig }) => {
-                if pcs_ratchet.verify_peer_advert(&bundle, Some(&sig)).is_err() {
-                    println!("{log_tag} PEER_SIGNED_ADVERT_REJECTED: invalid ML-DSA-87 signature");
-                    return Err(());
+            Step(step) | SignedStep { step, .. } => {
+                if pending.is_some() {
+                    return Err("conflicting ratchet step");
                 }
-                println!("{log_tag} PEER_ADVERT_STORED epoch={}", bundle.epoch);
-                pcs_ratchet.set_peer_bundle(bundle);
-                if role == "responder" && outbound_rekeys.is_empty() {
-                    if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
-                        if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                            for f in frags {
-                                outbound_rekeys.push_back(f.to_wire());
-                            }
-                        }
-                    }
-                }
-                Ok(())
+                let signature = match &msg {
+                    SignedStep { sig, .. } => Some(sig.as_slice()),
+                    _ => None,
+                };
+                ratchet.verify_peer_step(step, signature).map_err(|_| "invalid ratchet step signature")?;
+                ratchet.receive_step_with_advert(step).map_err(|_| "invalid ratchet step")?.zeroize();
             }
-            Ok(ratchet::RekeyMessage::Step(step)) => {
-                if pcs_ratchet.verify_peer_step(&step, None).is_err() {
-                    println!("{log_tag} RATCHET_STEP_REJECTED: missing pinned ML-DSA-87 signature");
-                    return Err(());
+            Confirm { epoch, auth_tag } => {
+                if ratchet.epoch() != *epoch {
+                    return Err("ratchet confirmation epoch mismatch");
                 }
-                match pcs_ratchet.receive_step_with_advert(&step) {
-                    Ok(_msg_key) => {
-                        let new_epoch = pcs_ratchet.epoch();
-                        if let Ok(tag) = pcs_ratchet.compute_confirm_tag(new_epoch) {
-                            let conf_msg = ratchet::RekeyMessage::Confirm {
-                                epoch: new_epoch,
-                                auth_tag: tag,
-                            };
-                            if let Ok(frags) =
-                                fragment::fragment(&conf_msg.to_wire(), rekey_chunk_size)
-                            {
-                                for f in frags {
-                                    outbound_rekeys.push_back(f.to_wire());
-                                }
-                            }
-                        }
-                        if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
-                            if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                                for f in frags {
-                                    outbound_rekeys.push_back(f.to_wire());
-                                }
-                            }
-                        }
-                        if let Ok(new_fk) = pcs_ratchet.current_frame_key() {
-                            *prev_frame_key = Some(std::mem::replace(current_frame_key, new_fk));
-                            *prev_key_remaining_ticks = grace_ticks;
-                            if log_tag == "channel:" {
-                                println!("channel: RATCHET_STEP_RECV epoch={new_epoch}");
-                                println!("channel: EPOCH_ADVANCED epoch={new_epoch}");
-                            } else {
-                                println!(
-                                    "{log_tag} Step accepted. Stream epoch advanced to {new_epoch}"
-                                );
-                            }
-                        }
-                        Ok(())
-                    }
-                    Err(e) => {
-                        println!("{log_tag} RATCHET_STEP_ERR {e:?}");
-                        Err(())
-                    }
+                let expected = ratchet.compute_confirm_tag(*epoch).map_err(|_| "confirmation failed")?;
+                if !ct::ct_eq(auth_tag, &expected) {
+                    return Err("ratchet confirmation rejected");
                 }
+                println!("{log_tag} RATCHET_CONFIRM_RECV epoch={epoch}");
+                if let Some(next) = pending.take() {
+                    *previous = Some(std::mem::replace(current, next));
+                    *remaining = grace;
+                    println!("{log_tag} EPOCH_ADVANCED epoch={epoch}");
+                }
+                return Ok(());
             }
-            Ok(ratchet::RekeyMessage::SignedStep { step, sig }) => {
-                if pcs_ratchet.verify_peer_step(&step, Some(&sig)).is_err() {
-                    println!("{log_tag} RATCHET_SIGNED_STEP_REJECTED: invalid ML-DSA-87 signature");
-                    return Err(());
-                }
-                match pcs_ratchet.receive_step_with_advert(&step) {
-                    Ok(_msg_key) => {
-                        let new_epoch = pcs_ratchet.epoch();
-                        if let Ok(tag) = pcs_ratchet.compute_confirm_tag(new_epoch) {
-                            let conf_msg = ratchet::RekeyMessage::Confirm {
-                                epoch: new_epoch,
-                                auth_tag: tag,
-                            };
-                            if let Ok(frags) =
-                                fragment::fragment(&conf_msg.to_wire(), rekey_chunk_size)
-                            {
-                                for f in frags {
-                                    outbound_rekeys.push_back(f.to_wire());
-                                }
-                            }
-                        }
-                        if let Ok(adv_wire) = pcs_ratchet.advertise_signed_wire(signer_opt) {
-                            if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                                for f in frags {
-                                    outbound_rekeys.push_back(f.to_wire());
-                                }
-                            }
-                        }
-                        if let Ok(new_fk) = pcs_ratchet.current_frame_key() {
-                            *prev_frame_key = Some(std::mem::replace(current_frame_key, new_fk));
-                            *prev_key_remaining_ticks = grace_ticks;
-                            println!(
-                                "{log_tag} Signed step accepted. Stream epoch advanced to {new_epoch}"
-                            );
-                        }
-                        Ok(())
-                    }
-                    Err(e) => {
-                        println!("{log_tag} RATCHET_STEP_ERR {e:?}");
-                        Err(())
-                    }
-                }
-            }
-            Ok(ratchet::RekeyMessage::Confirm { epoch, auth_tag }) => {
-                if pcs_ratchet.epoch() == epoch {
-                    if let Ok(expected_tag) = pcs_ratchet.compute_confirm_tag(epoch) {
-                        if ct::ct_eq(&auth_tag, &expected_tag) {
-                            println!("{log_tag} RATCHET_CONFIRM_RECV epoch={epoch}");
-                            if let Some(pfk) = pending_frame_key.take() {
-                                *prev_frame_key = Some(std::mem::replace(current_frame_key, pfk));
-                                *prev_key_remaining_ticks = grace_ticks;
-                                println!("{log_tag} EPOCH_ADVANCED epoch={epoch}");
-                            }
-                            return Ok(());
-                        }
-                        return Err(());
-                    }
-                }
-                Ok(())
-            }
-            Err(_) => Err(()),
         }
     }
+    let epoch = ratchet.epoch();
+    let auth_tag = ratchet.compute_confirm_tag(epoch).map_err(|_| "ratchet confirmation failed")?;
+    let next = ratchet.current_frame_key().map_err(|_| "ratchet key derivation failed")?;
+    queue_wire(queue, &Confirm { epoch, auth_tag }.to_wire(), chunk)?;
+    queue_advert(ratchet, signer, queue, chunk)?;
+    *previous = Some(std::mem::replace(current, next));
+    *remaining = grace;
+    if rollover {
+        println!("{log_tag} IN_BAND_EPOCH_REKEY_RECV epoch={epoch}");
+    } else {
+        println!("{log_tag} RATCHET_STEP_RECV epoch={epoch}");
+    }
+    println!("{log_tag} EPOCH_ADVANCED epoch={epoch}");
+    println!("{log_tag} Stream epoch advanced to {epoch}");
+    Ok(())
 }
+
 
 #[allow(unused_variables, unused_mut)]
 fn cmd_channel(args: &[String]) {
@@ -2823,13 +2812,13 @@ fn cmd_channel(args: &[String]) {
         && !has_flag(args, "--key-stdin")
     {
         let role = get_flag(args, "--role").unwrap_or_else(|| "initiator".to_string());
-        let (kb, key_id) = negotiate_ephemeral_kex_in_memory(args, &role);
-        cmd_channel_core(args, kb, key_id);
+        let (kb, key_id, identity) = negotiate_ephemeral_kex_in_memory(args, &role);
+        cmd_channel_core(args, kb, key_id, identity);
         return;
     }
     enforce_raw_symmetric_key_policy(args, "channel");
     let (kb, key_id) = load_key_material(args);
-    cmd_channel_core(args, kb, key_id);
+    cmd_channel_core(args, kb, key_id, None);
 }
 
 struct InboundPkiContext<'a> {
@@ -2986,7 +2975,13 @@ fn handle_inbound_pki_frame(
 }
 
 #[allow(unused_variables, unused_mut)]
-fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
+fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identity: Option<SessionIdentity>) {
+    let (signer, peer) = match identity {
+        Some(id) => (Some(id.signer), Some(id.peer)),
+        None if !policy::is_production_env() => (None, None),
+        None => fail("missing production session identity"),
+    };
+    let mut session_failure = None;
     let zero_footprint = has_flag(args, "--zero-footprint");
     let report =
         destroyer_core::os_hardening::harden_process(policy::is_production_env() || zero_footprint);
@@ -2998,7 +2993,6 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         fail("--zero-footprint refuses --state PATH (RAM-only state cannot touch disk)");
     }
     let key_file_path = get_flag(args, "--key-file");
-    let mut key_bytes: [u8; 32] = *kb.as_bytes();
     let state_opt: Option<String> = if zero_footprint {
         None
     } else {
@@ -3081,9 +3075,11 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         (DIR_SEND, DIR_RECV)
     };
 
-    drop(kb);
-    let mut pcs_ratchet = PcsRatchet::new(&key_bytes)
+    let mut pcs_ratchet = PcsRatchet::new(kb.as_bytes())
         .unwrap_or_else(|e| fail(&format!("ratchet init failed: {e:?}")));
+    if let Some(vk) = peer {
+        pcs_ratchet.set_peer_auth_vk(vk);
+    }
     let mut current_frame_key = pcs_ratchet
         .current_frame_key()
         .unwrap_or_else(|e| fail(&format!("current_frame_key failed: {e:?}")));
@@ -3147,25 +3143,20 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     }
 
     // Queue initial advert bundle so both parties exchange initial public keys
-    let my_adv = pcs_ratchet.advertise_bundle();
-    let adv_wire = ratchet::RekeyMessage::Advert(my_adv).to_wire();
-    if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-        for f in frags {
-            outbound_rekeys.push_back(f.to_wire());
-        }
-    }
+    queue_advert(&pcs_ratchet, signer.as_ref(), &mut outbound_rekeys, rekey_chunk_size)
+        .unwrap_or_else(|e| fail(e));
 
     let (mut state_file, mut next_send_seq, mut window, mut reserved_limit) =
         if let Some(ref state) = state_opt {
             let mut sf = open_locked_state(state);
             let state_fresh = sf.metadata().map(|m| m.len() == 0).unwrap_or(true);
-            let initial_st = read_state_locked(&mut sf, &key_bytes, &key_id);
+            let initial_st = read_state_locked(&mut sf, kb.as_bytes(), &key_id);
             let next_seq = initial_st.send_seq;
             let w = AntiReplayWindow::from_parts(initial_st.recv_last, initial_st.recv_bitmap);
             let res_limit = reserve_window_seq(
                 state,
                 &mut sf,
-                &key_bytes,
+                kb.as_bytes(),
                 key_id,
                 next_seq,
                 initial_st.recv_last,
@@ -3187,9 +3178,9 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let zt_engine = ZeroTrustEngine::new(50);
     zt_engine.register_peer(&zt_peer_id, SecurityRole::Operator);
 
-    let mut outbound_msgs: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut outbound_msgs: std::collections::VecDeque<Zeroizing<Vec<u8>>> = std::collections::VecDeque::new();
     for m in &msgs {
-        outbound_msgs.push_back(m.as_bytes().to_vec());
+        outbound_msgs.push_back(Zeroizing::new(m.as_bytes().to_vec()));
     }
 
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -3204,26 +3195,17 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         let cadence_hz = 1000.0 / interval_ms.max(1) as f64;
         ep.set_rate_limit(256.0_f64.max(cadence_hz * 4.0), (cadence_hz * 2.5).max(32.0));
         let mut ticks_emitted = 0u64;
+        let mut ready_at = signer.is_none().then_some(0u64);
         let mut msgs_sent = 0u64;
         let mut msgs_received = 0u64;
         let mut chaff_received = 0u64;
         let mut draining: Option<u64> = None;
         let mut zeroized = false;
         let mut stdin_open = use_stdin;
+        let mut rekey_started = None;
 
-        let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<String>(32);
-        if use_stdin {
-            tokio::spawn(async move {
-                use tokio::io::AsyncBufReadExt;
-                let mut reader = tokio::io::BufReader::new(tokio::io::stdin()).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    if stdin_tx.send(line).await.is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-
+        let mut stdin_rx = session_input(use_stdin);
+        let mut quitting = false;
         let start_time = Instant::now();
         let mut next_tick_delay = if use_poisson {
             match pacing::sample_poisson_interval(
@@ -3243,46 +3225,76 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
 
         let prof_str = profile.map(|p| format!(" profile={}", p.as_str())).unwrap_or_default();
         let mode_suffix = if use_poisson { " (poisson pacing)" } else { "" };
-        println!(
-            "channel: ACTIVE role={role} bind={bind} to={to} interval={interval_ms}ms quantum={quantum}B{prof_str}{mode_suffix}"
-        );
-        let _ = std::io::stdout().flush();
+        let announce = || {
+            println!("channel: ACTIVE role={role} bind={bind} to={to} interval={interval_ms}ms quantum={quantum}B{prof_str}{mode_suffix}");
+            let _ = std::io::stdout().flush();
+        };
+        if ready_at.is_some() {
+            announce();
+        }
 
         loop {
-            if count > 0 && ticks_emitted >= count {
+            // Signed startup can span more cells than a short session's entire
+            // traffic budget. Only count ticks after both adverts are complete.
+            if ready_at.is_none() && pcs_ratchet.peer_bundle().is_some() && outbound_rekeys.is_empty() {
+                ready_at = Some(ticks_emitted);
+                announce();
+            }
+            if ready_at.is_none() && start_time.elapsed() >= Duration::from_secs(120) {
+                session_failure = Some("UDP signed peer advertisement timed out");
                 break;
             }
+            let active_ticks = ready_at.map_or(0, |first| ticks_emitted - first);
             if recv_count > 0 && msgs_received >= recv_count && draining.is_none() {
                 draining = Some(drain_ticks);
             }
-            if let Some(rem) = draining {
-                if rem == 0 {
-                    break;
-                }
+            if (count > 0 && active_ticks >= count) || matches!(draining, Some(0)) {
+                quitting = true;
+                stdin_open = false;
+            }
+            let outstanding = !outbound_msgs.is_empty() || pending_frame_key.is_some() || trigger_rekey;
+            if quitting && !outstanding {
+                break;
             }
             if timeout_ms > 0 && start_time.elapsed() >= Duration::from_millis(timeout_ms) {
+                if outstanding || ready_at.is_none() {
+                    session_failure = Some("UDP session timed out with outstanding work");
+                }
                 break;
             }
 
+            if pending_frame_key.is_some() || pcs_ratchet.needs_rollover() || trigger_rekey {
+                if rekey_started.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(120) {
+                    session_failure = Some("rekey timed out");
+                    break;
+                }
+            } else {
+                rekey_started = None;
+            }
             tokio::select! {
-                line_opt = stdin_rx.recv(), if stdin_open => {
+                _ = tokio::signal::ctrl_c() => break,
+                line_opt = stdin_rx.recv(), if stdin_open && outbound_msgs.len() < 64 => {
                     if let Some(line) = line_opt {
                         let trimmed = line.trim();
-                        if trimmed == "/zeroize" || trimmed == "ZEROIZE" {
+                        if trimmed == "/quit" || trimmed == "/exit" {
+                            stdin_open = false;
+                            quitting = true;
+                        } else if trimmed == "/zeroize" || trimmed == "ZEROIZE" {
                             println!("channel: OPERATOR_REQUEST_ZEROIZE");
                             zeroized = true;
                             break;
                         } else if trimmed == "/rekey" || trimmed == "REKEY" {
-                            if pcs_ratchet.peer_bundle().is_some() && pending_frame_key.is_none() && outbound_rekeys.is_empty() {
-                                trigger_rekey = true;
-                            } else {
-                                println!("channel: REKEY_DEFERRED peer_ready={}", pcs_ratchet.peer_bundle().is_some());
-                            }
+                            trigger_rekey = true;
                         } else if !trimmed.is_empty() {
-                            outbound_msgs.push_back(trimmed.as_bytes().to_vec());
+                            if trimmed.len() > shaper::max_payload_for_quantum(quantum).unwrap_or(0) {
+                                eprintln!("message exceeds the configured UDP cell size");
+                                continue;
+                            }
+                            outbound_msgs.push_back(Zeroizing::new(trimmed.as_bytes().to_vec()));
                         }
                     } else {
                         stdin_open = false;
+                        quitting = count == 0 && recv_count == 0;
                     }
                 }
                 _ = &mut tick_sleep => {
@@ -3310,36 +3322,34 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                         }
                     }
 
-                    let auto_step_due = rekey_interval > 0
-                        && ticks_emitted > 0
-                        && ticks_emitted.is_multiple_of(rekey_interval)
-                        && role == "initiator";
+                    let auto_step_due = !quitting && draining.is_none()
+                        && rekey_interval > 0 && active_ticks > 0
+                        && active_ticks.is_multiple_of(rekey_interval) && role == "initiator";
                     if role == "initiator"
                         && pcs_ratchet.peer_bundle().is_none()
+                        && pending_frame_key.is_none()
                         && outbound_rekeys.is_empty()
                         && ticks_emitted > 0
                         && ticks_emitted.is_multiple_of(8)
                     {
-                        let my_adv = pcs_ratchet.advertise_bundle();
-                        let adv_wire = ratchet::RekeyMessage::Advert(my_adv).to_wire();
-                        if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                            for f in frags {
-                                outbound_rekeys.push_back(f.to_wire());
-                            }
+                        if let Err(e) = queue_advert(&pcs_ratchet, signer.as_ref(), &mut outbound_rekeys, rekey_chunk_size) {
+                            session_failure = Some(e);
+                            break;
                         }
                     }
-                    let want_step = trigger_rekey || auto_step_due;
-                    trigger_rekey = false;
-                    if role == "initiator" || want_step {
-                        maybe_queue_cer_or_step(
-                            &mut pcs_ratchet,
-                            &mut pending_frame_key,
-                            &mut outbound_rekeys,
-                            rekey_chunk_size,
-                            want_step,
-                            None,
-                            "channel:",
-                        );
+                    trigger_rekey |= auto_step_due && pending_frame_key.is_none();
+                    if role == "initiator" || trigger_rekey {
+                        match maybe_queue_cer_or_step(
+                            &mut pcs_ratchet, &mut pending_frame_key, &mut outbound_rekeys,
+                            rekey_chunk_size, trigger_rekey, signer.as_ref(), "channel:",
+                        ) {
+                            Ok(true) => trigger_rekey = false,
+                            Ok(false) => {}
+                            Err(e) => {
+                                session_failure = Some(e);
+                                break;
+                            }
+                        }
                     }
 
                     if next_send_seq >= reserved_limit {
@@ -3350,7 +3360,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             reserved_limit = reserve_window_seq(
                                 state,
                                 sf,
-                                &key_bytes,
+                                kb.as_bytes(),
                                 key_id,
                                 next_send_seq,
                                 last,
@@ -3371,16 +3381,16 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                     } else if let Some(rev_frag) = outbound_revocations.pop_front() {
                         pacing::build_revocation_frame_directed(&current_frame_key, seq, tx_dir, quantum, &rev_frag)
                             .unwrap_or_else(|_| fail("build revocation frame failed"))
-                    } else if let Some(payload) = outbound_msgs.pop_front() {
+                    } else if let Some(rekey_payload) = outbound_rekeys.pop_front() {
+                        pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, &rekey_payload)
+                            .unwrap_or_else(|_| fail("build rekey frame failed"))
+                    } else if let Some(payload) = (ready_at.is_some() && !trigger_rekey && pending_frame_key.is_none() && !pcs_ratchet.needs_rollover()).then(|| outbound_msgs.pop_front()).flatten() {
                         pcs_ratchet.note_transmission(payload.len());
                         let f = pacing::build_data_frame_directed(&current_frame_key, seq, tx_dir, quantum, &payload)
                             .unwrap_or_else(|_| fail("build data frame failed"));
                         msgs_sent += 1;
                         emitted_msg_len = Some(payload.len());
                         f
-                    } else if let Some(rekey_payload) = outbound_rekeys.pop_front() {
-                        pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, &rekey_payload)
-                            .unwrap_or_else(|_| fail("build rekey frame failed"))
                     } else {
                         pcs_ratchet.note_transmission(0);
                         pacing::build_chaff_frame_directed(&current_frame_key, seq, tx_dir, quantum)
@@ -3388,7 +3398,8 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                     };
 
                     if ep.send_raw(&frame, to).await.is_err() {
-                        ep.drops += 1;
+                        session_failure = Some("UDP send failed");
+                        break;
                     } else if let Some(n) = emitted_msg_len {
                         println!("channel: EMIT_MSG seq={seq} bytes={n}");
                     }
@@ -3412,7 +3423,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             &window,
                             &current_frame_key,
                             pending_frame_key.as_ref(),
-                            prev_frame_key.as_ref(),
+                            if policy::is_production_env() { None } else { prev_frame_key.as_ref() },
                         ) {
                             Ok(res) => res,
                             Err(_) => {
@@ -3432,16 +3443,24 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
 
                         window.mark(seq2);
                         if ftype == FTYPE_MSG {
+                            if ready_at.is_none() && pcs_ratchet.peer_bundle().is_none() {
+                                session_failure = Some("UDP message before signed peer advertisement");
+                                break;
+                            }
                             if let Err(e) = zt_engine.evaluate_ingress(&zt_peer_id, &pt, true) {
                                 ep.note_auth_drop();
                                 println!("channel: ZERO_TRUST_INGRESS_DROP seq={seq2} {e:?}");
                                 continue;
                             }
                             msgs_received += 1;
-                            let text = String::from_utf8_lossy(&pt);
+                            let text = &*display_message(&pt);
                             println!("channel: RECV_MSG seq={seq2} bytes={} payload={text}", pt.len());
                             if let Some(ref r) = reply_msg {
-                                outbound_msgs.push_back(r.as_bytes().to_vec());
+                                if outbound_msgs.len() >= 64 {
+                                    session_failure = Some("UDP reply queue full");
+                                    break;
+                                }
+                                outbound_msgs.push_back(Zeroizing::new(r.as_bytes().to_vec()));
                             }
                             if let Some(ref mut sf) = state_file {
                                 let (last, bitmap) = window.parts();
@@ -3451,7 +3470,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                     recv_last: last,
                                     recv_bitmap: bitmap,
                                 };
-                                write_state_locked(sf, &st, &key_bytes);
+                                write_state_locked(sf, &st, kb.as_bytes());
                             }
                         } else if ftype == FTYPE_CHAFF {
                             chaff_received += 1;
@@ -3496,7 +3515,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                     inbound_rekey_buffers.remove(&tx_id);
                                 }
                                 if let Some(raw_rekey) = finished_payload {
-                                    if handle_inbound_rekey_bytes(
+                                    if let Err(e) = handle_inbound_rekey_bytes(
                                         &raw_rekey,
                                         &mut pcs_ratchet,
                                         &role,
@@ -3507,13 +3526,12 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                         &mut prev_frame_key,
                                         &mut prev_key_remaining_ticks,
                                         rekey_grace_ticks,
-                                        None,
+                                        signer.as_ref(),
                                         "channel:",
                                     )
-                                    .is_err()
                                     {
-                                        ep.note_auth_drop();
-                                        let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
+                                        session_failure = Some(e);
+                                        break;
                                     }
                                 }
                             } else {
@@ -3553,11 +3571,11 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                 recv_last: last,
                 recv_bitmap: bitmap,
             };
-            write_state_locked(sf, &st, &key_bytes);
+            write_state_locked(sf, &st, kb.as_bytes());
             // Final write gives unused reservations back (send_seq may drop to
             // the consumed value): re-anchor the NV chain so the next guard
             // sees sidecar == state instead of a false rollback.
-            tpm_nv::checkpoint_recv(state, &key_bytes, next_send_seq, last)
+            tpm_nv::checkpoint_recv(state, kb.as_bytes(), next_send_seq, last)
                 .unwrap_or_else(|e| fail(&e));
         }
 
@@ -3581,8 +3599,8 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                 }
             }
         }
-        key_bytes.zeroize();
-        println!("channel: ZEROIZE COMPLETE: KEY & STATE SANITIZED (NIST SP 800-88).");
+        drop(kb);
+        println!("channel: ZEROIZE requested. Closing session.");
         return;
     }
 
@@ -3595,14 +3613,23 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
             recv_last: last,
             recv_bitmap: bitmap,
         };
-        write_state_locked(sf, &st, &key_bytes);
+        write_state_locked(sf, &st, kb.as_bytes());
         // Final write gives unused reservations back (send_seq may drop to
         // the consumed value): re-anchor the NV chain so the next guard
         // sees sidecar == state instead of a false rollback.
-        tpm_nv::checkpoint_recv(state, &key_bytes, next_send_seq, last)
+        tpm_nv::checkpoint_recv(state, kb.as_bytes(), next_send_seq, last)
             .unwrap_or_else(|e| fail(&e));
     }
-    key_bytes.zeroize();
+    drop(kb);
+    if let Some(e) = session_failure {
+        drop(current_frame_key);
+        drop(pending_frame_key.take());
+        drop(prev_frame_key.take());
+        drop(pcs_ratchet);
+        drop(signer);
+        drop(outbound_msgs);
+        fail(e);
+    }
 
     println!(
         "channel: TERMINATED ticks={ticks_emitted} sent_msgs={msgs_sent} recv_msgs={msgs_received} recv_chaff={chaff_received} drops={ep_drops}"
@@ -3611,7 +3638,7 @@ fn cmd_channel_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
 
 /// Run hybrid KEX (P-384 + ML-KEM-1024 + mutual ML-DSA-87) directly in locked RAM
 /// (`LockedKey32`) without creating temporary `.key` files on disk.
-fn negotiate_ephemeral_kex_in_memory(args: &[String], role: &str) -> (LockedKey32, [u8; 16]) {
+fn negotiate_ephemeral_kex_in_memory(args: &[String], role: &str) -> NegotiatedSession {
     let psk = get_flag(args, "--psk-file")
         .unwrap_or_else(|| fail("either --key-file PATH or --psk-file PATH must be specified"));
     let mut kex_args = Vec::new();
@@ -3694,16 +3721,23 @@ fn cmd_terminal(args: &[String]) {
         && !has_flag(args, "--key-stdin")
     {
         let role = get_flag(args, "--role").unwrap_or_else(|| "initiator".to_string());
-        let (kb, key_id) = negotiate_ephemeral_kex_in_memory(args, &role);
-        cmd_terminal_core(args, kb, key_id);
+        let (kb, key_id, identity) = negotiate_ephemeral_kex_in_memory(args, &role);
+        cmd_terminal_core(args, kb, key_id, identity);
         return;
     }
     enforce_raw_symmetric_key_policy(args, "terminal");
     let (kb, key_id) = load_key_material(args);
-    cmd_terminal_core(args, kb, key_id);
+    cmd_terminal_core(args, kb, key_id, None);
 }
 
-fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
+fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16], identity: Option<SessionIdentity>) {
+    let negotiated_sas = identity.as_ref().map(|id| id.sas.clone());
+    let (signer, peer) = match identity {
+        Some(id) => (Some(id.signer), Some(id.peer)),
+        None if !policy::is_production_env() => (None, None),
+        None => fail("missing production session identity"),
+    };
+    let mut session_failure = None;
     let zero_footprint = has_flag(args, "--zero-footprint");
     let report =
         destroyer_core::os_hardening::harden_process(policy::is_production_env() || zero_footprint);
@@ -3715,7 +3749,6 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         fail("--zero-footprint refuses --state PATH (RAM-only state cannot touch disk)");
     }
     let key_file_path = get_flag(args, "--key-file");
-    let mut key_bytes: [u8; 32] = *kb.as_bytes();
     let state_opt: Option<String> = if zero_footprint {
         None
     } else {
@@ -3750,7 +3783,9 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         drop(kb);
         fail("bad --quantum: must be 256, 512, or 1232");
     }
-    let sas = get_flag(args, "--sas").unwrap_or_else(|| kem::compute_sas(&key_bytes, &[0u8; 48]));
+    let sas = negotiated_sas
+        .or_else(|| get_flag(args, "--sas"))
+        .unwrap_or_else(|| kem::compute_sas(kb.as_bytes(), &[0u8; 48]));
     let callsign = get_flag(args, "--callsign").unwrap_or_else(|| "TACTICAL-NODE".to_string());
     let count: u64 = get_flag(args, "--count")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --count")))
@@ -3779,8 +3814,11 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         (DIR_SEND, DIR_RECV)
     };
 
-    let mut pcs_ratchet = PcsRatchet::new(&key_bytes)
+    let mut pcs_ratchet = PcsRatchet::new(kb.as_bytes())
         .unwrap_or_else(|e| fail(&format!("PcsRatchet initialization failed: {e:?}")));
+    if let Some(vk) = peer {
+        pcs_ratchet.set_peer_auth_vk(vk);
+    }
     let mut current_frame_key = pcs_ratchet
         .current_frame_key()
         .unwrap_or_else(|e| fail(&format!("current_frame_key failed: {e:?}")));
@@ -3839,25 +3877,20 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         }
     }
 
-    let adv_msg = ratchet::RekeyMessage::Advert(pcs_ratchet.advertise_bundle());
-    if let Ok(frags) = fragment::fragment(&adv_msg.to_wire(), rekey_chunk_size) {
-        for f in frags {
-            outbound_rekeys.push_back(f.to_wire());
-        }
-    }
-    drop(kb);
+    queue_advert(&pcs_ratchet, signer.as_ref(), &mut outbound_rekeys, rekey_chunk_size)
+        .unwrap_or_else(|e| fail(e));
 
     let (mut term_state_file, mut next_send_seq, mut window, mut reserved_limit) =
         if let Some(ref state) = state_opt {
             let mut sf = open_locked_state(state);
             let state_fresh = sf.metadata().map(|m| m.len() == 0).unwrap_or(true);
-            let initial_st = read_state_locked(&mut sf, &key_bytes, &key_id);
+            let initial_st = read_state_locked(&mut sf, kb.as_bytes(), &key_id);
             let next_seq = initial_st.send_seq;
             let w = AntiReplayWindow::from_parts(initial_st.recv_last, initial_st.recv_bitmap);
             let res_limit = reserve_window_seq(
                 state,
                 &mut sf,
-                &key_bytes,
+                kb.as_bytes(),
                 key_id,
                 next_seq,
                 initial_st.recv_last,
@@ -3879,11 +3912,11 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     let zt_engine = ZeroTrustEngine::new(50);
     zt_engine.register_peer(&zt_peer_id, SecurityRole::Operator);
 
-    let mut outbound_msgs: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut outbound_msgs: std::collections::VecDeque<Zeroizing<Vec<u8>>> = std::collections::VecDeque::new();
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--msg" && i + 1 < args.len() {
-            outbound_msgs.push_back(args[i + 1].as_bytes().to_vec());
+            outbound_msgs.push_back(Zeroizing::new(args[i + 1].as_bytes().to_vec()));
             i += 2;
         } else {
             i += 1;
@@ -3902,6 +3935,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         let cadence_hz = 1000.0 / interval_ms.max(1) as f64;
         ep.set_rate_limit(256.0_f64.max(cadence_hz * 4.0), (cadence_hz * 2.5).max(32.0));
         let mut ticks_emitted = 0u64;
+        let mut ready_at = signer.is_none().then_some(0u64);
         let mut msgs_sent = 0u64;
         let mut chaff_sent = 0u64;
         let mut msgs_received = 0u64;
@@ -3910,22 +3944,11 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         let mut auth_drops = 0u64;
         let mut draining: Option<u64> = None;
         let mut quitting = false;
+        let mut trigger_rekey = false;
         let mut stdin_open = true;
+        let mut rekey_started = None;
 
-        let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<String>(32);
-        std::thread::spawn(move || {
-            use std::io::BufRead;
-            let stdin = std::io::stdin();
-            for line in stdin.lock().lines() {
-                if let Ok(l) = line {
-                    if stdin_tx.blocking_send(l).is_err() {
-                        break;
-                    }
-                } else {
-                    break;
-                }
-            }
-        });
+        let mut stdin_rx = session_input(true);
 
         // Tactical console banner
         println!(
@@ -3935,8 +3958,8 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
   POSTURE            : CNSA 2.0 / FIPS 203 ML-KEM-1024 / FIPS 204 ML-DSA-87\n\
   TRAFFIC INVARIANCE : Paced {interval_ms}ms (CBR) | {quantum}B Quantized Cells\n\
   PCS RATCHET        : SPQR Fresh-KEM Dynamic Post-Compromise Security Healing\n\
-  LOCAL FORENSICS    : NIST SP 800-88 Deterministic Memory Sanitization\n\
-  ANTI-REPLAY        : RFC 6479 1024-Packet Sliding Window + TPM 2.0 Guard\n\
+  LOCAL FORENSICS    : Session keys cleared on normal drop\n\
+  ANTI-REPLAY        : Authenticated sliding window\n\
   SHORT AUTH STRING  : {sas}\n\
   LINK TOPOLOGY      : {role} (local {bind} <--> peer {to})\n\
   CALLSIGN           : {callsign}\n\
@@ -3945,9 +3968,9 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
     /status  - Display real-time link telemetry, seq counters & drop stats\n\
     /rekey   - Advance post-quantum ratchet epoch with fresh ML-KEM-1024 + P-384\n\
     /clear   - Scrub terminal screen and scrollback buffer (ANSI anti-forensics)\n\
-    /zeroize - Emergency 3-pass cryptographic wipe of keys, state & process\n\
+    /zeroize - Emergency local shutdown and best-effort cleanup\n\
     /help    - Display operator protocol manual & classification guide\n\
-    /quit    - Wipe session memory, scrub screen and terminate securely\n\
+    /quit    - Drain queued messages and end this session\n\
 ================================================================================");
         let _ = std::io::stdout().flush();
 
@@ -3967,68 +3990,64 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
         let mut tick_sleep = std::pin::pin!(tokio::time::sleep(next_tick_delay));
 
         loop {
-            if count > 0 && ticks_emitted >= count {
+            // Signed startup can span more cells than a short session's entire
+            // traffic budget. Only count ticks after both adverts are complete.
+            if ready_at.is_none() && pcs_ratchet.peer_bundle().is_some() && outbound_rekeys.is_empty() {
+                ready_at = Some(ticks_emitted);
+                println!("terminal: ACTIVE");
+            }
+            if ready_at.is_none() && start_time.elapsed() >= Duration::from_secs(120) {
+                session_failure = Some("UDP signed peer advertisement timed out");
                 break;
             }
+            let active_ticks = ready_at.map_or(0, |first| ticks_emitted - first);
             if recv_count > 0 && msgs_received >= recv_count && draining.is_none() {
                 draining = Some(drain_ticks);
             }
-            if let Some(rem) = draining {
-                if rem == 0 {
-                    break;
-                }
+            if (count > 0 && active_ticks >= count) || matches!(draining, Some(0)) {
+                quitting = true;
+                stdin_open = false;
+            }
+            let outstanding = !outbound_msgs.is_empty() || pending_frame_key.is_some() || trigger_rekey;
+            if quitting && !outstanding {
+                break;
             }
             if timeout_ms > 0 && start_time.elapsed() >= Duration::from_millis(timeout_ms) {
+                if outstanding || ready_at.is_none() {
+                    session_failure = Some("UDP session timed out with outstanding work");
+                }
                 break;
             }
 
+            if pending_frame_key.is_some() || pcs_ratchet.needs_rollover() || trigger_rekey {
+                if rekey_started.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(120) {
+                    session_failure = Some("rekey timed out");
+                    break;
+                }
+            } else {
+                rekey_started = None;
+            }
             tokio::select! {
-                line_opt = stdin_rx.recv(), if stdin_open => {
+                _ = tokio::signal::ctrl_c() => break,
+                line_opt = stdin_rx.recv(), if stdin_open && outbound_msgs.len() < 64 => {
                     if let Some(line) = line_opt {
                         let trimmed = line.trim();
                         if trimmed == "/quit" || trimmed == "/exit" {
-                            if outbound_msgs.is_empty() {
-                                print!("\x1b[2J\x1b[3J\x1b[H");
-                                let _ = std::io::stdout().flush();
-                                println!("[INFO] SECURE SESSION TERMINATED (MEMORY & SCREEN WIPED)");
-                                break;
-                            } else {
-                                quitting = true;
-                            }
+                            stdin_open = false;
+                            quitting = true;
                         } else if trimmed == "/clear" {
                             print!("\x1b[2J\x1b[3J\x1b[H");
                             let _ = std::io::stdout().flush();
                         } else if trimmed == "/rekey" || trimmed == "REKEY" {
-                            if pcs_ratchet.peer_bundle().is_some() && pending_frame_key.is_none() && outbound_rekeys.is_empty() {
-                                match pcs_ratchet.send_step_auto() {
-                                    Ok((step, _msg_key)) => {
-                                        let next_epoch = step.epoch;
-                                        if let Ok(fk) = pcs_ratchet.current_frame_key() {
-                                            pending_frame_key = Some(fk);
-                                        }
-                                        let step_wire = ratchet::RekeyMessage::Step(step).to_wire();
-                                        if let Ok(frags) = fragment::fragment(&step_wire, rekey_chunk_size) {
-                                            for f in frags {
-                                                outbound_rekeys.push_back(f.to_wire());
-                                            }
-                                        }
-                                        println!("[POST-QUANTUM RATCHET] Rekey step emitted for Epoch {next_epoch}");
-                                    }
-                                    Err(e) => {
-                                        println!("[POST-QUANTUM RATCHET] Rekey failed: {e:?}");
-                                    }
-                                }
-                            } else {
-                                println!("[POST-QUANTUM RATCHET] Rekey deferred: peer bundle pending or rekey already in flight");
-                            }
+                            trigger_rekey = true;
                         } else if trimmed == "/help" {
                             println!(
 "\n[HELP] TACTICAL OPERATOR COMMAND MANUAL:\n\
   /status  - Query link telemetry, sequence numbers, and traffic counters\n\
   /rekey   - Perform manual post-quantum fresh-KEM epoch ratchet advance\n\
   /clear   - ANSI terminal flush (clears active screen & scrollback buffer)\n\
-  /zeroize - Emergency cryptographic purge of key and state files (NIST SP 800-88)\n\
-  /quit    - Wipe session memory, scrub terminal and terminate cleanly\n\
+  /zeroize - Emergency local shutdown and best-effort cleanup\n\
+  /quit    - Drain queued messages and end this session\n\
   <text>   - Encrypt and transmit payload over constant-rate paced channel\n");
                         } else if trimmed == "/status" {
                             let (last, _) = window.parts();
@@ -4059,7 +4078,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             drop(prev_frame_key.take());
                             let _old_fk = std::mem::replace(&mut current_frame_key, FrameKey::from_slice(&[0u8; 32]));
                             drop(_old_fk);
-                            key_bytes.zeroize();
+                            drop(kb);
                             if let Some(ref kf) = key_file_path {
                                 let _ = purge::purge_file(kf);
                             }
@@ -4074,18 +4093,23 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             }
                             print!("\x1b[2J\x1b[3J\x1b[H");
                             let _ = std::io::stdout().flush();
-                            println!("ZEROIZE COMPLETE: KEY & STATE SANITIZED (NIST SP 800-88). TERMINATING.");
-                            std::process::exit(0);
+                            println!("ZEROIZE requested. Closing session.");
+                            return;
                         } else if !trimmed.is_empty() {
                             if let Err(indicator) = destroyer_core::nc3::check_nc3_safety_gate(trimmed.as_bytes()) {
                                 println!("[NC3 SAFETY GATE VIOLATION] Nuclear directive indicator '{indicator}' blocked!");
                             } else {
-                                outbound_msgs.push_back(trimmed.as_bytes().to_vec());
-                                println!("[OUTGOING] Queued message: {trimmed}");
+                                if trimmed.len() > shaper::max_payload_for_quantum(quantum).unwrap_or(0) {
+                                    eprintln!("message exceeds the configured UDP cell size");
+                                    continue;
+                                }
+                                outbound_msgs.push_back(Zeroizing::new(trimmed.as_bytes().to_vec()));
+                                println!("[OUTGOING] Queued {} bytes", trimmed.len());
                             }
                         }
                     } else {
                         stdin_open = false;
+                        quitting = count == 0 && recv_count == 0;
                     }
                 }
                 _ = &mut tick_sleep => {
@@ -4115,32 +4139,33 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
 
                     if role == "initiator"
                         && pcs_ratchet.peer_bundle().is_none()
+                        && pending_frame_key.is_none()
                         && outbound_rekeys.is_empty()
                         && ticks_emitted > 0
                         && ticks_emitted.is_multiple_of(8)
                     {
-                        let adv_msg = ratchet::RekeyMessage::Advert(pcs_ratchet.advertise_bundle());
-                        if let Ok(frags) = fragment::fragment(&adv_msg.to_wire(), rekey_chunk_size) {
-                            for f in frags {
-                                outbound_rekeys.push_back(f.to_wire());
-                            }
+                        if let Err(e) = queue_advert(&pcs_ratchet, signer.as_ref(), &mut outbound_rekeys, rekey_chunk_size) {
+                            session_failure = Some(e);
+                            break;
                         }
                     }
 
-                    let trigger_step = rekey_interval > 0
-                        && ticks_emitted > 0
-                        && ticks_emitted.is_multiple_of(rekey_interval)
-                        && role == "initiator";
-                    if role == "initiator" {
-                        maybe_queue_cer_or_step(
-                            &mut pcs_ratchet,
-                            &mut pending_frame_key,
-                            &mut outbound_rekeys,
-                            rekey_chunk_size,
-                            trigger_step,
-                            None,
-                            "[POST-QUANTUM RATCHET]",
-                        );
+                    let auto_step_due = !quitting && draining.is_none()
+                        && rekey_interval > 0 && active_ticks > 0
+                        && active_ticks.is_multiple_of(rekey_interval) && role == "initiator";
+                    trigger_rekey |= auto_step_due && pending_frame_key.is_none();
+                    if role == "initiator" || trigger_rekey {
+                        match maybe_queue_cer_or_step(
+                            &mut pcs_ratchet, &mut pending_frame_key, &mut outbound_rekeys,
+                            rekey_chunk_size, trigger_rekey, signer.as_ref(), "[POST-QUANTUM RATCHET]",
+                        ) {
+                            Ok(true) => trigger_rekey = false,
+                            Ok(false) => {}
+                            Err(e) => {
+                                session_failure = Some(e);
+                                break;
+                            }
+                        }
                     }
 
                     if next_send_seq >= reserved_limit {
@@ -4151,7 +4176,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             reserved_limit = reserve_window_seq(
                                 state,
                                 sf,
-                                &key_bytes,
+                                kb.as_bytes(),
                                 key_id,
                                 next_send_seq,
                                 last,
@@ -4186,7 +4211,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                     } else if let Some(rekey_payload) = outbound_rekeys.pop_front() {
                         pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, &rekey_payload)
                             .unwrap_or_else(|_| fail("build rekey frame failed"))
-                    } else if let Some(payload) = outbound_msgs.pop_front() {
+                    } else if let Some(payload) = (ready_at.is_some() && !trigger_rekey && pending_frame_key.is_none() && !pcs_ratchet.needs_rollover()).then(|| outbound_msgs.pop_front()).flatten() {
                         pcs_ratchet.note_transmission(payload.len());
                         let f = pacing::build_data_frame_directed(&current_frame_key, seq, tx_dir, quantum, &payload)
                             .unwrap_or_else(|_| fail("build data frame failed"));
@@ -4200,19 +4225,14 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                     };
 
                     if ep.send_raw(&frame, to).await.is_err() {
-                        ep.drops += 1;
+                        session_failure = Some("UDP send failed");
+                        break;
                     }
                     ticks_emitted += 1;
                     if let Some(ref mut rem) = draining {
                         if *rem > 0 {
                             *rem -= 1;
                         }
-                    }
-                    if quitting && outbound_msgs.is_empty() {
-                        print!("\x1b[2J\x1b[3J\x1b[H");
-                        let _ = std::io::stdout().flush();
-                        println!("[INFO] SECURE SESSION TERMINATED (MEMORY & SCREEN WIPED)");
-                        break;
                     }
                 }
                 recv_opt = ep.recv_raw(Duration::from_millis(50)) => {
@@ -4228,7 +4248,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                             &window,
                             &current_frame_key,
                             pending_frame_key.as_ref(),
-                            prev_frame_key.as_ref(),
+                            if policy::is_production_env() { None } else { prev_frame_key.as_ref() },
                         ) {
                             Ok(res) => res,
                             Err(OpenFrameError::Replay) => {
@@ -4253,13 +4273,17 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                         }
                         window.mark(seq2);
                         if ftype == FTYPE_MSG {
+                            if ready_at.is_none() && pcs_ratchet.peer_bundle().is_none() {
+                                session_failure = Some("UDP message before signed peer advertisement");
+                                break;
+                            }
                             if let Err(e) = zt_engine.evaluate_ingress(&zt_peer_id, &pt, true) {
                                 ep.note_auth_drop();
                                 println!("channel: ZERO_TRUST_INGRESS_DROP seq={seq2} {e:?}");
                                 continue;
                             }
                             msgs_received += 1;
-                            let text = String::from_utf8_lossy(&pt);
+                            let text = &*display_message(&pt);
                             println!("[INCOMING] {text}");
                             let (last, bitmap) = window.parts();
                             let st = SessionState {
@@ -4269,7 +4293,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                 recv_bitmap: bitmap,
                             };
                             if let Some(ref mut sf) = term_state_file {
-                                write_state_locked(sf, &st, &key_bytes);
+                                write_state_locked(sf, &st, kb.as_bytes());
                             }
                         } else if ftype == FTYPE_CHAFF {
                             chaff_received += 1;
@@ -4304,7 +4328,7 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                     inbound_rekey_buffers.remove(&tx_id);
                                 }
                                 if let Some(raw_rekey) = finished_payload {
-                                    if handle_inbound_rekey_bytes(
+                                    if let Err(e) = handle_inbound_rekey_bytes(
                                         &raw_rekey,
                                         &mut pcs_ratchet,
                                         &role,
@@ -4315,14 +4339,12 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                                         &mut prev_frame_key,
                                         &mut prev_key_remaining_ticks,
                                         20,
-                                        None,
+                                        signer.as_ref(),
                                         "[POST-QUANTUM RATCHET]",
                                     )
-                                    .is_err()
                                     {
-                                        ep.note_auth_drop();
-                                        let _ = zt_engine.evaluate_ingress(&zt_peer_id, &[], false);
-                                        auth_drops += 1;
+                                        session_failure = Some(e);
+                                        break;
                                     }
                                 }
                             } else {
@@ -4366,12 +4388,21 @@ fn cmd_terminal_core(args: &[String], kb: LockedKey32, key_id: [u8; 16]) {
                 recv_last: last,
                 recv_bitmap: bitmap,
             };
-            write_state_locked(&mut sf, &st, &key_bytes);
+            write_state_locked(&mut sf, &st, kb.as_bytes());
             drop(sf);
-            tpm_nv::checkpoint_recv(state, &key_bytes, next_send_seq, last)
+            tpm_nv::checkpoint_recv(state, kb.as_bytes(), next_send_seq, last)
                 .unwrap_or_else(|e| fail(&e));
         }
-        key_bytes.zeroize();
+        drop(kb);
+        if let Some(e) = session_failure {
+            drop(current_frame_key);
+            drop(pending_frame_key.take());
+            drop(prev_frame_key.take());
+            drop(pcs_ratchet);
+            drop(signer);
+            drop(outbound_msgs);
+            fail(e);
+        }
 
         println!(
             "terminal: TERMINATED ticks={ticks_emitted} sent_msgs={msgs_sent} recv_msgs={msgs_received} recv_chaff={chaff_received} drops={}",
@@ -4385,6 +4416,121 @@ fn is_strategic_mode(args: &[String]) -> bool {
         || std::env::var("P2P_STRATEGIC_MODE")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false)
+}
+
+// Explicit software custody for development. Never infer this mode from a
+// failed hardware operation or from an absent token.
+fn validate_developer_session(command: &str, args: &[String]) {
+    if command != "node" || policy::is_production_env() || cfg!(debug_assertions)
+        || cfg!(feature = "lab-surfaces") {
+        fail("developer sessions require a non-production release without lab surfaces");
+    }
+    for name in ["P2P_PKCS11_MODULE", "P2P_PKCS11_SHA384", "P2P_AUTH_PKCS11_LABEL",
+        "P2P_AUTH_PKCS11_ID", "P2P_AUTH_TPM_SEALED", "P2P_HSM_PIN", "P2P_HSM_PIN_FILE",
+        "P2P_HSM_PUBLIC_KEY_FILE", "P2P_ALLOW_UNLOCKED_MEM", "P2P_LAB_MODE", "ST2027_LAB_MODE"] {
+        if std::env::var_os(name).is_some_and(|s| !s.is_empty()) {
+            fail("developer session conflicts with hardware or lab configuration");
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut options = args.iter();
+    while let Some(arg) = options.next() {
+        let flag = arg.as_str();
+        if !seen.insert(flag) {
+            fail("duplicate developer session option");
+        }
+        match flag {
+            "--developer-session" | "--zero-footprint" | "--require-mutual-auth" | "--require-cookie" => {}
+            "--transport" | "--bind" | "--to" | "--role" | "--callsign" | "--auth-pk-file"
+            | "--auth-sk-file" | "--peer-auth-pk-file" | "--psk-file" => {
+                if options.next().is_none_or(|v| v.trim().is_empty() || v.starts_with("--")
+                    || v.chars().any(char::is_control)) {
+                    fail("missing or invalid developer session value");
+                }
+            }
+            _ => fail("unsupported developer session option"),
+        }
+    }
+    if get_flag(args, "--transport").as_deref() != Some("stream")
+        || !["--zero-footprint", "--require-mutual-auth", "--require-cookie", "--auth-pk-file",
+            "--auth-sk-file", "--peer-auth-pk-file", "--psk-file"].iter().all(|f| seen.contains(f)) {
+        fail("developer sessions require authenticated streams, cookies and pinned identities");
+    }
+    match get_flag(args, "--role").as_deref() {
+        Some("initiator") if seen.contains("--to") && !seen.contains("--bind") => {}
+        Some("responder") if seen.contains("--bind") && !seen.contains("--to") => {}
+        _ => fail("invalid developer station endpoint or role"),
+    }
+}
+
+fn validate_production_session(command: &str, args: &[String]) {
+    if has_flag(args, "--key-file") || has_flag(args, "--key-stdin") {
+        fail("production refuses static session keys via --key-file or --key-stdin");
+    }
+    if cfg!(debug_assertions) || cfg!(feature = "lab-surfaces") || has_flag(args, "--lab") {
+        fail("production requires a release without lab surfaces");
+    }
+    // Validate the whole invocation before parsing individual flags. Otherwise a
+    // misspelled control or a missing operand can silently select a default.
+    let mut seen = std::collections::HashSet::new();
+    let mut options = args.iter();
+    while let Some(arg) = options.next() {
+        let flag = arg.as_str();
+        if !seen.insert(flag) {
+            fail("production refuses duplicate session options");
+        }
+        match flag {
+            "--production" | "--require-mutual-auth" | "--zero-footprint" | "--poisson"
+            | "--headless" | "--stdin" | "--auth-pkcs11" | "--tor" | "--strategic-mode"
+            | "--require-cookie" | "--onion-auth-sk-stdin" => {}
+            "--role" | "--bind" | "--to" | "--transport" | "--callsign" | "--psk-file"
+            | "--auth-pkcs11-label" | "--auth-pkcs11-id" | "--auth-pk-file" | "--peer-auth-pk-file"
+            | "--quantum" | "--interval-ms" | "--timeout-ms" | "--kex-timeout-ms"
+            | "--count" | "--recv-count" | "--drain-ticks" | "--rekey-interval"
+            | "--tactical-profile" | "--profile" | "--tamaraw-l" | "--min-session-cells"
+            | "--pre-cover-ticks" | "--post-cover-ticks" | "--cookie-difficulty"
+            | "--recv-dir" | "--doc" | "--cert-file" | "--ca-file" | "--crl-file"
+            | "--cert" | "--ca" | "--crl" | "--peer-subject" | "--onion-client-auth-pk"
+            | "--onion-auth-sk-file" | "--tor-port" | "--tor-circuits" | "--tor-bridge-bin"
+            | "--tor-bridge-sha384" | "--pt-binary" | "--pt-type" | "--pt-bridge" | "--pt-sha384" => {
+                if options.next().is_none_or(|value| value.trim().is_empty() || value.starts_with("--")
+                    || value.chars().any(char::is_control)) {
+                    fail("production session option requires an unambiguous value");
+                }
+            }
+            _ => fail("unsupported or forbidden production session option"),
+        }
+    }
+    let transport = get_flag(args, "--transport").map(|t| t.to_ascii_lowercase());
+    let tor = seen.contains("--tor") || transport.as_deref() == Some("tor")
+        || (transport.is_none() && get_flag(args, "--to").is_some_and(|s| s.to_ascii_lowercase().contains(".onion")));
+    let stream = tor || transport.as_deref() == Some("stream");
+    if (command != "node" && (seen.contains("--transport") || tor || seen.contains("--strategic-mode")))
+        || (seen.contains("--tor") && transport.as_deref().is_some_and(|t| t != "tor"))
+        || (seen.contains("--onion-auth-sk-file") && seen.contains("--onion-auth-sk-stdin"))
+        || (!tor && seen.iter().any(|f| f.starts_with("--tor-") || f.starts_with("--pt-") || f.starts_with("--onion-")))
+        || (!stream && ["--doc", "--recv-dir", "--require-cookie", "--cookie-difficulty", "--tamaraw-l",
+            "--min-session-cells", "--pre-cover-ticks", "--post-cover-ticks"].iter().any(|f| seen.contains(f)))
+        || (seen.contains("--profile") && (stream || seen.contains("--tactical-profile")))
+    {
+        fail("production refuses conflicting or inapplicable transport options");
+    }
+    for (short, long) in [("--ca", "--ca-file"), ("--cert", "--cert-file"), ("--crl", "--crl-file")] {
+        if seen.contains(short) && seen.contains(long) {
+            fail("production refuses ambiguous certificate settings");
+        }
+    }
+    for flag in ["--kex-timeout-ms", "--timeout-ms", "--rekey-interval", "--interval-ms"] {
+        if has_flag(args, flag) && !matches!(get_flag(args, flag).and_then(|s| s.parse::<u64>().ok()), Some(1..=600_000)) {
+            fail("invalid production timing or rekey limit");
+        }
+    }
+    if !has_flag(args, "--zero-footprint") || has_flag(args, "--state") {
+        fail("production sessions require --zero-footprint without --state");
+    }
+    if !["--auth-pkcs11-label", "--auth-pkcs11-id"].iter().any(|flag| has_flag(args, flag)) {
+        fail("production sessions require a non-exportable PKCS#11 signing identity");
+    }
 }
 
 fn cmd_node(args: &[String]) {
@@ -4404,7 +4550,7 @@ fn cmd_node(args: &[String]) {
         println!("  --bind ADDR                    Local socket address to bind (udp/stream mode)");
         println!("  --to ADDR                      Remote peer address (IP:port or <56-char>.onion:port)");
         println!("  --psk-file PATH                Pre-shared key file for authenticated KEX (required in prod)");
-        println!("  --auth-tpm-sealed PATH         TPM 2.0 PCR-sealed ML-DSA-87 signing key (production custody)");
+        println!("  --auth-tpm-sealed PATH         TPM 2.0 PCR-sealed ML-DSA-87 signing key (non-production sessions)");
         println!("  --auth-pkcs11-label LABEL      PKCS#11 HSM signing key label (production silicon custody)");
         println!("  --auth-sk-file PATH            Local ML-DSA-87 signing key seed file (non-production/lab only)");
         println!(
@@ -4420,7 +4566,10 @@ fn cmd_node(args: &[String]) {
         );
         println!("  --tor-bridge-sha384 HEX        Expected 96-hex SHA-384 pin of secure-transmit-tor (or P2P_TOR_BRIDGE_SHA384)");
         println!("  --tor-circuits N               Split Tor cells across N isolated circuits (1..=4, default: 1)");
-        println!("  --kex-timeout-ms MS            Handshake timeout in ms (default 120000 for Tor circuits; 0=infinite)");
+        println!("  --kex-timeout-ms MS            Stream startup budget including accept and signed peer readiness (default 120000)");
+        println!("  --recv-dir PATH                Existing private inbox for received documents (default memory only)");
+        println!("  --auth-pk-file PATH            Independently enrolled local ML-DSA-87 public key");
+        println!("  --production                   Require PKCS#11 signing and --zero-footprint, refuse weaker modes");
         println!("  --pt-binary PATH               Optional pluggable transport binary (lyrebird) behind firewalls");
         println!("  --pt-sha384 HEX                Expected 96-hex SHA-384 pin of --pt-binary (mandatory in production; or P2P_PT_SHA384)");
         println!("  --pt-type TYPE                 Pluggable transport type (webtunnel|obfs4)");
@@ -4487,6 +4636,11 @@ fn cmd_node(args: &[String]) {
     }
 
     if is_tor || is_stream {
+        if ["--cert", "--cert-file", "--ca", "--ca-file", "--crl", "--crl-file", "--peer-subject"]
+            .iter().any(|flag| has_flag(args, flag))
+        {
+            fail("stream sessions require pinned peer keys and cannot enforce a certificate policy");
+        }
         cmd_stream_node(args, &role, is_tor, zero_footprint);
         return;
     }
@@ -4505,19 +4659,19 @@ fn cmd_node(args: &[String]) {
         enforce_raw_symmetric_key_policy(&forwarded, "node");
         let (kb, key_id) = load_key_material(&forwarded);
         if is_headless {
-            cmd_channel_core(&forwarded, kb, key_id);
+            cmd_channel_core(&forwarded, kb, key_id, None);
         } else {
-            cmd_terminal_core(&forwarded, kb, key_id);
+            cmd_terminal_core(&forwarded, kb, key_id, None);
         }
         return;
     }
 
     if get_flag(&forwarded, "--psk-file").is_some() {
-        let (kb, key_id) = negotiate_ephemeral_kex_in_memory(&forwarded, &role);
+        let (kb, key_id, identity) = negotiate_ephemeral_kex_in_memory(&forwarded, &role);
         if is_headless {
-            cmd_channel_core(&forwarded, kb, key_id);
+            cmd_channel_core(&forwarded, kb, key_id, identity);
         } else {
-            cmd_terminal_core(&forwarded, kb, key_id);
+            cmd_terminal_core(&forwarded, kb, key_id, identity);
         }
     } else {
         fail("missing --psk-file PATH (authenticated P-384 + ML-KEM-1024 + ML-DSA-87 KEX required for operational node)");
@@ -4742,7 +4896,9 @@ fn build_verified_tor_command_with_bridge(
     quantum: usize,
     override_pt_bridge: Option<&str>,
 ) -> tokio::process::Command {
-    let bridge_bin = find_tor_bridge_binary(args);
+    // A bare filename must not be resolved again through PATH after pinning.
+    let bridge_bin = std::path::absolute(find_tor_bridge_binary(args))
+        .unwrap_or_else(|_| fail("cannot resolve bridge executable path"));
     let bridge_pin_opt = get_flag(args, "--tor-bridge-sha384")
         .or_else(|| std::env::var("P2P_TOR_BRIDGE_SHA384").ok())
         .map(|s| s.trim().to_string())
@@ -4754,6 +4910,22 @@ fn build_verified_tor_command_with_bridge(
         verify_binary_sha384_pin(&bridge_bin, &expected_hex, "tor bridge");
     }
     let mut cmd = tokio::process::Command::new(&bridge_bin);
+    // Keep provider configuration, PIN paths, proxies and unrelated application
+    // credentials in the parent. Forward policy decisions explicitly.
+    cmd.env_clear();
+    #[cfg(windows)]
+    for name in ["SystemRoot", "WINDIR", "USERNAME", "TMP", "TEMP"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
+    #[cfg(unix)]
+    if let Some(tmp) = std::env::var_os("TMPDIR") {
+        cmd.env("TMPDIR", tmp);
+    }
+    if policy::is_production_env() {
+        cmd.arg("--production");
+    }
     cmd.kill_on_drop(true);
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -4764,6 +4936,26 @@ fn build_verified_tor_command_with_bridge(
     }
     apply_pt_bridge_args(args, &mut cmd, override_pt_bridge);
     cmd
+}
+
+async fn finish_stream_worker(mut child: tokio::process::Child) -> Result<(), String> {
+    match tokio::time::timeout(Duration::from_secs(15), child.wait()).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(_)) => Err("Tor bridge shutdown incomplete".into()),
+        _ => {
+            let _ = child.kill().await;
+            Err("Tor bridge shutdown incomplete".into())
+        }
+    }
+}
+
+// Reserve cleanup time within the parent's original connection deadline.
+// A stalled worker still cannot extend that deadline.
+fn set_bridge_startup_budget(cmd: &mut tokio::process::Command, timeout_ms: u64) {
+    if timeout_ms != 0 {
+        let reserve = (timeout_ms / 3).min(5_000);
+        cmd.arg("--startup-timeout-ms").arg((timeout_ms - reserve).to_string());
+    }
 }
 
 async fn spawn_tor_initiator_pipe(
@@ -4816,6 +5008,7 @@ async fn spawn_tor_initiator_pipe_with_bridge(
     if tor_circuits > 1 {
         cmd.arg("--tor-circuits").arg(tor_circuits.to_string());
     }
+    set_bridge_startup_budget(&mut cmd, timeout_ms);
     cmd.arg("--mode").arg("initiator").arg("--to").arg(&to_norm);
     if let Some(ref skf) = sk_file_opt {
         let skf_meta = std::fs::symlink_metadata(skf)
@@ -5355,36 +5548,18 @@ fn queue_stream_dtn_doc(
     src_eid: &str,
     signer: &AuthSigner,
     chunk_size: usize,
-    outbound_docs: &mut std::collections::VecDeque<Vec<u8>>,
+    outbound_docs: &mut DocumentQueue,
 ) -> Result<(String, destroyer_core::doc_transfer::DocTransferMeta, usize), String> {
     let p = std::path::Path::new(doc_path);
-    let fs_meta = std::fs::symlink_metadata(p)
-        .map_err(|e| format!("cannot stat document {doc_path:?}: {e}"))?;
-    if fs_meta.file_type().is_symlink() || !fs_meta.file_type().is_file() {
-        return Err(format!("refusing non-regular or symlink document {doc_path:?}"));
-    }
-    if fs_meta.len() > (MAX_STREAM_DOC_BYTES / 2) as u64 {
-        return Err(format!(
-            "DTN source file exceeds stream BP7AN1 cap ({} > {} bytes)",
-            fs_meta.len(),
-            MAX_STREAM_DOC_BYTES / 2
-        ));
-    }
     let raw_name = p
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| "invalid UTF-8 document filename".to_string())?;
     let out_name = format!("{raw_name}.bp7an1");
-    let safe_name = out_name.len() <= 128
-        && out_name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    if !safe_name {
-        return Err(format!("unsafe DTN document filename {out_name:?}"));
+    if !destroyer_core::doc_transfer::is_safe_doc_filename(&out_name) {
+        return Err("unsafe DTN document filename".into());
     }
-    let raw_bytes = Zeroizing::new(
-        std::fs::read(p).map_err(|e| format!("cannot read document {doc_path:?}: {e}"))?,
-    );
+    let raw_bytes = read_bounded_regular_input(doc_path, "DTN source", MAX_STREAM_DOC_BYTES / 2)?;
     let (bid, bp7an1) = build_anonymous_bp7an1_bytes(
         recipient_ek_path,
         src_eid,
@@ -5400,63 +5575,45 @@ fn queue_stream_dtn_doc(
         ));
     }
     let (meta, wire) = destroyer_core::doc_transfer::package_document(&out_name, &bp7an1);
-    let frags = fragment::fragment(&wire, chunk_size)
-        .map_err(|e| format!("BP7AN1 fragmentation failed: {e}"))?;
-    let frag_count = frags.len();
-    for f in frags {
-        outbound_docs.push_back(f.to_wire());
-    }
+    let frag_count = enqueue_document(wire, chunk_size, outbound_docs)?;
     Ok((bid, meta, frag_count))
 }
 
 const MAX_STREAM_DOC_BYTES: usize = 256 * 1024;
+// DOC: + filename + separators + SHA-384 hex + Base64.
+const MAX_DOC_WIRE: usize = 4 + 128 + 2 + 96 + MAX_STREAM_DOC_BYTES.div_ceil(3) * 4;
+type DocumentQueue = std::collections::VecDeque<Zeroizing<Vec<u8>>>;
+
+fn enqueue_document(wire: Vec<u8>, chunk: usize, queue: &mut DocumentQueue) -> Result<usize, String> {
+    let wire = Zeroizing::new(wire);
+    if wire.len() > MAX_DOC_WIRE || queue.len() + wire.len().div_ceil(chunk) > fragment::MAX_FRAGMENTS {
+        return Err("document queue limit exceeded".into());
+    }
+    let frags = fragment::fragment(&wire, chunk).map_err(|_| "document fragmentation failed")?;
+    let count = frags.len();
+    for mut frag in frags {
+        queue.push_back(Zeroizing::new(frag.to_wire()));
+        frag.data.zeroize();
+    }
+    Ok(count)
+}
 
 fn queue_stream_doc(
     path_str: &str,
     chunk_size: usize,
-    outbound_docs: &mut std::collections::VecDeque<Vec<u8>>,
+    outbound_docs: &mut DocumentQueue,
 ) -> Result<(destroyer_core::doc_transfer::DocTransferMeta, usize), String> {
     let p = std::path::Path::new(path_str);
-    let fs_meta = std::fs::symlink_metadata(p)
-        .map_err(|e| format!("cannot stat document {path_str:?}: {e}"))?;
-    if fs_meta.file_type().is_symlink() || !fs_meta.file_type().is_file() {
-        return Err(format!(
-            "refusing non-regular or symlink document {path_str:?}"
-        ));
-    }
-    if fs_meta.len() > MAX_STREAM_DOC_BYTES as u64 {
-        return Err(format!(
-            "document exceeds stream cap ({} > {MAX_STREAM_DOC_BYTES} bytes)",
-            fs_meta.len()
-        ));
-    }
     let filename = p
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| "invalid UTF-8 document filename".to_string())?;
-    let safe_name = !filename.is_empty()
-        && filename.len() <= 128
-        && filename != "."
-        && filename != ".."
-        && filename
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    if !safe_name {
-        return Err(format!("unsafe document filename {filename:?}"));
+    if !destroyer_core::doc_transfer::is_safe_doc_filename(filename) {
+        return Err("unsafe document filename".into());
     }
-    let bytes = std::fs::read(p).map_err(|e| format!("cannot read document {path_str:?}: {e}"))?;
-    if bytes.len() > MAX_STREAM_DOC_BYTES {
-        return Err(format!(
-            "document exceeds stream cap ({MAX_STREAM_DOC_BYTES} bytes)"
-        ));
-    }
+    let bytes = read_bounded_regular_input(path_str, "document", MAX_STREAM_DOC_BYTES)?;
     let (meta, wire) = destroyer_core::doc_transfer::package_document(filename, &bytes);
-    let frags = fragment::fragment(&wire, chunk_size)
-        .map_err(|e| format!("document fragmentation failed: {e}"))?;
-    let frag_count = frags.len();
-    for f in frags {
-        outbound_docs.push_back(f.to_wire());
-    }
+    let frag_count = enqueue_document(wire, chunk_size, outbound_docs)?;
     Ok((meta, frag_count))
 }
 
@@ -5468,8 +5625,8 @@ fn reassemble_fragment_chunk(
     let frag = fragment::Fragment::from_wire(pt).map_err(|_| ())?;
     let tx_id = frag.tx_id;
     let total = frag.total;
-    if buffers.len() > max_buffers {
-        buffers.clear();
+    if buffers.len() >= max_buffers && !buffers.contains_key(&tx_id) {
+        return Err(());
     }
     let buf = match buffers.entry(tx_id) {
         std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
@@ -5488,48 +5645,43 @@ fn reassemble_fragment_chunk(
     }
 }
 
+/// Ordered streams send a single transaction of each type at a time.
+/// Enforce the wire budget before allocating the full set of slots.
+fn reassemble_stream_payload(
+    buffers: &mut std::collections::HashMap<[u8; 8], fragment::ReassemblyBuffer>,
+    pt: &[u8],
+    chunk: usize,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, ()> {
+    if pt.len() <= fragment::FRAGMENT_HEADER_LEN || pt.len() > chunk + fragment::FRAGMENT_HEADER_LEN {
+        return Err(());
+    }
+    let index = u16::from_be_bytes([pt[8], pt[9]]) as usize;
+    let total = u16::from_be_bytes([pt[10], pt[11]]) as usize;
+    let size = pt.len() - fragment::FRAGMENT_HEADER_LEN;
+    if total > limit.div_ceil(chunk) || (index + 1 < total && size != chunk) || index * chunk + size > limit {
+        return Err(());
+    }
+    reassemble_fragment_chunk(buffers, 1, pt)
+}
+
 fn persist_verified_doc(
     recv_dir: &std::path::Path,
     filename: &str,
     content: &[u8],
-) -> Result<std::path::PathBuf, String> {
-    if let Err(e) = std::fs::symlink_metadata(recv_dir) {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            std::fs::create_dir_all(recv_dir)
-                .map_err(|ce| format!("cannot create recv-dir {:?}: {ce}", recv_dir))?;
-        } else {
-            return Err(format!("cannot stat recv-dir {:?}: {e}", recv_dir));
-        }
-    }
-    let dir_meta = std::fs::symlink_metadata(recv_dir)
-        .map_err(|e| format!("cannot stat recv-dir {:?}: {e}", recv_dir))?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
-        return Err(format!(
-            "refusing symlink or non-directory recv-dir {:?}",
-            recv_dir
-        ));
+) -> Result<std::path::PathBuf, &'static str> {
+    if !destroyer_core::doc_transfer::is_safe_doc_filename(filename) {
+        return Err("unsafe document name");
     }
     let target = recv_dir.join(filename);
-    use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts
-        .open(&target)
-        .map_err(|e| format!("cannot create received document {:?}: {e}", target))?;
-    f.write_all(content)
-        .map_err(|e| format!("failed writing received document {:?}: {e}", target))?;
-    let _ = f.sync_all();
+    let path = target.to_str().ok_or("invalid receive path")?;
+    keystore::write_private_document(path, content).map_err(|_| "private document write refused")?;
     Ok(target)
 }
 
 fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bool) {
     let report = os_hardening::harden_process(policy::is_production_env() || zero_footprint);
-    if policy::is_production_env() && !report.dumps_suppressed {
+    if (policy::is_production_env() || has_flag(args, "--developer-session")) && !report.dumps_suppressed {
         fail("OS crash-dump suppression failed under production posture");
     }
     let callsign = get_flag(args, "--callsign").unwrap_or_else(|| "TACTICAL-NODE".to_string());
@@ -5557,12 +5709,32 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
 
     let psk_path = get_flag(args, "--psk-file")
         .unwrap_or_else(|| fail("--psk-file PATH is required for authenticated in-stream KEX"));
-    let psk = load_psk_file(&psk_path);
+    let psk = Zeroizing::new(load_psk_file(&psk_path));
     let peer_pk_path = get_flag(args, "--peer-auth-pk-file")
         .unwrap_or_else(|| fail("--peer-auth-pk-file PATH is required (pinning mandatory)"));
     let pinned_peer_vk = load_peer_verifying_key(&peer_pk_path);
     let expected_peer_pk = pinned_peer_vk.to_bytes();
-    let signer = load_auth_signing_key_from_args(args);
+    let signer = if has_flag(args, "--developer-session") {
+        let path = get_flag(args, "--auth-sk-file").unwrap_or_else(|| fail("missing developer key"));
+        let seed = keystore::read_key_file(&path).unwrap_or_else(|_| fail("developer key unavailable or insecure"));
+        seed.require_locked().unwrap_or_else(|e| fail(e));
+        if ct::ct_eq(seed.as_bytes(), &*psk) || seed.as_bytes().iter().all(|b| *b == 0)
+            || psk.iter().all(|b| *b == 0) {
+            fail("developer identity and PSK must be independently generated");
+        }
+        let (key, public) = Mldsa87SigningKey::from_seed(seed.as_bytes());
+        let pin = get_flag(args, "--auth-pk-file").unwrap_or_else(|| fail("missing local pin"));
+        if public.to_bytes() != load_peer_verifying_key(&pin).to_bytes() {
+            fail("developer signing identity does not match enrolled public key");
+        }
+        eprintln!("DEVELOPMENT ONLY: software signing identity, no hardware custody");
+        AuthSigner::SoftwareOrTpmUnsealed(key)
+    } else {
+        load_auth_signing_key_from_args(args)
+    };
+    if signer.verifying_bytes() == expected_peer_pk {
+        fail("local and peer ML-DSA-87 identities must be distinct");
+    }
 
     let quantum: usize = get_flag(args, "--quantum")
         .map(|s| s.parse().unwrap_or_else(|_| fail("bad --quantum")))
@@ -5637,16 +5809,17 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
 
     let recv_dir: Option<std::path::PathBuf> =
         get_flag(args, "--recv-dir").map(std::path::PathBuf::from);
-    if let Some(ref rd) = recv_dir {
-        if let Ok(m) = std::fs::symlink_metadata(rd) {
-            if m.file_type().is_symlink() || !m.file_type().is_dir() {
-                fail("--recv-dir must be a regular directory (not a symlink)");
-            }
+    if has_flag(args, "--recv-dir") && recv_dir.is_none() {
+        fail("missing --recv-dir path");
+    }
+    if let Some(rd) = &recv_dir {
+        if !std::fs::symlink_metadata(rd).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+            fail("--recv-dir must be an existing, provisioned directory");
         }
     }
 
-    let mut outbound_msgs: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
-    let mut outbound_docs: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
+    let mut outbound_msgs: std::collections::VecDeque<Zeroizing<Vec<u8>>> = std::collections::VecDeque::new();
+    let mut outbound_docs = DocumentQueue::new();
     let max_chunk = shaper::max_payload_for_quantum(quantum)
         .unwrap_or_else(|| fail("invalid quantum overhead"));
     let frag_chunk_size = max_chunk
@@ -5663,7 +5836,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                 ));
             }
             for piece in args[idx + 1].as_bytes().chunks(max_chunk) {
-                outbound_msgs.push_back(piece.to_vec());
+                outbound_msgs.push_back(Zeroizing::new(piece.to_vec()));
             }
             idx += 2;
         } else if args[idx] == "--doc" && idx + 1 < args.len() {
@@ -5690,191 +5863,225 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
     };
 
     let cookie_difficulty = parse_cookie_difficulty(args);
-    let require_cookie = has_flag(args, "--require-cookie")
-        || (policy::is_production_env() && is_tor && has_flag(args, "--onion-open-descriptor"));
+    let require_cookie = policy::is_production_env() || has_flag(args, "--require-cookie");
+    if (policy::is_production_env() || has_flag(args, "--developer-session")) && cookie_difficulty < stream_transport::STREAM_COOKIE_DEFAULT_DIFFICULTY {
+        fail("production refuses reduced cookie difficulty");
+    }
     if strategic && !require_cookie {
         fail("STRATEGIC REFUSAL: --strategic-mode requires --require-cookie anti-DoS gate");
     }
 
-    rt.block_on(async move {
+    let result: Result<(), String> = rt.block_on(async move {
+        // A single budget covers accept/connect, cookie, the hybrid KEX and
+        // signed peer readiness. Each phase consumes the remaining time.
+        let startup_deadline = if kex_timeout_ms == 0 {
+            None
+        } else {
+            Some(tokio::time::Instant::now().checked_add(Duration::from_millis(kex_timeout_ms))
+                .ok_or("invalid startup timeout")?)
+        };
         let mut bridge_child: Option<tokio::process::Child> = None;
-        let peer_label: String;
-        let mut transport: Box<dyn AsyncDuplex> = if is_tor && role == "initiator" {
-            let to = get_flag(args, "--to")
-                .unwrap_or_else(|| fail("--to <addr>.onion:port required"));
-            peer_label = to.clone();
-            let (stream, child) = spawn_tor_initiator_pipe(
-                args,
-                &to,
-                None,
-                quantum,
-                tor_circuits,
-                kex_timeout_ms,
-                true,
-            )
-            .await
-            .unwrap_or_else(|e| fail(&e));
-            bridge_child = Some(child);
-            Box::new(stream)
-        } else if is_tor {
-            let mut cmd = build_verified_tor_command(args, quantum);
-            if tor_circuits > 1 {
-                cmd.arg("--tor-circuits").arg(tor_circuits.to_string());
-            }
-            let tor_port_str = get_flag(args, "--tor-port").unwrap_or_else(|| "443".to_string());
-            let tor_port: u16 = tor_port_str
-                .parse()
-                .ok()
-                .filter(|&p| p > 0)
-                .unwrap_or_else(|| fail("bad --tor-port: must be 1..=65535"));
-            cmd.arg("--mode").arg("responder").arg("--port").arg(tor_port.to_string());
-            if let Some(ca_pk) = get_flag(args, "--onion-client-auth-pk") {
-                cmd.arg("--client-auth-pk").arg(ca_pk);
-            }
-            if (policy::is_production_env() || !has_flag(args, "--onion-open-descriptor"))
-                && get_flag(args, "--onion-client-auth-pk").is_some()
-            {
-                cmd.arg("--require-restricted-discovery");
-            }
-            peer_label = "ephemeral-onion-peer".to_string();
-            let mut child = cmd
-                .spawn()
-                .unwrap_or_else(|e| fail(&format!("failed spawning tor bridge: {e}")));
-            let stdout = child.stdout.take().unwrap_or_else(|| fail("tor bridge stdout unavailable"));
-            let stdin = child.stdin.take().unwrap_or_else(|| fail("tor bridge stdin unavailable"));
-            let stderr = child.stderr.take().unwrap_or_else(|| fail("tor bridge stderr unavailable"));
-            let mut err_lines = tokio::io::BufReader::new(stderr);
-            use tokio::io::AsyncBufReadExt;
-            let mut line = String::new();
-            let connect_deadline = tokio::time::Instant::now() + Duration::from_millis(kex_timeout_ms);
-            loop {
-                line.clear();
-                let read_res = if kex_timeout_ms > 0 {
-                    match tokio::time::timeout_at(connect_deadline, err_lines.read_line(&mut line)).await {
-                        Ok(r) => r,
-                        Err(_) => {
-                            let _ = child.kill().await;
-                            let _ = child.wait().await;
-                            fail("tor bridge timed out awaiting Tor rendezvous circuit (--kex-timeout-ms)");
+        let establish = async {
+            let peer_label: String;
+            let mut transport: Box<dyn AsyncDuplex> = if is_tor && role == "initiator" {
+                let to = get_flag(args, "--to")
+                    .ok_or("--to <addr>.onion:port required")?;
+                peer_label = to.clone();
+                let (stream, child) = spawn_tor_initiator_pipe(
+                    args,
+                    &to,
+                    None,
+                    quantum,
+                    tor_circuits,
+                    kex_timeout_ms,
+                    true,
+                )
+                .await?;
+                bridge_child = Some(child);
+                Box::new(stream)
+            } else if is_tor {
+                let mut cmd = build_verified_tor_command(args, quantum);
+                if tor_circuits > 1 {
+                    cmd.arg("--tor-circuits").arg(tor_circuits.to_string());
+                }
+                let tor_port_str = get_flag(args, "--tor-port").unwrap_or_else(|| "443".to_string());
+                let tor_port: u16 = tor_port_str
+                    .parse()
+                    .ok()
+                    .filter(|&p| p > 0)
+                    .ok_or("bad --tor-port: must be 1..=65535")?;
+                set_bridge_startup_budget(&mut cmd, kex_timeout_ms);
+                cmd.arg("--mode").arg("responder").arg("--port").arg(tor_port.to_string());
+                if let Some(ca_pk) = get_flag(args, "--onion-client-auth-pk") {
+                    cmd.arg("--client-auth-pk").arg(ca_pk);
+                }
+                if (policy::is_production_env() || !has_flag(args, "--onion-open-descriptor"))
+                    && get_flag(args, "--onion-client-auth-pk").is_some()
+                {
+                    cmd.arg("--require-restricted-discovery");
+                }
+                peer_label = "ephemeral-onion-peer".to_string();
+                let mut child = cmd
+                    .spawn()
+                    .map_err(|e| format!("failed spawning tor bridge: {e}"))?;
+                let stdout = child.stdout.take().ok_or("tor bridge stdout unavailable")?;
+                let stdin = child.stdin.take().ok_or("tor bridge stdin unavailable")?;
+                let stderr = child.stderr.take().ok_or("tor bridge stderr unavailable")?;
+                let mut err_lines = tokio::io::BufReader::new(stderr);
+                use tokio::io::AsyncBufReadExt;
+                let mut line = String::new();
+                let connect_deadline = tokio::time::Instant::now() + Duration::from_millis(kex_timeout_ms);
+                loop {
+                    line.clear();
+                    let read_res = if kex_timeout_ms > 0 {
+                        match tokio::time::timeout_at(connect_deadline, err_lines.read_line(&mut line)).await {
+                            Ok(r) => r,
+                            Err(_) => {
+                                let _ = child.kill().await;
+                                let _ = child.wait().await;
+                                return Err("tor bridge timed out".to_string());
+                            }
                         }
+                    } else {
+                        err_lines.read_line(&mut line).await
+                    };
+                    match read_res {
+                        Ok(0) => return Err("tor bridge exited before connecting".into()),
+                        Ok(_) => {
+                            let l = line.trim_end();
+                            println!("{}", *display_message(l.as_bytes()));
+                            let _ = std::io::stdout().flush();
+                            if l.starts_with("[CONNECTED]") {
+                                break;
+                            }
+                        }
+                        Err(_) => return Err("tor bridge read failed".into()),
                     }
-                } else {
-                    err_lines.read_line(&mut line).await
-                };
-                match read_res {
-                    Ok(0) => fail("tor bridge exited unexpectedly before connecting"),
-                    Ok(_) => {
-                        let l = line.trim_end();
-                        println!("{l}");
-                        let _ = std::io::stdout().flush();
-                        if l.starts_with("[CONNECTED]") {
+                }
+                tokio::spawn(async move {
+                    let mut tmp = String::new();
+                    while let Ok(n) = err_lines.read_line(&mut tmp).await {
+                        if n == 0 {
                             break;
                         }
+                        tmp.clear();
                     }
-                    Err(e) => fail(&format!("tor bridge stderr read error: {e}")),
-                }
-            }
-            tokio::spawn(async move {
-                let mut tmp = String::new();
-                while let Ok(n) = err_lines.read_line(&mut tmp).await {
-                    if n == 0 {
-                        break;
-                    }
-                    tmp.clear();
-                }
-            });
-            bridge_child = Some(child);
-            Box::new(ChildStream { tx: stdin, rx: stdout })
-        } else if role == "responder" {
-            let bind_str = get_flag(args, "--bind").unwrap_or_else(|| fail("--bind ADDR required for stream responder"));
-            let listener = tokio::net::TcpListener::bind(&bind_str)
-                .await
-                .unwrap_or_else(|e| fail(&format!("stream bind failed ({bind_str}): {e}")));
-            let local = listener.local_addr().unwrap_or_else(|_| fail("local_addr failed"));
-            println!("stream: LISTENING addr={local}");
-            let _ = std::io::stdout().flush();
-            let (sock, remote) = listener
-                .accept()
-                .await
-                .unwrap_or_else(|e| fail(&format!("stream accept failed: {e}")));
-            let _ = sock.set_nodelay(true);
-            peer_label = remote.to_string();
-            Box::new(sock)
-        } else {
-            let to_str = get_flag(args, "--to").unwrap_or_else(|| fail("--to ADDR required for stream initiator"));
-            let sock = tokio::net::TcpStream::connect(&to_str)
-                .await
-                .unwrap_or_else(|e| fail(&format!("stream connect failed ({to_str}): {e}")));
-            let _ = sock.set_nodelay(true);
-            peer_label = to_str;
-            Box::new(sock)
-        };
-
-        let kex_deadline = if kex_timeout_ms > 0 {
-            Some(Duration::from_millis(kex_timeout_ms))
-        } else {
-            None
-        };
-        if require_cookie {
-            if role == "initiator" {
-                stream_transport::stream_cookie_initiator(&mut transport, quantum, kex_deadline)
+                });
+                bridge_child = Some(child);
+                Box::new(ChildStream { tx: stdin, rx: stdout })
+            } else if role == "responder" {
+                let bind_str = get_flag(args, "--bind").ok_or("--bind ADDR required for stream responder")?;
+                let listener = tokio::net::TcpListener::bind(&bind_str)
                     .await
-                    .unwrap_or_else(|e| fail(&format!("pre-KEX cookie challenge failed: {e:?}")));
+                    .map_err(|e| format!("stream bind failed ({bind_str}): {e}"))?;
+                let local = listener.local_addr().map_err(|_| "local_addr failed")?;
+                println!("stream: LISTENING addr={local}");
+                let _ = std::io::stdout().flush();
+                let (sock, remote) = listener
+                    .accept()
+                    .await
+                    .map_err(|e| format!("stream accept failed: {e}"))?;
+                sock.set_nodelay(true).map_err(|_| "could not set TCP_NODELAY")?;
+                peer_label = remote.to_string();
+                Box::new(sock)
             } else {
-                let mut cookie_gate = StatelessCookieGate::new(120, 1024);
-                stream_transport::stream_cookie_responder(
+                let to_str = get_flag(args, "--to").ok_or("--to ADDR required for stream initiator")?;
+                let sock = tokio::net::TcpStream::connect(&to_str)
+                    .await
+                    .map_err(|e| format!("stream connect failed ({to_str}): {e}"))?;
+                sock.set_nodelay(true).map_err(|_| "could not set TCP_NODELAY")?;
+                peer_label = to_str;
+                Box::new(sock)
+            };
+
+            let kex_deadline = if kex_timeout_ms > 0 {
+                Some(Duration::from_millis(kex_timeout_ms))
+            } else {
+                None
+            };
+            if require_cookie {
+                if role == "initiator" {
+                    stream_transport::stream_cookie_initiator(&mut transport, quantum, kex_deadline)
+                        .await
+                        .map_err(|e| format!("pre-KEX cookie challenge failed: {e:?}"))?;
+                } else {
+                    let mut cookie_gate = StatelessCookieGate::new(120, 1024);
+                    stream_transport::stream_cookie_responder(
+                        &mut transport,
+                        &mut cookie_gate,
+                        stream_transport::STREAM_COOKIE_PEER_TAG,
+                        cookie_difficulty,
+                        quantum,
+                        kex_deadline,
+                    )
+                    .await
+                    .map_err(|e| format!("pre-KEX cookie verification rejected: {e:?}"))?;
+                }
+                println!("[COOKIE_GATE] Pre-KEX HMAC-SHA384 PoW verified (difficulty={cookie_difficulty})");
+            }
+            let kex_cfg = stream_transport::PacedKexConfig {
+                quantum,
+                tamaraw_l,
+                cell_interval: Duration::from_millis(interval_ms),
+                poisson: use_poisson,
+                deadline: kex_deadline,
+            };
+            let kex_res = if role == "initiator" {
+                stream_transport::in_stream_kex_paced_initiator_ref(
                     &mut transport,
-                    &mut cookie_gate,
-                    stream_transport::STREAM_COOKIE_PEER_TAG,
-                    cookie_difficulty,
-                    quantum,
-                    kex_deadline,
+                    &signer,
+                    *psk,
+                    &expected_peer_pk,
+                    kex_cfg,
                 )
                 .await
-                .unwrap_or_else(|e| fail(&format!("pre-KEX cookie verification rejected: {e:?}")));
+            } else {
+                stream_transport::in_stream_kex_paced_responder_ref(
+                    &mut transport,
+                    &signer,
+                    *psk,
+                    &expected_peer_pk,
+                    kex_cfg,
+                )
+                .await
+            };
+            let keys = kex_res.map_err(|e| format!("in-stream Noise_XXhfs KEX failed: {e}"))?;
+            Ok::<_, String>((transport, peer_label, keys))
+        };
+        let wait_for_startup_deadline = async {
+            match startup_deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending::<()>().await,
             }
-            println!("[COOKIE_GATE] Pre-KEX HMAC-SHA384 PoW verified (difficulty={cookie_difficulty})");
-        }
-        let kex_cfg = stream_transport::PacedKexConfig {
-            quantum,
-            tamaraw_l,
-            cell_interval: Duration::from_millis(interval_ms),
-            poisson: use_poisson,
-            deadline: kex_deadline,
         };
-        let kex_res = if role == "initiator" {
-            stream_transport::in_stream_kex_paced_initiator_ref(
-                &mut transport,
-                &signer,
-                psk,
-                &expected_peer_pk,
-                kex_cfg,
-            )
-            .await
-        } else {
-            stream_transport::in_stream_kex_paced_responder_ref(
-                &mut transport,
-                &signer,
-                psk,
-                &expected_peer_pk,
-                kex_cfg,
-            )
-            .await
+        tokio::pin!(wait_for_startup_deadline);
+        let outcome = tokio::select! {
+            biased;
+            _ = tokio::signal::ctrl_c() => Err("connection cancelled".into()),
+            _ = &mut wait_for_startup_deadline => Err("stream startup timed out".into()),
+            established = establish => established,
         };
-        let keys = kex_res.unwrap_or_else(|e| fail(&format!("in-stream Noise_XXhfs KEX failed: {e}")));
+        drop(psk);
+        let (transport, peer_label, keys) = match outcome {
+            Ok(session) => session,
+            Err(reason) => {
+                // Dropping the establishment future closes IPC. Give the
+                // connected worker a bounded chance to remove its workdir.
+                drop(signer);
+                if let Some(child) = bridge_child.take() {
+                    finish_stream_worker(child).await.map_err(|e| format!("{reason}: {e}"))?;
+                }
+                return Err(reason);
+            }
+        };
+        enforce_strict_memlock_if_required(&keys.frame_key);
+        enforce_strict_memlock_if_required(&keys.ratchet_root);
 
         let mut current_frame_key = FrameKey::from_slice(keys.frame_key.as_bytes());
         let mut pcs_ratchet = PcsRatchet::new(keys.ratchet_root.as_bytes())
             .unwrap_or_else(|e| fail(&format!("ratchet init failed: {e:?}")));
         pcs_ratchet.set_peer_auth_vk(pinned_peer_vk.clone());
         let mut pending_frame_key: Option<FrameKey> = None;
-        let mut prev_frame_key: Option<FrameKey> = None;
-        let mut prev_key_remaining_ticks: u64 = 0;
-        let rekey_grace_ticks: u64 = get_flag(args, "--rekey-grace-ticks")
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(if is_tor { 80 } else { 40 })
-            .clamp(10, 400);
-
         let mut next_send_seq: u64 = 1;
         let mut window = AntiReplayWindow::from_parts(0, [0u64; 32]);
         let mut shaper = TamarawShaper::new(tamaraw_l, !burst_only);
@@ -5886,39 +6093,16 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             std::collections::HashMap::new();
         let mut inbound_doc_buffers: std::collections::HashMap<[u8; 8], fragment::ReassemblyBuffer> =
             std::collections::HashMap::new();
-        let mut initial_advert_queued = false;
-        if outbound_msgs.is_empty() && outbound_docs.is_empty() {
-            let adv_wire = pcs_ratchet
-                .advertise_signed_wire(Some(&signer))
-                .unwrap_or_else(|e| fail(&format!("ratchet advert signing failed: {e:?}")));
-            if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                for f in frags {
-                    outbound_rekeys.push_back(f.to_wire());
-                }
-            }
-            initial_advert_queued = true;
-        }
+        queue_advert(&pcs_ratchet, Some(&signer), &mut outbound_rekeys, rekey_chunk_size)?;
 
-        let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<String>(32);
-        if use_stdin && !(is_tor && role == "initiator" && has_flag(args, "--onion-auth-sk-stdin")) {
-            std::thread::spawn(move || {
-                use std::io::BufRead;
-                for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                    if stdin_tx.blocking_send(line).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
+        let use_stdin = use_stdin && !(is_tor && role == "initiator" && has_flag(args, "--onion-auth-sk-stdin"));
+        let mut stdin_rx = session_input(false);
+        let mut quitting = false;
 
         let mode_name = if is_tor { "TOR-ONION-STREAM" } else { "DIRECT-STREAM" };
         let mode_suffix = if use_poisson { " (poisson pacing)" } else { "" };
-        let mut peer_confirmed = role != "initiator";
-        let confirm_deadline = if !peer_confirmed && kex_timeout_ms > 0 {
-            Some(Instant::now() + Duration::from_millis(kex_timeout_ms))
-        } else {
-            None
-        };
+        let mut peer_confirmed = false;
+        let mut session_ready = false;
         let mut confirm_failure: Option<String> = None;
         let active_banner = format!(
             "stream: ACTIVE mode={mode_name} role={role} callsign={callsign} peer={peer_label} quantum={quantum}B interval={interval_ms}ms tamaraw_l={tamaraw_l} burst_only={burst_only} zero_footprint={zero_footprint} dumps_suppressed={} acg={} sas={}{mode_suffix}",
@@ -5926,27 +6110,37 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             report.dynamic_code_prohibited,
             keys.sas
         );
-        if peer_confirmed {
-            println!("{active_banner}");
-            let _ = std::io::stdout().flush();
-        }
+        drop(keys);
 
         let mut ticks_emitted = 0u64;
         let mut wire_cells_emitted = 0u64;
         let mut msgs_sent = 0u64;
         let mut msgs_received = 0u64;
         let mut chaff_received = 0u64;
-        let mut auth_drops = 0u64;
+        let auth_drops = 0u64;
         let mut draining: Option<u64> = None;
         let mut post_cover_remaining: Option<u64> = None;
+        // A request uses the existing authenticated, sequenced rekey cell.
+        // Its exact length cannot be confused with a fragment header.
+        const REQUEST_ROTATION: &[u8] = b"RK-REQ-1";
+        const REQUEST_CLOSE: &[u8] = b"END-REQ1";
+        const _: () = assert!(REQUEST_ROTATION.len() < fragment::FRAGMENT_HEADER_LEN);
+        const _: () = assert!(REQUEST_CLOSE.len() < fragment::FRAGMENT_HEADER_LEN);
+        let mut close_requested = false;
+        let mut request_sent = false;
         let mut manual_rekey_queued = false;
         let mut stdin_open = use_stdin;
-        let mut rx_eof = false;
+        let mut rekey_started = None;
+        let mut drain_started = None;
+        let mut close_sent = false;
+        let mut close_received = false;
+        let mut close_deadline = tokio::time::Instant::now();
         let mut zeroized = false;
         let start_time = Instant::now();
-        let align_tamaraw_tail = |base: u64, shaper_ref: &TamarawShaper, l: usize| -> u64 {
+        let align_tamaraw_tail = |base: u64, emitted: u64, l: usize| -> u64 {
             let eff_l = l.clamp(1, 64);
-            let rem = (shaper_ref.cells_in_epoch() + (base as usize)) % eff_l;
+            // Count confirmation and the final authenticated close in the wire batch.
+            let rem = ((emitted + base + 1) % eff_l as u64) as usize;
             if rem == 0 {
                 base
             } else {
@@ -5970,89 +6164,117 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         let mut tick_sleep = std::pin::pin!(tokio::time::sleep(sample_stream_delay(use_poisson, interval_ms)));
 
         let (mut rx_half, mut tx_half) = tokio::io::split(transport);
-        let (rx_tx, mut rx_rx) = tokio::sync::mpsc::channel::<Option<Vec<u8>>>(64);
+        let (rx_tx, mut rx_rx) = tokio::sync::mpsc::channel(64);
         let reader_task = tokio::spawn(async move {
             loop {
-                match stream_transport::read_stream_frame(&mut rx_half, max_frame_read).await {
-                    Ok(Some(frame_bytes)) => {
-                        if rx_tx.send(Some(frame_bytes)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Ok(None) | Err(_) => {
-                        let _ = rx_tx.send(None).await;
-                        break;
-                    }
+                let frame = stream_transport::read_stream_frame(&mut rx_half, max_frame_read).await;
+                let done = !matches!(frame, Ok(Some(_)));
+                if rx_tx.send(frame).await.is_err() || done {
+                    break;
                 }
             }
         });
 
         loop {
-            if !peer_confirmed {
-                if let Some(deadline) = confirm_deadline {
-                    if Instant::now() >= deadline {
-                        confirm_failure = Some(
-                            "timed out awaiting peer key-confirmation frame (possible PSK or ML-DSA-87 mismatch)".to_string(),
-                        );
-                        break;
-                    }
+            if pending_frame_key.is_some() || pcs_ratchet.needs_rollover() || manual_rekey_queued {
+                if rekey_started.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(120) {
+                    confirm_failure = Some("rekey timed out".to_string());
+                    break;
                 }
+            } else {
+                rekey_started = None;
             }
-            if session_timeout_ms > 0 && start_time.elapsed() >= Duration::from_millis(session_timeout_ms) {
-                if !peer_confirmed {
-                    confirm_failure = Some("session timeout before peer key-confirmation frame".to_string());
+            if !session_ready && peer_confirmed && pcs_ratchet.peer_bundle().is_some() {
+                session_ready = true;
+                stdin_rx = session_input(use_stdin);
+                println!("{active_banner}");
+                let _ = std::io::stdout().flush();
+            }
+            if !close_sent && session_timeout_ms > 0 && start_time.elapsed() >= Duration::from_millis(session_timeout_ms) {
+                if !session_ready || pending_frame_key.is_some() || manual_rekey_queued
+                    || !inbound_rekey_buffers.is_empty() || !inbound_doc_buffers.is_empty()
+                    || !outbound_msgs.is_empty() || !outbound_docs.is_empty() {
+                    confirm_failure = Some("session timeout before confirmation or drain".to_string());
+                    break;
                 }
-                break;
-            }
-            if let Some(0) = post_cover_remaining {
-                break;
+                quitting = true;
+                stdin_open = false;
             }
             if post_cover_remaining.is_none() {
                 if recv_count > 0 && msgs_received >= recv_count && draining.is_none() {
                     draining = Some(drain_ticks);
                 }
-                let stop_requested = peer_confirmed
-                    && ((count > 0 && ticks_emitted >= count) || matches!(draining, Some(0)));
-                if stop_requested {
-                    let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
-                    let trailing = align_tamaraw_tail(
-                        post_cover_ticks.max(need_window),
-                        &shaper,
-                        tamaraw_l,
-                    );
-                    if trailing > 0 {
+                if quitting || (count > 0 && ticks_emitted >= count) || matches!(draining, Some(0)) {
+                    quitting = true;
+                    stdin_open = false;
+                    if drain_started.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(120) {
+                        confirm_failure = Some("stream drain timed out with incomplete work".into());
+                        break;
+                    }
+                }
+                if quitting && session_ready && outbound_rekeys.is_empty() && inbound_rekey_buffers.is_empty()
+                    && inbound_doc_buffers.is_empty() && outbound_msgs.is_empty() && outbound_docs.is_empty()
+                    && !manual_rekey_queued && pending_frame_key.is_none() {
+                    // The initiator controls rotation. Let it drain any step
+                    // already in transit before either side enters post-cover.
+                    // A request is never accepted as the authenticated close.
+                    if role == "responder" && !close_received {
+                        if !close_requested {
+                            outbound_rekeys.push_back(REQUEST_CLOSE.to_vec());
+                            close_requested = true;
+                        }
+                    } else {
+                        let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
+                        let trailing = align_tamaraw_tail(
+                            post_cover_ticks.max(need_window),
+                            wire_cells_emitted,
+                            tamaraw_l,
+                        );
                         post_cover_remaining = Some(trailing);
                         stdin_open = false;
-                    } else {
-                        break;
                     }
                 }
             }
 
+            if !close_sent && post_cover_remaining == Some(0) {
+                let Ok(frame) = pacing::build_close_frame_directed(&current_frame_key, next_send_seq, tx_dir, quantum) else {
+                    confirm_failure = Some("close frame generation failed".to_string());
+                    break;
+                };
+                if !matches!(tokio::time::timeout(Duration::from_secs(30),
+                    stream_transport::write_stream_frame(&mut tx_half, &frame, max_frame_read)).await, Ok(Ok(()))) {
+                    confirm_failure = Some("close write failed or timed out".to_string());
+                    break;
+                }
+                close_sent = true;
+                close_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            }
+            if close_sent && close_received {
+                break;
+            }
+
             tokio::select! {
+                _ = &mut wait_for_startup_deadline, if !session_ready => {
+                    confirm_failure = Some("stream startup timed out before peer readiness".into());
+                    break;
+                }
+                _ = tokio::time::sleep_until(close_deadline), if close_sent => {
+                    confirm_failure = Some("peer did not authenticate shutdown".to_string());
+                    break;
+                }
                 _ = tokio::signal::ctrl_c() => {
                     zeroized = true;
                     break;
                 }
-                line_opt = stdin_rx.recv(), if peer_confirmed && stdin_open && post_cover_remaining.is_none() => {
+                line_opt = stdin_rx.recv(), if session_ready && stdin_open && outbound_msgs.len() < 64 && post_cover_remaining.is_none() => {
                     if let Some(line) = line_opt {
                         let trimmed = line.trim();
                         if trimmed == "/zeroize" || trimmed == "ZEROIZE" {
                             zeroized = true;
                             break;
                         } else if trimmed == "/quit" || trimmed == "/exit" {
-                            let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
-                            let trailing = align_tamaraw_tail(
-                                post_cover_ticks.max(need_window),
-                                &shaper,
-                                tamaraw_l,
-                            );
-                            if trailing > 0 {
-                                post_cover_remaining = Some(trailing);
-                                stdin_open = false;
-                            } else {
-                                break;
-                            }
+                            stdin_open = false;
+                            quitting = true;
                         } else if trimmed == "/clear" {
                             print!("\x1b[2J\x1b[3J\x1b[H");
                             let _ = std::io::stdout().flush();
@@ -6064,25 +6286,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                 shaper.chaff_cells
                             );
                         } else if trimmed == "/rekey" || trimmed == "REKEY" {
-                            if pcs_ratchet.peer_bundle().is_some() && pending_frame_key.is_none() && outbound_rekeys.is_empty() {
-                                if let Ok((step, _mk)) = pcs_ratchet.send_step_auto() {
-                                    let next_epoch = step.epoch;
-                                    if let Ok(fk) = pcs_ratchet.current_frame_key() {
-                                        pending_frame_key = Some(fk);
-                                    }
-                                    if let Ok(step_wire) = PcsRatchet::step_signed_wire(&step, Some(&signer)) {
-                                        if let Ok(frags) = fragment::fragment(&step_wire, rekey_chunk_size) {
-                                            for f in frags {
-                                                outbound_rekeys.push_back(f.to_wire());
-                                            }
-                                        }
-                                    }
-                                    println!("[POST-QUANTUM RATCHET] Rekey emitted for Epoch {next_epoch}");
-                                }
-                            } else {
-                                manual_rekey_queued = true;
-                                println!("[POST-QUANTUM RATCHET] Rekey queued (awaiting peer ratchet bundle)");
-                            }
+                            manual_rekey_queued = true;
                         } else if let Some(raw_doc_path) = trimmed.strip_prefix("/doc ") {
                             let doc_path = raw_doc_path.trim();
                             match queue_stream_doc(doc_path, rekey_chunk_size, &mut outbound_docs) {
@@ -6124,25 +6328,18 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                 println!("[NC3 SAFETY GATE VIOLATION] '{indicator}' blocked");
                             } else {
                                 for piece in trimmed.as_bytes().chunks(max_chunk) {
-                                    outbound_msgs.push_back(piece.to_vec());
+                                    outbound_msgs.push_back(Zeroizing::new(piece.to_vec()));
                                 }
                             }
                         }
                     } else {
                         stdin_open = false;
+                        quitting = count == 0 && recv_count == 0;
                     }
                 }
-                _ = &mut tick_sleep => {
+                _ = &mut tick_sleep, if !close_sent => {
                     let next_delay = sample_stream_delay(use_poisson, interval_ms);
                     tick_sleep.as_mut().reset(tokio::time::Instant::now() + next_delay);
-
-                    if let Some(ref _old) = prev_frame_key {
-                        if prev_key_remaining_ticks > 0 {
-                            prev_key_remaining_ticks -= 1;
-                        } else {
-                            let _ = prev_frame_key.take();
-                        }
-                    }
 
                     if let Some(ref mut post_rem) = post_cover_remaining {
                         let seq = next_send_seq;
@@ -6150,7 +6347,9 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         pcs_ratchet.note_transmission(0);
                         let frame = pacing::build_chaff_frame_directed(&current_frame_key, seq, tx_dir, quantum)
                             .unwrap_or_else(|_| fail("build post-cover chaff frame failed"));
-                        if stream_transport::write_stream_frame(&mut tx_half, &frame, max_frame_read).await.is_err() {
+                        if !matches!(tokio::time::timeout(Duration::from_secs(30),
+                            stream_transport::write_stream_frame(&mut tx_half, &frame, max_frame_read)).await, Ok(Ok(()))) {
+                            confirm_failure = Some("post-cover write failed or timed out".to_string());
                             break;
                         }
                         ticks_emitted += 1;
@@ -6161,56 +6360,36 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         continue;
                     }
 
-                    if peer_confirmed {
-                        if !initial_advert_queued && outbound_msgs.is_empty() && outbound_docs.is_empty() {
-                            let adv_wire = pcs_ratchet
-                                .advertise_signed_wire(Some(&signer))
-                                .unwrap_or_else(|e| fail(&format!("ratchet advert signing failed: {e:?}")));
-                            if let Ok(frags) = fragment::fragment(&adv_wire, rekey_chunk_size) {
-                                for f in frags {
-                                    outbound_rekeys.push_back(f.to_wire());
+                    if session_ready && (!quitting || manual_rekey_queued) {
+                        manual_rekey_queued |= pending_frame_key.is_none() && rekey_interval > 0 && ticks_emitted > 0
+                            && ticks_emitted.is_multiple_of(rekey_interval) && role == "initiator";
+                        // Only the initiator advances the stream. A responder
+                        // request crossing an automatic step joins that step.
+                        if role == "initiator" {
+                            match maybe_queue_cer_or_step(
+                                &mut pcs_ratchet, &mut pending_frame_key, &mut outbound_rekeys,
+                                rekey_chunk_size, manual_rekey_queued, Some(&signer), "[POST-QUANTUM RATCHET]",
+                            ) {
+                                Ok(true) => manual_rekey_queued = false,
+                                Ok(false) => {}
+                                Err(e) => {
+                                    confirm_failure = Some(e.to_string());
+                                    break;
                                 }
                             }
-                            initial_advert_queued = true;
-                        }
-                        let auto_rekey_due = rekey_interval > 0
-                            && ticks_emitted > 0
-                            && ticks_emitted.is_multiple_of(rekey_interval)
-                            && role == "initiator";
-                        if auto_rekey_due {
-                            manual_rekey_queued = true;
-                        }
-                        if manual_rekey_queued
-                            && pcs_ratchet.peer_bundle().is_some()
-                            && pending_frame_key.is_none()
-                            && outbound_rekeys.is_empty()
-                        {
-                            manual_rekey_queued = false;
-                            maybe_queue_cer_or_step(
-                                &mut pcs_ratchet,
-                                &mut pending_frame_key,
-                                &mut outbound_rekeys,
-                                rekey_chunk_size,
-                                true,
-                                Some(&signer),
-                                "[POST-QUANTUM RATCHET]",
-                            );
-                        } else if role == "initiator" {
-                            maybe_queue_cer_or_step(
-                                &mut pcs_ratchet,
-                                &mut pending_frame_key,
-                                &mut outbound_rekeys,
-                                rekey_chunk_size,
-                                false,
-                                Some(&signer),
-                                "[POST-QUANTUM RATCHET]",
-                            );
                         }
                     }
-
-                    let allow_app_data = peer_confirmed && ticks_emitted >= pre_cover_ticks;
+                    let allow_app_data = session_ready && ticks_emitted >= pre_cover_ticks
+                        && pending_frame_key.is_none() && !manual_rekey_queued && !pcs_ratchet.needs_rollover();
                     let has_app_data = allow_app_data && (!outbound_msgs.is_empty() || !outbound_docs.is_empty());
-                    let action = shaper.next_action(peer_confirmed && !outbound_rekeys.is_empty(), has_app_data);
+                    let request_due = role == "responder" && session_ready
+                        && manual_rekey_queued && !request_sent && outbound_rekeys.is_empty();
+                    let action = if peer_confirmed && wire_cells_emitted > 0 {
+                        shaper.next_action(request_due || !outbound_rekeys.is_empty(), has_app_data)
+                    } else {
+                        // Both peers must decrypt an authenticated frame before ACTIVE.
+                        TamarawAction::EmitChaff
+                    };
                     if action == TamarawAction::Idle {
                         if peer_confirmed {
                             ticks_emitted += 1;
@@ -6227,6 +6406,11 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     next_send_seq += 1;
                     let mut emitted_msg_len: Option<usize> = None;
                     let frame = match action {
+                        TamarawAction::EmitControlOrRekey if peer_confirmed && request_due => {
+                            request_sent = true;
+                            pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, REQUEST_ROTATION)
+                                .unwrap_or_else(|_| fail("build rotation request failed"))
+                        }
                         TamarawAction::EmitControlOrRekey if peer_confirmed => {
                             let p = outbound_rekeys.pop_front().unwrap_or_default();
                             pacing::build_rekey_frame_directed(&current_frame_key, seq, tx_dir, quantum, &p)
@@ -6248,16 +6432,17 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         }
                         _ => {
                             pcs_ratchet.note_transmission(0);
-                            pacing::build_chaff_frame_directed(&current_frame_key, seq, tx_dir, quantum)
+                            // Once the ordered step is fully written the receiver has
+                            // switched epochs. Only cover cells may use the pending
+                            // key until an authenticated response arrives.
+                            let cover_key = pending_frame_key.as_ref().unwrap_or(&current_frame_key);
+                            pacing::build_chaff_frame_directed(cover_key, seq, tx_dir, quantum)
                                 .unwrap_or_else(|_| fail("build chaff frame failed"))
                         }
                     };
-                    if stream_transport::write_stream_frame(&mut tx_half, &frame, max_frame_read).await.is_err() {
-                        if !peer_confirmed {
-                            confirm_failure = Some(
-                                "stream write failed before peer key confirmation (PSK or ML-DSA-87 rejected)".to_string(),
-                            );
-                        }
+                    if !matches!(tokio::time::timeout(Duration::from_secs(30),
+                        stream_transport::write_stream_frame(&mut tx_half, &frame, max_frame_read)).await, Ok(Ok(()))) {
+                        confirm_failure = Some("stream write failed or timed out".to_string());
                         break;
                     }
                     if let Some(msg_len) = emitted_msg_len {
@@ -6273,44 +6458,21 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                     }
                     wire_cells_emitted += 1;
                 }
-                recv_opt = rx_rx.recv(), if !rx_eof => {
+                recv_opt = rx_rx.recv(), if !close_received => {
                     let bytes = match recv_opt {
-                        Some(Some(b)) => b,
-                        Some(None) | None => {
-                            if !peer_confirmed {
-                                confirm_failure = Some(
-                                    "peer closed stream before confirming session keys (PSK or ML-DSA-87 identity rejected)".to_string(),
-                                );
-                                break;
-                            }
-                            rx_eof = true;
-                            let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
-                            let base_tail = if need_window > 0 {
-                                post_cover_ticks.max(need_window)
-                            } else {
-                                0
-                            };
-                            let trailing = align_tamaraw_tail(base_tail, &shaper, tamaraw_l);
-                            if trailing > 0 && post_cover_remaining.is_none() {
-                                post_cover_remaining = Some(trailing);
-                                stdin_open = false;
-                                continue;
-                            }
-                            if post_cover_remaining.is_none() {
-                                break;
-                            }
-                            continue;
+                        Some(Ok(Some(b))) => b,
+                        Some(Err(_)) | None => {
+                            confirm_failure = Some("stream read failed or truncated frame".to_string());
+                            break;
+                        }
+                        Some(Ok(None)) => {
+                            confirm_failure = Some("EOF without authenticated shutdown".to_string());
+                            break;
                         }
                     };
                     if bytes.len() != quantum {
-                        if !peer_confirmed {
-                            confirm_failure = Some(
-                                "peer sent malformed frame before key confirmation".to_string(),
-                            );
-                            break;
-                        }
-                        auth_drops += 1;
-                        continue;
+                        confirm_failure = Some("invalid stream cell length".to_string());
+                        break;
                     }
                     let (seq2, ftype, pt, matched_pending) = match try_open_session_frame(
                         &bytes,
@@ -6318,86 +6480,116 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         &window,
                         &current_frame_key,
                         pending_frame_key.as_ref(),
-                        prev_frame_key.as_ref(),
+                        // Ordered streams cannot deliver old-epoch data after confirmation.
+                        None,
                     ) {
                         Ok(res) => res,
                         Err(_) => {
-                            if !peer_confirmed {
-                                confirm_failure = Some(
-                                    "peer sent unauthenticated frame before key confirmation (PSK or key mismatch)".to_string(),
-                                );
-                                break;
-                            }
-                            auth_drops += 1;
-                            continue;
+                            confirm_failure = Some("unauthenticated or replayed stream frame".to_string());
+                            break;
                         }
                     };
+                    if window.parts().0.checked_add(1) != Some(seq2) {
+                        confirm_failure = Some("stream sequence discontinuity".to_string());
+                        break;
+                    }
                     if !peer_confirmed {
+                        if ftype != FTYPE_CHAFF {
+                            confirm_failure = Some("missing peer confirmation frame".to_string());
+                            break;
+                        }
                         peer_confirmed = true;
-                        println!("{active_banner}");
-                        let _ = std::io::stdout().flush();
+                    }
+                    if !session_ready && !matches!(ftype, FTYPE_CHAFF | FTYPE_REKEY) {
+                        confirm_failure = Some("data before signed peer advertisement".into());
+                        break;
                     }
                     if matched_pending {
                         if let Some(pfk) = pending_frame_key.take() {
                             let epoch = pcs_ratchet.epoch();
-                            prev_frame_key = Some(std::mem::replace(&mut current_frame_key, pfk));
-                            prev_key_remaining_ticks = rekey_grace_ticks;
+                            current_frame_key = pfk;
                             println!("[POST-QUANTUM RATCHET] Stream epoch advanced to {epoch}");
                         }
                     }
                     window.mark(seq2);
-                    if ftype == FTYPE_MSG {
+                    if ftype == frame::FTYPE_CLOSE {
+                        if !pt.is_empty() || pending_frame_key.is_some() || manual_rekey_queued
+                            || !outbound_msgs.is_empty() || !outbound_docs.is_empty() || !inbound_doc_buffers.is_empty()
+                            || !inbound_rekey_buffers.is_empty() {
+                            confirm_failure = Some("peer closed with incomplete session work".to_string());
+                            break;
+                        }
+                        close_received = true;
+                        quitting = true;
+                        stdin_open = false;
+                    } else if ftype == FTYPE_MSG {
                         if zt_engine.evaluate_ingress(&peer_label, &pt, true).is_err() {
-                            auth_drops += 1;
-                            continue;
+                            confirm_failure = Some("message refused by receive policy".into());
+                            break;
                         }
                         msgs_received += 1;
-                        let text = String::from_utf8_lossy(&pt);
+                        let text = &*display_message(&pt);
                         println!("stream: RECV_MSG seq={seq2} bytes={} payload={text}", pt.len());
                     } else if ftype == FTYPE_CHAFF {
                         chaff_received += 1;
                     } else if ftype == FTYPE_DOC {
-                        match reassemble_fragment_chunk(&mut inbound_doc_buffers, 8, &pt) {
-                            Ok(Some(raw_doc)) => {
-                                match destroyer_core::doc_transfer::unpack_and_verify_document(&raw_doc) {
-                                    Ok((meta, content)) => {
-                                        if zt_engine.evaluate_ingress(&peer_label, &content, true).is_err() {
-                                            auth_drops += 1;
-                                            continue;
-                                        }
-                                        msgs_received += 1;
-                                        let saved_label = if let Some(ref rd) = recv_dir {
-                                            match persist_verified_doc(rd, &meta.filename, &content) {
-                                                Ok(saved_path) => saved_path.display().to_string(),
-                                                Err(e) => {
-                                                    println!("stream: RECV_DOC_SAVE_ERROR file={} err={e}", meta.filename);
-                                                    "save-refused".to_string()
-                                                }
-                                            }
-                                        } else {
-                                            "memory-only".to_string()
-                                        };
-                                        println!(
-                                            "stream: RECV_DOC seq={seq2} file={} size={} sha384={} saved={saved_label}",
-                                            meta.filename, meta.size_bytes, meta.sha384_hex
-                                        );
-                                    }
-                                    Err(_) => {
-                                        let _ = zt_engine.evaluate_ingress(&peer_label, &[], false);
-                                        auth_drops += 1;
-                                    }
-                                }
-                            }
-                            Ok(None) => {}
+                        let raw = match reassemble_stream_payload(&mut inbound_doc_buffers, &pt, frag_chunk_size, MAX_DOC_WIRE) {
+                            Ok(Some(raw)) => Zeroizing::new(raw),
+                            Ok(None) => continue,
                             Err(()) => {
-                                let _ = zt_engine.evaluate_ingress(&peer_label, &[], false);
-                                auth_drops += 1;
+                                confirm_failure = Some("invalid document fragments".into());
+                                break;
                             }
+                        };
+                        let Ok((meta, content)) = destroyer_core::doc_transfer::unpack_and_verify_document(&raw) else {
+                            confirm_failure = Some("document verification failed".into());
+                            break;
+                        };
+                        let content = Zeroizing::new(content);
+                        if content.len() > MAX_STREAM_DOC_BYTES || zt_engine.evaluate_ingress(&peer_label, &content, true).is_err() {
+                            confirm_failure = Some("document refused by receive policy".into());
+                            break;
+                        }
+                        let saved = if let Some(rd) = &recv_dir {
+                            if let Err(reason) = persist_verified_doc(rd, &meta.filename, &content) {
+                                confirm_failure = Some(reason.into());
+                                break;
+                            }
+                            "private-file"
+                        } else {
+                            "memory-only"
+                        };
+                        msgs_received += 1;
+                        println!("stream: RECV_DOC seq={seq2} file={} size={} sha384={} saved={saved}",
+                            meta.filename, meta.size_bytes, meta.sha384_hex);
+                    } else if ftype == FTYPE_REKEY && pt.as_slice() == REQUEST_CLOSE {
+                        if !session_ready || role != "initiator" || close_requested
+                            || !inbound_rekey_buffers.is_empty() {
+                            confirm_failure = Some("unexpected stream close request".into());
+                            break;
+                        }
+                        close_requested = true;
+                        quitting = true;
+                        stdin_open = false;
+                    } else if ftype == FTYPE_REKEY && pt.as_slice() == REQUEST_ROTATION {
+                        if !session_ready || role != "initiator" || close_sent || post_cover_remaining.is_some()
+                            || !inbound_rekey_buffers.is_empty() {
+                            confirm_failure = Some("unexpected stream rotation request".into());
+                            break;
+                        }
+                        if pending_frame_key.is_none() {
+                            manual_rekey_queued = true;
                         }
                     } else if ftype == FTYPE_REKEY || ftype == FTYPE_IN_BAND_EPOCH_REKEY {
-                        match reassemble_fragment_chunk(&mut inbound_rekey_buffers, 16, &pt) {
+                        match reassemble_stream_payload(&mut inbound_rekey_buffers, &pt, rekey_chunk_size,
+                            frame::IN_BAND_REKEY_AUTH_PAYLOAD_LEN) {
                             Ok(Some(raw_rekey)) => {
-                                if handle_inbound_rekey_bytes(
+                                if !session_ready && raw_rekey.first() != Some(&ratchet::REKEY_MSG_SIGNED_ADVERT) {
+                                    confirm_failure = Some("expected a signed initial peer advertisement".into());
+                                    break;
+                                }
+                                let prior_epoch = pcs_ratchet.epoch();
+                                if let Err(e) = handle_inbound_rekey_bytes(
                                     &raw_rekey,
                                     &mut pcs_ratchet,
                                     role,
@@ -6405,52 +6597,60 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                                     &mut outbound_rekeys,
                                     &mut current_frame_key,
                                     &mut pending_frame_key,
-                                    &mut prev_frame_key,
-                                    &mut prev_key_remaining_ticks,
-                                    rekey_grace_ticks,
+                                    &mut None,
+                                    &mut 0,
+                                    0,
                                     Some(&signer),
                                     "[POST-QUANTUM RATCHET]",
                                 )
-                                .is_err()
                                 {
-                                    let _ = zt_engine.evaluate_ingress(&peer_label, &[], false);
-                                    auth_drops += 1;
+                                    confirm_failure = Some(e.to_string());
+                                    break;
+                                }
+                                if role == "responder" && pcs_ratchet.epoch() != prior_epoch {
+                                    request_sent = false;
+                                    manual_rekey_queued = false;
                                 }
                             }
                             Ok(None) => {}
                             Err(()) => {
-                                let _ = zt_engine.evaluate_ingress(&peer_label, &[], false);
-                                auth_drops += 1;
+                                confirm_failure = Some("invalid rekey fragments".into());
+                                break;
                             }
                         }
+                    } else {
+                        confirm_failure = Some("unsupported stream frame type".into());
+                        break;
                     }
                 }
             }
         }
 
+        if !zeroized && confirm_failure.is_none() && (!outbound_msgs.is_empty() || !outbound_docs.is_empty()
+            || pending_frame_key.is_some() || manual_rekey_queued) {
+            confirm_failure = Some("session ended with unsent data or unconfirmed rekey".to_string());
+        }
         reader_task.abort();
         let _ = reader_task.await;
         drop(tx_half);
-        if let Some(mut child) = bridge_child.take() {
-            // Closing stdin triggers clean EOF in `secure-transmit-tor` so its
-            // `VolatileWorkDir::drop` 3-pass wipe runs before process exit.
-            if tokio::time::timeout(Duration::from_secs(3), child.wait())
-                .await
-                .is_err()
-            {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
-        }
         drop(current_frame_key);
         drop(pending_frame_key.take());
-        drop(prev_frame_key.take());
-        drop(keys);
+        drop(pcs_ratchet);
+        drop(signer);
+        drop(outbound_msgs);
+        drop(outbound_docs);
+        drop(stdin_rx);
 
+        if let Some(child) = bridge_child.take() {
+            finish_stream_worker(child).await?;
+        }
         if let Some(err_msg) = confirm_failure {
-            fail(&err_msg);
+            return Err(err_msg);
         }
 
+        if close_sent && close_received {
+            println!("stream: AUTHENTICATED_CLOSE");
+        }
         if zeroized || zero_footprint {
             print!("\x1b[2J\x1b[3J\x1b[H");
             let _ = std::io::stdout().flush();
@@ -6462,7 +6662,11 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                 "stream: TERMINATED mode={mode_name} ticks={ticks_emitted} sent_msgs={msgs_sent} recv_msgs={msgs_received} recv_chaff={chaff_received} drops={auth_drops}"
             );
         }
+        Ok(())
     });
+    if let Err(message) = result {
+        fail(&message);
+    }
 }
 
 fn require_kex_auth(psk_present: bool) {
@@ -6477,7 +6681,7 @@ fn cmd_kex_listen(args: &[String]) {
     let _ = cmd_kex_listen_core(args, Some(&out));
 }
 
-fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(LockedKey32, [u8; 16])> {
+fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<NegotiatedSession> {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
     let bind: SocketAddr = get_flag(args, "--bind")
@@ -6518,13 +6722,18 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
         }
     }
 
-    let pinned_peer_vk = if let Some(path) = get_flag(args, "--peer-auth-pk-file") {
+    let mut pinned_peer_vk = if let Some(path) = get_flag(args, "--peer-auth-pk-file") {
         Some(load_peer_verifying_key(&path))
     } else if mutual && !is_pki {
         fail("mutual auth requires --peer-auth-pk-file PATH (or --cert-file and --ca-file)");
     } else {
         None
     };
+    if let (Some(sk), Some(peer)) = (&auth_sk, &pinned_peer_vk) {
+        if sk.verifying_bytes() == peer.to_bytes() {
+            fail("local and peer ML-DSA-87 identities must be distinct");
+        }
+    }
     let peer_subject = get_flag(args, "--peer-subject");
 
     if policy::is_production_env() && is_pki && pinned_peer_vk.is_none() && peer_subject.is_none() {
@@ -6662,6 +6871,9 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
                     let extracted_vk = Mldsa87VerifyingKey::from_bytes(&init_cert.subject_pk)
                         .map_err(|_| "initiator SubjectPublicKeyInfo is not valid ML-DSA-87")?;
 
+                    if sk.verifying_bytes() == extracted_vk.to_bytes() {
+                        return Err("peer certificate uses local identity");
+                    }
                     if let Some(ref pinned) = pinned_peer_vk {
                         if extracted_vk.to_bytes() != pinned.to_bytes() {
                             return Err("initiator certificate SubjectPublicKeyInfo does not match pinned peer key");
@@ -6673,6 +6885,7 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
                     verify_initiator(&extracted_vk, &transcript_hash, &init_sig)
                         .map_err(|_| "initiator ML-DSA-87 signature invalid")?;
 
+                    pinned_peer_vk = Some(extracted_vk);
                     auth_binding_pki(&transcript_hash, our_cert_der, &resp_sig, &init_cert_der, &init_sig)
                 } else if let Some(vk) = pinned_peer_vk.as_ref() {
                     let resp_sig = sign_responder_auth(sk, &transcript_hash)
@@ -6777,7 +6990,7 @@ fn cmd_kex_listen_core(args: &[String], out_opt: Option<&str>) -> Option<(Locked
         println!(
             "[KEX] SecP384r1MLKEM1024 RAM session key established [SAS: {sas}] (zero disk key)"
         );
-        Some((locked, key_id))
+        Some((locked, key_id, session_identity(sas, auth_sk, pinned_peer_vk)))
     }
 }
 
@@ -6787,7 +7000,7 @@ fn cmd_kex_connect(args: &[String]) {
     let _ = cmd_kex_connect_core(args, Some(&out));
 }
 
-fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(LockedKey32, [u8; 16])> {
+fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<NegotiatedSession> {
     reject_forbidden_cli(args);
     let _ = harden_process_checked(args);
     let to: SocketAddr = get_flag(args, "--to")
@@ -6828,13 +7041,18 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
         }
     }
 
-    let pinned_peer_vk = if let Some(path) = get_flag(args, "--peer-auth-pk-file") {
+    let mut pinned_peer_vk = if let Some(path) = get_flag(args, "--peer-auth-pk-file") {
         Some(load_peer_verifying_key(&path))
     } else if mutual && !is_pki {
         fail("mutual auth requires --peer-auth-pk-file PATH (or --cert-file and --ca-file)");
     } else {
         None
     };
+    if let (Some(sk), Some(peer)) = (&auth_sk, &pinned_peer_vk) {
+        if sk.verifying_bytes() == peer.to_bytes() {
+            fail("local and peer ML-DSA-87 identities must be distinct");
+        }
+    }
     let peer_subject = get_flag(args, "--peer-subject");
 
     if policy::is_production_env() && is_pki && pinned_peer_vk.is_none() && peer_subject.is_none() {
@@ -6965,6 +7183,9 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
                     let extracted_vk = Mldsa87VerifyingKey::from_bytes(&resp_cert.subject_pk)
                         .map_err(|_| "responder SubjectPublicKeyInfo is not valid ML-DSA-87")?;
 
+                    if sk.verifying_bytes() == extracted_vk.to_bytes() {
+                        return Err("peer certificate uses local identity");
+                    }
                     if let Some(ref pinned) = pinned_peer_vk {
                         if extracted_vk.to_bytes() != pinned.to_bytes() {
                             return Err("responder certificate SubjectPublicKeyInfo does not match pinned peer key");
@@ -6988,6 +7209,7 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
                     }
                     socket.write_all(&init_sig).await.map_err(|_| "initiator signature write failed")?;
 
+                    pinned_peer_vk = Some(extracted_vk);
                     auth_binding_pki(&transcript_hash, &resp_cert_der, &resp_sig, our_cert_der, &init_sig)
                 } else if let Some(vk) = pinned_peer_vk.as_ref() {
                     let mut resp_sig = vec![0u8; MLDSA87_SIG];
@@ -7087,7 +7309,7 @@ fn cmd_kex_connect_core(args: &[String], out_opt: Option<&str>) -> Option<(Locke
         println!(
             "[KEX] SecP384r1MLKEM1024 RAM session key established [SAS: {sas}] (zero disk key)"
         );
-        Some((locked, key_id))
+        Some((locked, key_id, session_identity(sas, auth_sk, pinned_peer_vk)))
     }
 }
 
@@ -11482,32 +11704,58 @@ fn probe_tpm2_present() -> bool {
 fn cmd_production_check(args: &[String]) {
     reject_forbidden_cli(args);
     let strict_hw = has_flag(args, "--strict-hardware");
-    let no_lab_surfaces = !cfg!(feature = "lab-surfaces");
+    if (policy::is_production_env() || policy::hardware_required()) && !strict_hw {
+        fail("production-check requires explicit --strict-hardware for a hardware signing challenge");
+    }
+    let no_lab_surfaces = !cfg!(feature = "lab-surfaces") && !cfg!(debug_assertions);
     if !no_lab_surfaces {
-        fail("PRODUCTION REFUSAL: binary compiled with --features lab-surfaces; rebuild with --no-default-features");
+        fail("PRODUCTION REFUSAL: debug or lab-surfaces build; rebuild with --release --no-default-features");
     }
 
-    cmd_selftest();
     let harden = destroyer_core::os_hardening::harden_process(true);
+    cmd_selftest();
     let memlock_probe = LockedKey32::new([0xA5u8; 32]);
     let memlock_supported = memlock_probe.is_locked();
     drop(memlock_probe);
     let prod_env = policy::is_production_env();
     let tpm2_present = probe_tpm2_present();
 
-    let hsm_cfg = destroyer_core::auth::HsmConfig::from_env();
-    let (pkcs11_token_present, pkcs11_serial, pkcs11_detail) =
-        match destroyer_core::auth::HsmSession::open(&hsm_cfg) {
-            Ok(sess) => (
-                true,
-                sess.token_serial().map(str::to_string),
-                format!("{:?}", sess.device_type()),
-            ),
-            Err(e) => (false, None, format!("{e}")),
-        };
-
     let tor_bin = find_tor_bridge_binary(args);
     let tor_bridge_present = tor_bin.is_file();
+    let mut tor_bridge_verified = false;
+    if strict_hw && tor_bridge_present {
+        if let Some(pin) = get_flag(args, "--tor-bridge-sha384")
+            .or_else(|| std::env::var("P2P_TOR_BRIDGE_SHA384").ok())
+        {
+            verify_binary_sha384_pin(&tor_bin, &pin, "tor bridge");
+            tor_bridge_verified = true;
+        }
+    }
+
+    // Strict mode authorizes exactly one fresh proof of possession. Do not log
+    // in, consume a PIN attempt or sign when another prerequisite already failed.
+    let (pkcs11_token_present, pkcs11_signing_verified, pkcs11_detail) = if strict_hw {
+        if !prod_env || !memlock_supported || !harden.dumps_suppressed
+            || !tpm2_present || !tor_bridge_verified
+        {
+            (false, false, "prerequisites failed, signing skipped")
+        } else {
+            match open_token_signer(args) {
+                Err(reason) => (false, false, reason),
+                Ok(signer) => {
+                    let mut challenge = [0u8; 48];
+                    getrandom::fill(&mut challenge).unwrap_or_else(|_| fail("OS RNG unavailable"));
+                    match signer.sign(b"ST2027-PKCS11-READINESS-v1", &challenge) {
+                        Ok(_) => (true, true, "verified enrolled ML-DSA-87 signer"),
+                        Err(_) => (true, false, "signing or verification failed"),
+                    }
+                }
+            }
+        }
+    } else {
+        // A diagnostic request must not load a provider or attempt a login.
+        (false, false, "not requested")
+    };
 
     let summary = serde_json::json!({
         "no_lab_surfaces": no_lab_surfaces,
@@ -11519,17 +11767,17 @@ fn cmd_production_check(args: &[String]) {
         "production_env": prod_env,
         "tpm2_present": tpm2_present,
         "pkcs11_token_present": pkcs11_token_present,
-        "pkcs11_serial": pkcs11_serial,
+        "pkcs11_signing_verified": pkcs11_signing_verified,
+        "tor_bridge_verified": tor_bridge_verified,
         "pkcs11_detail": pkcs11_detail,
         "tor_bridge_present": tor_bridge_present,
-        "tor_bridge_path": tor_bin.display().to_string(),
         "accredited_government_ato": false
     });
     println!("{summary}");
 
-    if strict_hw && (!prod_env || !memlock_supported || !tpm2_present || !pkcs11_token_present || !tor_bridge_present) {
+    if strict_hw && !pkcs11_signing_verified {
         fail(&format!(
-            "STRICT HARDWARE REFUSAL: prod_env={prod_env} memlock_supported={memlock_supported} tpm2_present={tpm2_present} pkcs11_token_present={pkcs11_token_present} tor_bridge_present={tor_bridge_present}"
+            "STRICT HARDWARE REFUSAL: prod_env={prod_env} memlock_supported={memlock_supported} tpm2_present={tpm2_present} pkcs11_signing_verified={pkcs11_signing_verified} tor_bridge_verified={tor_bridge_verified}"
         ));
     }
 }
@@ -11544,41 +11792,45 @@ fn cmd_auth_tpm_seal(args: &[String]) {
     let policy = destroyer_core::tpm_nv::TpmPcrPolicy::new("sha256", &pcrs);
     let tools = destroyer_core::tpm_nv::ToolPaths::from_env();
 
-    let mut seed = [0u8; 32];
-    let in_seed_opt = get_flag(args, "--in-seed-file").or_else(|| get_flag(args, "--seed-file"));
-    if let Some(seed_file) = in_seed_opt {
-        let (guard, _) = load_key_material(&["--key-file".to_string(), seed_file.clone()]);
-        seed.copy_from_slice(guard.as_bytes());
-        // 3-pass overwrite + unlink of temporary plaintext seed file (SSD wear leveling limitations apply)
-        let _ = destroyer_core::purge::purge_file(&seed_file);
-    } else if let Some(hex) = get_flag(args, "--seed-hex") {
-        let bytes = decode_hex(&hex).unwrap_or_else(|e| fail(e));
-        if bytes.len() != 32 {
-            fail("seed must be 32 bytes");
-        }
-        seed.copy_from_slice(&bytes);
-    } else if has_flag(args, "--seed-stdin") {
-        let mut s = String::new();
-        std::io::stdin()
-            .read_to_string(&mut s)
-            .unwrap_or_else(|_| fail("stdin read failed"));
-        let bytes = decode_hex(s.trim()).unwrap_or_else(|e| fail(e));
-        if bytes.len() != 32 {
-            fail("seed must be 32 bytes");
-        }
-        seed.copy_from_slice(&bytes);
-    } else {
-        fail("one of --in-seed-file, --seed-file, --seed-hex, or --seed-stdin is required");
+    if !os_hardening::harden_process(true).dumps_suppressed {
+        fail("cannot suppress crash dumps during sealing");
     }
-
-    destroyer_core::tpm_nv::seal_seed_to_pcrs(&seed, &policy, &out_priv, &out_pub, &owner, &tools)
-        .unwrap_or_else(|e| fail(&format!("TPM sealing failed: {}", e.describe())));
-
-    seed.zeroize();
-    println!(
-        "auth-tpm-seal SUCCESS: ML-DSA-87 seed sealed to TPM 2.0 silicon bound to PCRs {:?}",
-        policy.pcrs
-    );
+    if out_priv == out_pub || [&out_priv, &out_pub].iter().any(|path| std::fs::symlink_metadata(path).is_ok()) {
+        fail("TPM sealing requires two fresh output paths");
+    }
+    let sources = args.iter().filter(|a| matches!(a.as_str(), "--in-seed-file" | "--seed-file" | "--seed-stdin")).count();
+    if sources != 1 {
+        fail("supply exactly one protected seed file or --seed-stdin");
+    }
+    let from_stdin = has_flag(args, "--seed-stdin");
+    let seed = if from_stdin {
+        let mut text = Zeroizing::new(String::with_capacity(67));
+        let size = Read::take(std::io::stdin(), 67).read_to_string(&mut text)
+            .unwrap_or_else(|_| fail("seed input unreadable"));
+        if size > 66 || text.trim().len() != 64 {
+            fail("invalid seed input length");
+        }
+        LockedKey32::from_hex(&text).unwrap_or_else(|_| fail("invalid seed encoding"))
+    } else {
+        if policy::is_production_env() || policy::hardware_required() {
+            fail("strict mode refuses seed files");
+        }
+        let path = get_flag(args, "--in-seed-file").or_else(|| get_flag(args, "--seed-file"))
+            .unwrap_or_else(|| fail("missing seed path"));
+        keystore::read_key_file(&path).unwrap_or_else(|_| fail("private seed file required"))
+    };
+    seed.require_locked().unwrap_or_else(|e| fail(e));
+    let result = destroyer_core::tpm_nv::seal_seed_to_pcrs(seed.as_bytes(), &policy, &out_priv, &out_pub, &owner, &tools)
+        .and_then(|_| destroyer_core::tpm_nv::unseal_seed_from_pcrs(&out_priv, &out_pub, &policy, &owner, &tools));
+    let verified = result.is_ok_and(|back| back.is_locked() && ct::ct_eq(seed.as_bytes(), back.as_bytes()));
+    drop(seed);
+    if !verified {
+        fail("TPM seal or readback failed, do not use output files");
+    }
+    if !from_stdin {
+        eprintln!("Source seed retained. Secure it under your credential retention policy.");
+    }
+    println!("auth-tpm-seal SUCCESS: PCR-bound readback verified for {:?}", policy.pcrs);
     println!("sealed_priv: {out_priv}");
     println!("sealed_pub:  {out_pub}");
 }
@@ -11612,13 +11864,21 @@ fn cmd_auth_tpm_unseal(args: &[String]) {
 
 fn cmd_hsm_probe(args: &[String]) {
     reject_forbidden_cli(args);
-    let config = destroyer_core::auth::HsmConfig::from_env();
+    let config = destroyer_core::auth::HsmConfig::from_env()
+        .unwrap_or_else(|_| fail("invalid PKCS#11 configuration"));
     match config.resolve_module_path() {
         Ok(path) => {
+            if policy::is_production_env() {
+                println!("HSM Probe: driver pin verified, token and key untested");
+                return;
+            }
             println!("HSM Probe: found driver at {}", path.display());
             println!("Configured device type: {:?}", config.device_type);
         }
         Err(e) => {
+            if policy::is_production_env() {
+                fail("PKCS#11 module unavailable or P2P_PKCS11_SHA384 pin verification failed");
+            }
             println!("HSM Probe: no hardware driver detected: {e}");
             println!(
                 "Standard driver candidate paths searched for {:?}:",
@@ -11774,7 +12034,7 @@ fn cmd_eam_auth_hw(args: &[String]) {
             cfg1.module_path = Some(std::path::PathBuf::from(m));
         }
         cfg1.slot_index = Some(slot1);
-        cfg1.pin = Some(p1.to_string());
+        cfg1.pin = Some(Zeroizing::new(p1.to_string()));
         cfg1.key_label = label1;
 
         let mut cfg2 = destroyer_core::auth::HsmConfig::default();
@@ -11782,7 +12042,7 @@ fn cmd_eam_auth_hw(args: &[String]) {
             cfg2.module_path = Some(std::path::PathBuf::from(m));
         }
         cfg2.slot_index = Some(slot2);
-        cfg2.pin = Some(p2.to_string());
+        cfg2.pin = Some(Zeroizing::new(p2.to_string()));
         cfg2.key_label = label2;
 
         let hsm1 = destroyer_core::auth::HsmSession::open(&cfg1)
@@ -11996,174 +12256,28 @@ fn cmd_eam_verify_hw(args: &[String]) {
     println!("temporal_skew_ms: {}", skew_ms);
 }
 
-fn resolve_explorer_keys_dir(exe: &std::path::Path) -> std::path::PathBuf {
-    for anc in exe.ancestors().take(6) {
-        if anc.join("tor_transport").is_dir() && anc.join("rust_data_plane").is_dir() {
-            return anc.join("keys");
-        }
-    }
-    exe.parent()
-        .map(|p| p.join("keys"))
-        .unwrap_or_else(|| std::path::PathBuf::from("keys"))
-}
-
-fn ensure_dev_tor_chat_keys(exe: &std::path::Path, keys_dir: &std::path::Path) -> Result<(), String> {
-    if policy::is_production_env() {
-        return Err(
-            "P2P_PRODUCTION=1 refuses automatic local key generation; supply hardware custody flags via option [4]."
-                .to_string(),
-        );
-    }
-    std::fs::create_dir_all(keys_dir).map_err(|e| format!("failed to create keys dir: {e}"))?;
-    let psk = keys_dir.join("tor_chat_psk.key");
-    let a_sk = keys_dir.join("tor_alpha.sk");
-    let a_pk = keys_dir.join("tor_alpha.pk");
-    let b_sk = keys_dir.join("tor_bravo.sk");
-    let b_pk = keys_dir.join("tor_bravo.pk");
-    if !psk.is_file() {
-        let st = std::process::Command::new(exe)
-            .args(["keygen", "--out"])
-            .arg(&psk)
-            .status()
-            .map_err(|e| format!("failed to run keygen: {e}"))?;
-        if !st.success() {
-            return Err("keygen failed".to_string());
-        }
-    }
-    if !a_sk.is_file() || !a_pk.is_file() {
-        let st = std::process::Command::new(exe)
-            .args(["auth-keygen", "--out-sk"])
-            .arg(&a_sk)
-            .arg("--out-pk")
-            .arg(&a_pk)
-            .status()
-            .map_err(|e| format!("failed to generate alpha ML-DSA-87 keys: {e}"))?;
-        if !st.success() {
-            return Err("alpha auth-keygen failed".to_string());
-        }
-    }
-    if !b_sk.is_file() || !b_pk.is_file() {
-        let st = std::process::Command::new(exe)
-            .args(["auth-keygen", "--out-sk"])
-            .arg(&b_sk)
-            .arg("--out-pk")
-            .arg(&b_pk)
-            .status()
-            .map_err(|e| format!("failed to generate bravo ML-DSA-87 keys: {e}"))?;
-        if !st.success() {
-            return Err("bravo auth-keygen failed".to_string());
-        }
-    }
-    Ok(())
-}
-
 fn explorer_interactive_launcher() -> ! {
-    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("secure-transmit"));
-    let keys_dir = resolve_explorer_keys_dir(&exe);
+    // Double-clicking an executable cannot provision or authenticate a station.
+    // Keep the menu local and never collect credentials or arbitrary argv.
     loop {
-        println!("==============================================================================");
-        println!("secure-transmit {VERSION} — Post-Quantum Data Plane (Interactive Launcher)");
-        println!("Mode: {} | Keys dir: {}", if policy::is_production_env() { "PRODUCTION (P2P_PRODUCTION=1)" } else { "LAB / WORKSTATION" }, keys_dir.display());
-        println!("==============================================================================");
-        println!("  [1] Default (Press Enter): Run Cryptographic Self-Test + Readiness Check");
-        println!("  [2] Host Tor .onion Chat Responder  (Non-prod dev keys; prints .onion:443)");
-        println!("  [3] Connect Tor .onion Chat Initiator (Connect to responder <addr>.onion:443)");
-        println!("  [4] Run Custom Subcommand / Arguments (e.g. production node/eam/dtn flags)");
-        println!("  [5] View Full CLI Command Reference");
-        println!("  [0] Exit");
-        print!("\nSelect option [1]: ");
-        let _ = std::io::stdout().flush();
-
+        println!("secure-transmit {VERSION} | Local diagnostics only");
+        println!("Use the pinned station launcher for messaging. See docs/native-session-lifecycle.md");
+        println!("[1] Software self-test   [2] Station setup   [0] Exit");
         let mut choice = String::new();
-        if std::io::stdin().read_line(&mut choice).is_err() {
+        if !matches!(std::io::stdin().read_line(&mut choice), Ok(1..)) {
             std::process::exit(0);
         }
-        let sel = choice.trim();
-        match sel {
-            "" | "1" => {
-                println!("\n[*] Running `selftest` and `production-check`...\n");
-                let _ = std::process::Command::new(&exe).arg("selftest").status();
-                let st = std::process::Command::new(&exe).arg("production-check").status();
-                println!("\n[Done: exit code {:?}] Press Enter to return to menu...", st.map(|s| s.code().unwrap_or(0)));
-                let mut pause = String::new();
-                let _ = std::io::stdin().read_line(&mut pause);
+        match choice.trim() {
+            "1" => {
+                cmd_selftest();
+                println!("Software tests completed. Hardware and deployment remain unverified.");
             }
             "2" => {
-                if let Err(e) = ensure_dev_tor_chat_keys(&exe, &keys_dir) {
-                    eprintln!("\nsecure-transmit: FAIL: {e}");
-                } else {
-                    println!("\n[*] Starting Tor .onion Chat Responder using dev keys in {}", keys_dir.display());
-                    println!("[*] Wait for `<56-char>.onion:443`, then run Option [3] in a second window to chat.\n");
-                    let _ = std::process::Command::new(&exe)
-                        .args(["node", "--role", "responder", "--tor", "--psk-file"])
-                        .arg(keys_dir.join("tor_chat_psk.key"))
-                        .arg("--auth-sk-file")
-                        .arg(keys_dir.join("tor_alpha.sk"))
-                        .arg("--peer-auth-pk-file")
-                        .arg(keys_dir.join("tor_bravo.pk"))
-                        .args(["--require-mutual-auth", "--quantum", "496", "--interval-ms", "50"])
-                        .status();
-                }
-                println!("\nPress Enter to return to menu...");
-                let mut pause = String::new();
-                let _ = std::io::stdin().read_line(&mut pause);
+                println!("Use scripts/start_station.ps1 with separate enrolled identities.");
+                println!("For development only, use -DeveloperSoftware with disposable credentials.");
             }
-            "3" => {
-                if let Err(e) = ensure_dev_tor_chat_keys(&exe, &keys_dir) {
-                    eprintln!("\nsecure-transmit: FAIL: {e}");
-                } else {
-                    print!("Enter target .onion address (e.g. abc...xyz.onion or abc...xyz.onion:443): ");
-                    let _ = std::io::stdout().flush();
-                    let mut addr = String::new();
-                    let _ = std::io::stdin().read_line(&mut addr);
-                    let mut target = addr.trim().to_string();
-                    if !target.is_empty() && !target.contains(':') {
-                        target.push_str(":443");
-                    }
-                    if target.is_empty() {
-                        eprintln!("Aborted: no .onion address entered.");
-                    } else {
-                        println!("\n[*] Connecting over Tor v3 to {target}...\n");
-                        let _ = std::process::Command::new(&exe)
-                            .args(["node", "--role", "initiator", "--tor", "--to", &target, "--psk-file"])
-                            .arg(keys_dir.join("tor_chat_psk.key"))
-                            .arg("--auth-sk-file")
-                            .arg(keys_dir.join("tor_bravo.sk"))
-                            .arg("--peer-auth-pk-file")
-                            .arg(keys_dir.join("tor_alpha.pk"))
-                            .args(["--require-mutual-auth", "--quantum", "496", "--interval-ms", "50"])
-                            .status();
-                    }
-                }
-                println!("\nPress Enter to return to menu...");
-                let mut pause = String::new();
-                let _ = std::io::stdin().read_line(&mut pause);
-            }
-            "4" => {
-                print!("Enter subcommand + arguments (e.g. node --help): ");
-                let _ = std::io::stdout().flush();
-                let mut line = String::new();
-                let _ = std::io::stdin().read_line(&mut line);
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.is_empty() {
-                    println!("No command entered.");
-                } else {
-                    let _ = std::process::Command::new(&exe).args(&parts).status();
-                }
-                println!("\nPress Enter to return to menu...");
-                let mut pause = String::new();
-                let _ = std::io::stdin().read_line(&mut pause);
-            }
-            "5" => {
-                let _ = std::process::Command::new(&exe).arg("--help").status();
-                println!("\nPress Enter to return to menu...");
-                let mut pause = String::new();
-                let _ = std::io::stdin().read_line(&mut pause);
-            }
-            "0" | "q" | "quit" | "exit" => std::process::exit(0),
-            other => {
-                eprintln!("\nUnrecognized option: {other}\n");
-            }
+            "" | "0" | "q" | "quit" | "exit" => std::process::exit(0),
+            _ => eprintln!("Choose 1, 2 or 0."),
         }
     }
 }
@@ -12176,11 +12290,26 @@ fn main() {
         }
         usage_with_pause(false);
     }
+    if args[2..].iter().any(|s| s.starts_with("--production=") || s.starts_with("--strict-hardware=") || s.starts_with("--developer-session=")) {
+        fail("use --production and --strict-hardware as standalone flags, likewise --developer-session");
+    }
     if !matches!(args[1].as_str(), "-h" | "--help" | "help") {
-        if has_flag(&args[2..], "--production") {
+        let session = matches!(args[1].as_str(), "node" | "channel" | "terminal" | "kex-listen" | "kex-connect");
+        if has_flag(&args[2..], "--production") || (session && (has_flag(&args[2..], "--strict-hardware")
+            || policy::hardware_required())) {
             std::env::set_var("P2P_PRODUCTION", "1");
         }
         reject_forbidden_cli(&args[2..]);
+        if has_flag(&args[2..], "--developer-session") {
+            validate_developer_session(&args[1], &args[2..]);
+        }
+        if policy::is_production_env() {
+            match args[1].as_str() {
+                "kex-listen" | "kex-connect" => fail("production refuses export of session keys, use node"),
+                "node" | "terminal" | "channel" => validate_production_session(&args[1], &args[2..]),
+                _ => {}
+            }
+        }
     }
     match args[1].as_str() {
         "keygen" => cmd_keygen(&args[2..]),

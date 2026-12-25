@@ -365,6 +365,28 @@ class CMTLaboratorySubmittalPackager:
         self._log(f"[PASS] Successfully generated sealed submittal tarball: {tar_path} ({tar_size:,} B)")
         return tar_path
 
+    @staticmethod
+    def _archive_matches(path: Path, checked: Dict[str, bytes]) -> bool:
+        """Require every verified member exactly once without extracting to disk."""
+        if path.is_symlink() or not path.is_file():
+            return False
+        remaining = set(checked)
+        try:
+            with tarfile.open(path, mode="r|gz") as archive:
+                for member in archive:
+                    if member.name not in remaining or not member.isfile() or member.issparse():
+                        return False
+                    remaining.remove(member.name)
+                    expected = checked[member.name]
+                    if member.size != len(expected):
+                        return False
+                    stream = archive.extractfile(member)
+                    if stream is None or stream.read(member.size) != expected:
+                        return False
+            return not remaining
+        except (tarfile.TarError, OSError, ValueError, EOFError):
+            return False
+
     def verify_submittal_packet(self) -> bool:
         """Independently audit and verify all signatures, hashes, and files in the submittal packet."""
         self._log("=" * 80)
@@ -376,7 +398,7 @@ class CMTLaboratorySubmittalPackager:
         pub_path = self.output_dir / "cmt_laboratory_submission_manifest.json.mldsa87.pub"
         tar_path = self.output_dir / "cmt_lab_submission_packet.tar.gz"
 
-        if not (manifest_path.exists() and sig_path.exists() and pub_path.exists()):
+        if any(p.is_symlink() or not p.is_file() for p in (manifest_path, sig_path, pub_path)):
             self._log("[FAIL] Master submittal manifest or signature sidecars missing!")
             return False
 
@@ -399,55 +421,57 @@ class CMTLaboratorySubmittalPackager:
             self._log(f"[FAIL] Master manifest JSON corrupted: {e}")
             return False
 
-        # 3. Verify Every Enclosed Artifact
-        artifacts = data.get("artifacts", [])
-        self._log(f"Auditing {len(artifacts)} enclosed submittal artifacts against SHA-384/SHA-512 & signatures...")
-
-        all_ok = True
-        for a in artifacts:
-            rel = a["relative_path"]
-            fpath = self.repo_root / rel
-            if not fpath.exists():
-                self._log(f"  [FAIL] Artifact missing on disk: {rel}")
-                all_ok = False
-                continue
-
-            content = fpath.read_bytes()
-            h384, h512 = compute_hashes(content)
-
-            if h384 != a["sha384"] or h512 != a["sha512"]:
-                self._log(f"  [FAIL] Hash mismatch for {rel} (expected SHA-384 {a['sha384'][:16]}..., got {h384[:16]}...)")
-                all_ok = False
-                continue
-
-            # Verify sidecar signature if present
-            sig_info = a["cryptographic_signature"]
-            if sig_info["algorithm"] != "N/A":
-                sig_file = self.repo_root / sig_info["signature_file"]
-                pub_file = self.repo_root / sig_info["public_key_file"]
-                if not (sig_file.exists() and pub_file.exists()):
-                    self._log(f"  [FAIL] Signature sidecar missing for {rel}")
-                    all_ok = False
+        # Hash the same bytes we later compare against the archive. A manifest
+        # supplied with its own verification key establishes internal consistency
+        # only. Never use it to select arbitrary files outside the inventory.
+        if not isinstance(data, dict) or data.get("schema_version") != "2027.1.0-CNSA2-MIL":
+            return False
+        artifacts = data.get("artifacts")
+        expected = {item["relative_path"]: item for item in SUBMITTAL_ARTIFACT_DEFS}
+        if not isinstance(artifacts, list) or len(artifacts) != len(expected):
+            return False
+        checked = {manifest_path.name: manifest_bytes, sig_path.name: sig_bytes, pub_path.name: pub_bytes}
+        try:
+            for entry in artifacts:
+                rel = entry["relative_path"]
+                spec = expected.pop(rel)
+                if entry["artifact_id"] != spec["id"]:
+                    return False
+                path = self.repo_root / rel
+                if path.is_symlink() or not path.resolve().is_relative_to(self.repo_root.resolve()):
+                    return False
+                content = path.read_bytes()
+                if len(content) != entry["file_size_bytes"] or compute_hashes(content) != (
+                    entry["sha384"], entry["sha512"]
+                ):
+                    self._log(f"[FAIL] Artifact length or digest mismatch for {rel}")
+                    return False
+                checked[rel] = content
+                sig = entry["cryptographic_signature"]
+                if not spec["has_sig"]:
+                    if sig["algorithm"] != "N/A":
+                        return False
                     continue
+                if sig["algorithm"] != "ML-DSA-87 (FIPS 204)":
+                    return False
+                for field, suffix, size in (("signature_file", ".sig", 4627), ("public_key_file", ".pub", 2592)):
+                    name = rel + ".mldsa87" + suffix
+                    sidecar = self.repo_root / name
+                    if sig[field] != name or sidecar.is_symlink() or sidecar.stat().st_size != size:
+                        return False
+                    checked[name] = sidecar.read_bytes()
+                if not verify_mldsa87_signature(content, checked[sig["signature_file"]], checked[sig["public_key_file"]]):
+                    return False
 
-                sig_valid = verify_mldsa87_signature(content, sig_file.read_bytes(), pub_file.read_bytes())
-                if not sig_valid:
-                    self._log(f"  [FAIL] ML-DSA-87 signature INVALID for {rel}")
-                    all_ok = False
-                    continue
-
-            self._log(f"  [PASS] Verified: {rel} ({len(content):,} B) [SHA-384 + SHA-512 + PQC Sig MATCH]")
-
-        # 4. Check Tarball Existence
-        if tar_path.exists():
-            self._log(f"[PASS] Submittal tarball verified present: {tar_path.name} ({tar_path.stat().st_size:,} B)")
-        else:
-            self._log(f"[WARN] Submittal tarball not present yet (run with --package to generate)")
+            all_ok = not expected and self._archive_matches(tar_path, checked)
+        except (ValueError, TypeError, KeyError, OSError, RuntimeError):
+            self._log("[FAIL] Invalid artifact inventory or unreadable file")
+            return False
 
         self._log("-" * 80)
         if all_ok:
             self._log("[SUCCESS] All 14 submittal artifacts, digests, and ML-DSA-87 signatures verified.")
-            self._log("The submittal packet is packaged for external CMT Laboratory evaluation and AO review.")
+            self._log("Internal consistency only. Signer trust and deployment approval require independent evidence.")
         else:
             self._log("[FAIL] Submittal packet verification FAILED due to errors listed above.")
         self._log("=" * 80)
@@ -466,17 +490,13 @@ def main() -> int:
 
     packager = CMTLaboratorySubmittalPackager(output_dir=out_dir)
 
-    if args.package or (not args.package and not args.verify):
+    if args.package:
         manifest_path, sig_path, pub_path, manifest_data = packager.assemble_and_sign_manifest()
         packager.create_tarball_package(manifest_data)
         ok = packager.verify_submittal_packet()
         return 0 if ok else 1
 
-    if args.verify:
-        ok = packager.verify_submittal_packet()
-        return 0 if ok else 1
-
-    return 0
+    return 0 if packager.verify_submittal_packet() else 1
 
 
 if __name__ == "__main__":

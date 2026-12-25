@@ -18,10 +18,10 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-RUST_BIN = ROOT / "rust_data_plane" / "target" / "release" / (
+RUST_BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "rust_data_plane/target")).resolve() / "release" / (
     "secure-transmit.exe" if sys.platform == "win32" else "secure-transmit"
 )
-TOR_BIN = ROOT / "tor_transport" / "target" / "release" / (
+TOR_BIN = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "tor_transport/target")).resolve() / "release" / (
     "secure-transmit-tor.exe" if sys.platform == "win32" else "secure-transmit-tor"
 )
 
@@ -197,18 +197,12 @@ def test_tor_production_requires_client_auth_v3_fail_closed(tmp_path: Path):
     """In production posture, Tor nodes must refuse launching without ClientAuthV3."""
     env = os.environ.copy()
     env["SECURE_P2P_PRODUCTION"] = "1"
+    env["P2P_TOR_BRIDGE_SHA384"] = "0" * 96
     env.pop("P2P_LAB_MODE", None)
     psk = tmp_path / "psk.hex"
     psk.write_text("33" * 32, encoding="utf-8")
     os.chmod(psk, 0o600)
-    sk = tmp_path / "r.sk"
     pk = tmp_path / "p.pk"
-    subprocess.run(
-        [str(RUST_BIN), "auth-keygen", "--out-sk", str(sk), "--out-pk", str(pk)],
-        check=True,
-        env=_clean_lab_env(),
-        capture_output=True,
-    )
 
     resp = subprocess.run(
         [
@@ -218,7 +212,7 @@ def test_tor_production_requires_client_auth_v3_fail_closed(tmp_path: Path):
             "--tor",
             "--zero-footprint",
             "--psk-file", str(psk),
-            "--auth-sk-file", str(sk),
+            "--auth-pkcs11-label", "offline-test",
             "--peer-auth-pk-file", str(pk),
             "--headless",
         ],
@@ -228,11 +222,7 @@ def test_tor_production_requires_client_auth_v3_fail_closed(tmp_path: Path):
     )
     assert resp.returncode != 0
     err = resp.stderr + resp.stdout
-    assert (
-        "--tor-bridge-sha384" in err
-        or "--onion-client-auth-pk" in err
-        or "plaintext disk --auth-sk-file" in err
-    )
+    assert "--onion-client-auth-pk" in err
 
 
 @pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
@@ -245,14 +235,7 @@ def test_tor_production_requires_bridge_sha384_pin_fail_closed(tmp_path: Path):
     psk = tmp_path / "psk.hex"
     psk.write_text("44" * 32, encoding="utf-8")
     os.chmod(psk, 0o600)
-    sk = tmp_path / "r.sk"
     pk = tmp_path / "p.pk"
-    subprocess.run(
-        [str(RUST_BIN), "auth-keygen", "--out-sk", str(sk), "--out-pk", str(pk)],
-        check=True,
-        env=_clean_lab_env(),
-        capture_output=True,
-    )
     resp = subprocess.run(
         [
             str(RUST_BIN),
@@ -262,7 +245,7 @@ def test_tor_production_requires_bridge_sha384_pin_fail_closed(tmp_path: Path):
             "--zero-footprint",
             "--onion-client-auth-pk", "descriptor:x25519:" + ("A" * 52),
             "--psk-file", str(psk),
-            "--auth-sk-file", str(sk),
+            "--auth-pkcs11-label", "offline-test",
             "--peer-auth-pk-file", str(pk),
             "--headless",
         ],
@@ -274,26 +257,33 @@ def test_tor_production_requires_bridge_sha384_pin_fail_closed(tmp_path: Path):
     assert "--tor-bridge-sha384" in (resp.stderr + resp.stdout)
 
 
-@pytest.mark.skipif(not TOR_BIN.exists(), reason="release secure-transmit-tor binary not built")
-def test_tor_bridge_client_auth_keygen_and_clearnet_refusal(tmp_path: Path):
-    """Verify embedded Arti bridge generates valid ClientAuthV3 keys, refuses overwrites, and refuses clearnet/IP targets."""
-    gen = subprocess.run(
-        [str(TOR_BIN), "--mode", "client-auth-keygen"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert re.search(r"CLIENT_AUTH_PK=descriptor:x25519:[A-Z2-7]{52}", gen.stdout)
-    assert re.search(r"CLIENT_AUTH_SK_HEX=[0-9a-f]{64}", gen.stdout)
+@pytest.fixture
+def bridge_key_dir():
+    # Do not retain disposable authorization keys in pytest's run history.
+    with tempfile.TemporaryDirectory() as folder:
+        yield Path(folder)
 
-    pk_out = tmp_path / "cauth.pk"
-    sk_out = tmp_path / "cauth.sk"
-    subprocess.run(
-        [str(TOR_BIN), "--mode", "client-auth-keygen", "--out-pk", str(pk_out), "--out-sk", str(sk_out)],
-        check=True,
-        capture_output=True,
-        text=True,
+
+@pytest.mark.skipif(not TOR_BIN.exists(), reason="release secure-transmit-tor binary not built")
+def test_tor_bridge_client_auth_keygen_and_clearnet_refusal(bridge_key_dir: Path):
+    """Verify embedded Arti bridge generates valid ClientAuthV3 keys, refuses overwrites, and refuses clearnet/IP targets."""
+    pk_out = bridge_key_dir / "cauth.pk"
+    sk_out = bridge_key_dir / "cauth.sk"
+    command = [str(TOR_BIN), "--mode", "client-auth-keygen"]
+    for args in ([], ["--out-pk", str(pk_out)], ["--out-sk", str(sk_out)],
+                 ["--out-pk", str(pk_out), "--out-sk", str(pk_out)],
+                 ["--out-pk", str(pk_out), "--out-sk", str(sk_out), "--out-sk", str(sk_out)]):
+        rejected = subprocess.run(command + args, capture_output=True, text=True, timeout=15)
+        assert rejected.returncode != 0
+        assert not rejected.stdout
+        assert not re.search(r"[a-fA-F0-9]{64}", rejected.stderr)
+        assert not pk_out.exists() and not sk_out.exists()
+    generated = subprocess.run(
+        command + ["--out-pk", str(pk_out), "--out-sk", str(sk_out)],
+        check=True, capture_output=True, text=True, timeout=15,
     )
+    assert not generated.stdout
+    assert not re.search(r"[a-fA-F0-9]{64}", generated.stderr)
     assert re.search(r"^descriptor:x25519:[A-Z2-7]{52}$", pk_out.read_text(encoding="utf-8").strip())
     assert re.search(r"^[0-9a-f]{64}$", sk_out.read_text(encoding="utf-8").strip())
     overwrite = subprocess.run(
@@ -317,20 +307,16 @@ def test_tor_bridge_client_auth_keygen_and_clearnet_refusal(tmp_path: Path):
     not (RUST_BIN.exists() and TOR_BIN.exists()),
     reason="release binaries not built",
 )
-def test_tor_bridge_bad_sha384_pin_refused_fail_closed(tmp_path: Path):
+def test_tor_bridge_bad_sha384_pin_refused_fail_closed(bridge_key_dir: Path):
     """--tor-bridge-sha384 must verify the exact SHA-384 of secure-transmit-tor before spawning."""
     env = _clean_lab_env()
-    psk_path, i_sk, _i_pk, _r_sk, r_pk = _provision_identity_and_psk(tmp_path, env)
-    gen = subprocess.run(
-        [str(TOR_BIN), "--mode", "client-auth-keygen"],
-        check=True,
-        capture_output=True,
-        text=True,
+    psk_path, i_sk, _i_pk, _r_sk, r_pk = _provision_identity_and_psk(bridge_key_dir, env)
+    cauth_sk = bridge_key_dir / "client_auth.sk"
+    subprocess.run(
+        [str(TOR_BIN), "--mode", "client-auth-keygen", "--out-pk", str(bridge_key_dir / "client_auth.pk"),
+         "--out-sk", str(cauth_sk)],
+        check=True, capture_output=True, text=True, timeout=15,
     )
-    m_sk = re.search(r"CLIENT_AUTH_SK_HEX=([0-9a-f]{64})", gen.stdout)
-    assert m_sk is not None
-    cauth_sk = tmp_path / "client_auth.sk"
-    cauth_sk.write_text(m_sk.group(1), encoding="utf-8")
 
     # Wrong 96-hex SHA-384 pin must fail closed before spawning Tor.
     wrong_pin = "00" * 48
@@ -954,13 +940,13 @@ def test_stream_burst_only_omits_idle_chaff_after_tamaraw_batch(tmp_path: Path):
         assert resp.returncode == 0, joined
         assert "BURST-ONLY-TAMARAW" in joined
 
-        # KEX (M1 padded to multiple of 8 = 8 + M3 padded to multiple of 8 = 16 -> 24 KEX frames)
-        # + 1st batch (Advert + Msg padded to L=8 -> 8 frames) = 32 frames total for 48 active ticks!
-        # Without burst_only, 24 KEX + 48 continuous ticks = 72 frames.
+        # Count both authenticated boundary cells and the full signed advert.
+        # The 24 handshake cells plus three eight-cell batches must still be
+        # shorter than continuous cover (24 handshake + 48 active ticks).
         c2s_lens = [flen for flen, _ in records["c2s"]]
         assert all(flen == 496 for flen in c2s_lens)
         assert len(c2s_lens) % 8 == 0, f"c2s frames not Tamaraw L=8 aligned: {len(c2s_lens)}"
-        assert len(c2s_lens) < 48, f"burst_only failed to suppress idle ticks: total c2s frames={len(c2s_lens)}"
+        assert len(c2s_lens) == 48, f"burst_only failed to suppress idle ticks: total c2s frames={len(c2s_lens)}"
     finally:
         if resp.poll() is None:
             resp.kill()
@@ -2069,10 +2055,8 @@ def test_production_check_cli_enforces_no_lab_and_strict_hardware_fail_closed(tm
             assert lab_res.returncode != 0
 
 
-def test_deploy_production_check_only_succeeds(tmp_path: Path):
-    """Verify scripts/deploy_production.py --check-only passes with P2P_PRODUCTION=1,
-    verifies all critical_modules.hashes entries, and never claims accredited ATO.
-    """
+def test_deployment_refuses_open_acceptance_cases(tmp_path: Path):
+    """The real CLI must block missing evidence and unresolved acceptance cases."""
     import json
 
     env = _clean_lab_env()
@@ -2092,12 +2076,20 @@ def test_deploy_production_check_only_succeeds(tmp_path: Path):
         text=True,
         timeout=60,
     )
-    assert res.returncode == 0, res.stdout + res.stderr
+    assert res.returncode == 1, res.stdout + res.stderr
     assert report_path.is_file()
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    assert report["ready_for_production"] is True
+    if (ROOT / "target/stage9-evidence/original/docs/stage9/results.json").is_file():
+        assert report["acceptance_pending"] == ["V04", "V05", "V08", "V11", "V13", "V15"]
+    else:
+        assert report["acceptance_pending"] is None
+        assert report["errors"] == ["Acceptance evidence could not be verified"]
+    assert report["local_checks_complete"] is False
+    assert report["ready_for_production"] is False
+    assert report["release_authorized"] is False
     assert report["accredited_government_ato"] is False
-    assert report["checks"]["errors"] == 0
+    assert report["checks"]["errors"] == 1
+    assert report["checks"]["passed"] == 0
 
 
 @pytest.mark.skipif(not RUST_BIN.exists(), reason="release secure-transmit binary not built")
@@ -3270,7 +3262,6 @@ def test_stream_interactive_dtn_bp7an1_transfer_and_open(tmp_path: Path):
 
         init_p.stdin.write("/quit\n")
         init_p.stdin.flush()
-        init_p.stdin.close()
         init_out, _ = init_p.communicate(timeout=10)
         assert "[DTN_TRANSFER] Queued BP7AN1" in init_out
 
@@ -3526,6 +3517,7 @@ def test_bp7an2_dual_kem_dual_sig_and_otp(tmp_path: Path):
 
     otp_path = tmp_path / "otp_pad.bin"
     otp_path.write_bytes(os.urandom(4096))
+    otp_path.chmod(0o600)
     payload = b"STRATEGIC-NUCLEAR-AUTH-DIRECTIVE-2027-V2"
     sealed_path = tmp_path / "bundle_v2.bin"
     decoy_path = tmp_path / "decoy_v2.bin"

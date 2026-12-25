@@ -415,8 +415,12 @@ class TripleHybridKEM:
                 mode = KEMProfileMode.MAX_DIVERSITY
             elif env_mode in ("legacy", "legacy_triple"):
                 mode = KEMProfileMode.LEGACY_TRIPLE
-            else:
+            elif env_mode == "cnsa_strict":
                 mode = KEMProfileMode.CNSA_STRICT
+            else:
+                raise TripleKEMError("Unsupported KEM profile")
+        if not isinstance(mode, KEMProfileMode):
+            raise TripleKEMError("Unsupported KEM profile")
         self.mode = mode
         self._mceliece = None
         self._frodo = None
@@ -484,28 +488,24 @@ class TripleHybridKEM:
                     "MAX_DIVERSITY using McEliece-8192128f as code-based leg."
                 )
 
-        # Store algorithm sizes for serialization
-        self._pk_sizes = {
-            'p521': self.p521.pk_size,
-            'mlkem': self.mlkem.pk_size,
-            'mceliece': 1357824,
-            'frodo': 9616,
-            'hqc': 7245
-        }
-        self._sk_sizes = {
-            'p521': self.p521.sk_size,
-            'mlkem': self.mlkem.sk_size,
-            'mceliece': 14120,
-            'frodo': 19888,
-            'hqc': 2289
-        }
-        self._ct_sizes = {
-            'p521': self.p521.ct_size,
-            'mlkem': self.mlkem.ct_size,
-            'mceliece': 208,
-            'frodo': 9720,
-            'hqc': 14421
-        }
+        # Use the selected providers for all three serialized sizes. Never
+        # enable an additional component based on a peer-controlled length.
+        components = {"mlkem": self.mlkem}
+        if self.mode == KEMProfileMode.LEGACY_TRIPLE:
+            components.update(mceliece=self.mceliece, frodo=self.frodo)
+        else:
+            components["p521"] = self.p521
+            if self.mode == KEMProfileMode.MAX_DIVERSITY:
+                components[self._diversity_third] = getattr(self, self._diversity_third)
+        self._pk_sizes = {name: provider.pk_size for name, provider in components.items()}
+        self._sk_sizes = {name: provider.sk_size for name, provider in components.items()}
+        self._ct_sizes = {name: provider.ct_size for name, provider in components.items()}
+
+    def _require_format(self, value, sizes):
+        if len(value) != 8 + sum(sizes.values()):
+            raise KEMVerificationError("profile", "Length does not match the configured KEM profile")
+        if value[:8] != self.version.value.encode("utf-8").ljust(8, bytes(1)):
+            raise KEMVerificationError("version", "Unexpected KEM encoding version")
 
     def keygen(self) -> Tuple[bytes, bytes]:
         """
@@ -544,7 +544,7 @@ class TripleHybridKEM:
             except Exception as e:
                 raise KEMComponentError("ML-KEM-1024", "keygen", str(e))
 
-            if getattr(self, '_diversity_third', 'hqc') == 'hqc' and is_hqc_available():
+            if self._diversity_third == "hqc":
                 try:
                     code_pk, code_sk = self.hqc.keygen()
                 except Exception as e:
@@ -589,11 +589,12 @@ class TripleHybridKEM:
         Returns:
             Tuple of (ciphertext, shared_secret)
         """
+        self._require_format(public_key, self._pk_sizes)
         version_bytes = public_key[:8]
         offset = 8
 
         # Case 1: CNSA_STRICT (P-521: 133B + ML-KEM-1024: 1568B) -> Total 1709 bytes
-        if len(public_key) == 8 + self.p521.pk_size + self.mlkem.pk_size:
+        if self.mode == KEMProfileMode.CNSA_STRICT:
             p521_pk = public_key[offset:offset + self.p521.pk_size]
             offset += self.p521.pk_size
             mlkem_pk = public_key[offset:offset + self.mlkem.pk_size]
@@ -613,7 +614,7 @@ class TripleHybridKEM:
             return ciphertext, hybrid_ss
 
         # Case 2a: MAX_DIVERSITY with HQC-256 (P-521: 133B + ML-KEM-1024: 1568B + HQC-256: 7245B)
-        elif is_hqc_available() and len(public_key) == 8 + self.p521.pk_size + self.mlkem.pk_size + self._pk_sizes['hqc']:
+        elif self._diversity_third == "hqc":
             p521_pk = public_key[offset:offset + self.p521.pk_size]
             offset += self.p521.pk_size
             mlkem_pk = public_key[offset:offset + self.mlkem.pk_size]
@@ -639,7 +640,7 @@ class TripleHybridKEM:
             return ciphertext, hybrid_ss
 
         # Case 2b: MAX_DIVERSITY with McEliece (P-521: 133B + ML-KEM-1024: 1568B + McEliece: 1357824B)
-        elif len(public_key) == 8 + self.p521.pk_size + self.mlkem.pk_size + self._pk_sizes['mceliece']:
+        elif self._diversity_third == "mceliece":
             p521_pk = public_key[offset:offset + self.p521.pk_size]
             offset += self.p521.pk_size
             mlkem_pk = public_key[offset:offset + self.mlkem.pk_size]
@@ -665,7 +666,7 @@ class TripleHybridKEM:
             return ciphertext, hybrid_ss
 
         # Case 3: LEGACY_TRIPLE (ML-KEM + McEliece + Frodo) - strict length validation
-        elif len(public_key) == 8 + self._pk_sizes['mlkem'] + self._pk_sizes['mceliece'] + self._pk_sizes['frodo']:
+        elif self.mode == KEMProfileMode.LEGACY_TRIPLE:
             mlkem_pk = public_key[offset:offset + self._pk_sizes['mlkem']]
             offset += self._pk_sizes['mlkem']
             mceliece_pk = public_key[offset:offset + self._pk_sizes['mceliece']]
@@ -706,16 +707,11 @@ class TripleHybridKEM:
         Returns:
             48-byte shared secret derived from HKDF-SHA384
         """
-        sk_version = secret_key[:8]
-        ct_version = ciphertext[:8]
-        if sk_version != ct_version:
-            raise KEMVerificationError(
-                "version",
-                f"Version mismatch: SK={sk_version}, CT={ct_version}"
-            )
+        self._require_format(secret_key, self._sk_sizes)
+        self._require_format(ciphertext, self._ct_sizes)
 
         # Case 1: CNSA_STRICT (P-521: 133B CT + ML-KEM-1024: 1568B CT) -> Total 1709 bytes CT
-        if len(ciphertext) == 8 + self.p521.ct_size + self.mlkem.ct_size:
+        if self.mode == KEMProfileMode.CNSA_STRICT:
             sk_offset = 8
             p521_sk = secret_key[sk_offset:sk_offset + self.p521.sk_size]
             sk_offset += self.p521.sk_size
@@ -740,7 +736,7 @@ class TripleHybridKEM:
             return hybrid_ss
 
         # Case 2a: MAX_DIVERSITY with HQC-256 (P-521 + ML-KEM-1024 + HQC-256)
-        elif is_hqc_available() and len(ciphertext) == 8 + self.p521.ct_size + self.mlkem.ct_size + self._ct_sizes['hqc']:
+        elif self._diversity_third == "hqc":
             sk_offset = 8
             p521_sk = secret_key[sk_offset:sk_offset + self.p521.sk_size]
             sk_offset += self.p521.sk_size
@@ -773,7 +769,7 @@ class TripleHybridKEM:
             return hybrid_ss
 
         # Case 2b: MAX_DIVERSITY with McEliece (P-521 + ML-KEM-1024 + McEliece)
-        elif len(ciphertext) == 8 + self.p521.ct_size + self.mlkem.ct_size + self._ct_sizes['mceliece']:
+        elif self._diversity_third == "mceliece":
             sk_offset = 8
             p521_sk = secret_key[sk_offset:sk_offset + self.p521.sk_size]
             sk_offset += self.p521.sk_size
@@ -806,7 +802,7 @@ class TripleHybridKEM:
             return hybrid_ss
 
         # Case 3: LEGACY_TRIPLE (ML-KEM + McEliece + Frodo) - strict length validation
-        elif len(public_key) == 8 + self._pk_sizes['mlkem'] + self._pk_sizes['mceliece'] + self._pk_sizes['frodo']:
+        elif self.mode == KEMProfileMode.LEGACY_TRIPLE:
             offset = 8
             mlkem_sk = secret_key[offset:offset + self._sk_sizes['mlkem']]
             offset += self._sk_sizes['mlkem']
@@ -837,6 +833,8 @@ class TripleHybridKEM:
             hybrid_ss = self._derive_triple_key(mlkem_ss, mceliece_ss, frodo_ss)
             logger.info(f"Triple-Hybrid decaps complete: SS={len(hybrid_ss)}")
             return hybrid_ss
+
+        raise KEMVerificationError("profile", "Unsupported KEM profile")
 
     def _derive_cnsa_strict_key(self, ss_first: bytes, ss_second: bytes) -> bytes:
         """Derive shared secret for P-521 + ML-KEM-1024 using HKDF-SHA384 with RFC 5869 domain-separated salt."""
@@ -986,13 +984,13 @@ class TripleHybridKEM:
                         'sk_size': self.mlkem.sk_size,
                         'ct_size': self.mlkem.ct_size
                     },
-                    'hqc': {
-                        'name': 'HQC-256',
+                    self._diversity_third: {
+                        'name': 'HQC-256' if self._diversity_third == 'hqc' else 'McEliece-8192128f',
                         'family': 'Code-based',
-                        'standard': 'NIST Post-Quantum Draft',
-                        'pk_size': self.hqc.pk_size,
-                        'sk_size': self.hqc.sk_size,
-                        'ct_size': self.hqc.ct_size
+                        'standard': 'Additional compatibility component',
+                        'pk_size': self._pk_sizes[self._diversity_third],
+                        'sk_size': self._sk_sizes[self._diversity_third],
+                        'ct_size': self._ct_sizes[self._diversity_third],
                     }
                 },
                 'output_key_size': self.OUTPUT_KEY_SIZE,

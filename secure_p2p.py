@@ -13793,6 +13793,7 @@ class SecureP2PChat:
                              kex_port: int = None, peer_kex_port: int = None,
                              role: str = None) -> bool:
         """Execute SecP384r1MLKEM1024 (P-384 + ML-KEM-1024) authenticated KEX via the Rust engine."""
+        _require_legacy_session_allowed()
         if not NATIVE_BIN.exists():
             raise FileNotFoundError(f"Native binary not found at {NATIVE_BIN}")
 
@@ -13869,13 +13870,8 @@ class SecureP2PChat:
         print(f"{BOLD}{MAGENTA}[{name} OOB SAS] Verification Code: [ {self.sas} ]{RESET}")
         print(f"{DIM}[{name}] Key secured at {self.key_path} (mode 0600){RESET}")
 
-        # Initialize Multi-Layer Defense Pipeline from derived session key
-        # In production mode (P2P_PRODUCTION=1), session keys are held strictly in native memory/file
-        # to prevent non-deterministic immutable bytes retention in CPython.
-        if _production():
-            print(f"{GREEN}[{name} PRODUCTION CONTROL-PLANE] Native key boundary active: session key remains isolated at {self.key_path}.{RESET}")
-            return True
-
+        # Recheck after the potentially long child operation.
+        _require_legacy_session_allowed()
         try:
             from unified_secure_pipeline import create_zero_gap_session
             key_hex = Path(self.key_path).read_text().strip()
@@ -13885,7 +13881,8 @@ class SecureP2PChat:
             )
             print(f"{GREEN}[{name} PIPELINE] Multi-Layer Defense Pipeline Armed (Inner Ratchet + Outer AEAD + Pacing){RESET}")
         except Exception as e:
-            print(f"{YELLOW}[{name} PIPELINE NOTICE] Pipeline fallback notice: {e}{RESET}")
+            print(f"{RED}[{name} ERROR] Inner session setup failed. Refusing channel.{RESET}")
+            return False
 
         return True
 
@@ -13896,6 +13893,7 @@ class SecureP2PChat:
                               channel_port: int = None, peer_channel_port: int = None,
                               role: str = None) -> subprocess.Popen:
         """Launch full-duplex continuous paced enclave link with CSPRNG wire camouflage."""
+        _require_legacy_session_allowed()
         if not NATIVE_BIN.exists():
             raise FileNotFoundError(f"Native binary not found at {NATIVE_BIN}")
 
@@ -14255,6 +14253,12 @@ if not NATIVE_BIN.exists():
     NATIVE_BIN = ROOT / "rust_data_plane" / "target" / "debug" / ("secure-transmit.exe" if os.name == "nt" else "secure-transmit")
 
 
+def _require_legacy_session_allowed() -> None:
+    """Legacy split KEX and channel commands persist the session key."""
+    if _production():
+        raise SecurityError("Production refuses disk-based Python sessions. Use the native node command.")
+
+
 def _native_bin_for_mode(lab: bool = False) -> Path:
     """Select the native binary: strictly release (--no-default-features) in production."""
     exe_name = "secure-transmit.exe" if os.name == "nt" else "secure-transmit"
@@ -14265,6 +14269,15 @@ def _native_bin_for_mode(lab: bool = False) -> Path:
             raise SecurityError(
                 f"PRODUCTION REFUSAL: release binary missing at {release_bin} (refusing debug fallback)."
             )
+        pin = os.environ.get("P2P_NATIVE_SHA384", "").strip().lower()
+        if len(pin) != 96 or not pin.isascii() or release_bin.is_symlink() or not release_bin.is_file():
+            raise SecurityError("Production requires a pinned regular release binary")
+        digest = hashlib.sha384()
+        with release_bin.open("rb") as binary:
+            for block in iter(lambda: binary.read(1024 * 1024), b""):
+                digest.update(block)
+        if not hmac.compare_digest(digest.hexdigest(), pin):
+            raise SecurityError("Production release SHA-384 mismatch")
         return release_bin
     if lab and debug_bin.exists():
         return debug_bin
@@ -14495,6 +14508,7 @@ class TacticalP2PNode:
 
     def negotiate_hybrid_kex(self, timeout_sec: int = 25) -> bool:
         """Step 1: Execute SecP384r1MLKEM1024 (P-384 + ML-KEM-1024) authenticated key exchange."""
+        _require_legacy_session_allowed()
         if not NATIVE_BIN.exists():
             raise FileNotFoundError(f"Native binary not found at {NATIVE_BIN}")
 
@@ -14674,12 +14688,7 @@ class TacticalP2PNode:
         print(f"{BOLD}{MAGENTA}[{self.name} OOB SAS] Verification Code: [ {self.sas} ]{RESET}")
         print(f"{DIM}[{self.name}] Key secured at {self.key_path} (mode 0600){RESET}")
 
-        # In strict native-only production mode, operational keys must NOT be retained in Python memory
-        # to eliminate forensic residue and comply with the native-only key boundary (F-03).
-        if _production():
-            print(f"{GREEN}[{self.name} PRODUCTION CONTROL-PLANE] Native key boundary active: session key remains isolated in native storage at {self.key_path}.{RESET}")
-            return True
-
+        _require_legacy_session_allowed()
         try:
             from unified_secure_pipeline import create_zero_gap_session
             key_hex = Path(self.key_path).read_text().strip()
@@ -14699,7 +14708,8 @@ class TacticalP2PNode:
             print(f"{GREEN}[{self.name} PIPELINE] Multi-Layer Defense Pipeline Armed (Inner Ratchet + Outer AEAD + Pacing){RESET}")
         except Exception as e:
             if _production() or not self.lab_mode:
-                print(f"{RED}[{self.name} ERROR] Multi-Layer defense pipeline failed to arm: {e}. Refusing session (fail-closed).{RESET}")
+                self.mutual_auth_established = False
+                print(f"{RED}[{self.name} ERROR] Inner session setup failed. Refusing channel.{RESET}")
                 return False
             print(f"{YELLOW}[{self.name} PIPELINE NOTICE] Pipeline optional fallback (lab mode only): {e}{RESET}")
 
@@ -14709,6 +14719,7 @@ class TacticalP2PNode:
                               interactive: bool = False, initial_msgs: list = None,
                               auto_reply: str = None, recv_count: int = 0) -> subprocess.Popen:
         """Step 2: Launch full-duplex continuous paced enclave link with CSPRNG wire camouflage."""
+        _require_legacy_session_allowed()
         print(f"\n{BOLD}[{self.name}]{RESET} {CYAN}[PHASE 2] Activating Full-Duplex Hardware-Paced Channel...{RESET}")
         bind_chan = _format_endpoint(self.bind_addr, self.channel_port)
         peer_chan = _format_endpoint(self.peer_addr, self.peer_channel_port)
@@ -17538,7 +17549,7 @@ def main(argv=None) -> int:
             if _production() or not _cli_lab_mode(args):
                 print(f"{RED}[PRODUCTION REFUSAL] Use the explicit production "
                       f"entry point: secure_p2p.py node --role ... --psk-file FILE "
-                      f"--auth-sk-file FILE --peer-auth-pk-file FILE{RESET}")
+                      f"--auth-pkcs11-label LABEL --auth-pk-file FILE --peer-auth-pk-file FILE{RESET}")
                 return 2
 
         lab_mode = _cli_lab_mode(args)
@@ -17602,7 +17613,7 @@ def main(argv=None) -> int:
                 return 2
             if auth_sk_file:
                 print(f"{RED}[PRODUCTION REFUSAL] Plaintext --auth-sk-file / P2P_AUTH_SK_FILE "
-                      f"is forbidden in production (F-01). Use --auth-tpm-sealed or "
+                      f"is forbidden in production (F-01). Use "
                       f"--auth-pkcs11-label / --auth-pkcs11-id.{RESET}")
                 return 2
 
@@ -17705,8 +17716,24 @@ def main(argv=None) -> int:
 
             local_chan = args.channel_port or (9060 if args.role == "responder" else 9061)
             peer_chan = args.peer_channel_port or (9061 if args.role == "responder" else 9060)
+            production_session = _production()
+            if production_session:
+                if auth_tpm_sealed or not (auth_pkcs11_label or auth_pkcs11_id):
+                    print("[PRODUCTION REFUSAL] Sessions require a non-exportable PKCS#11 identity.")
+                    return 2
+                if getattr(args, "msg", None) is not None or getattr(args, "burst_only", False):
+                    print("[PRODUCTION REFUSAL] Use stdin and continuous cover traffic.")
+                    return 2
+                if require_root_ca or node_cert_file or peer_cert_file:
+                    print("[PRODUCTION REFUSAL] Certificate policy cannot be silently ignored. Use the native PKI path.")
+                    return 2
+            try:
+                native_binary = _native_bin_for_mode()
+            except (OSError, SecurityError):
+                print("[PRODUCTION REFUSAL] Verify the installed release and P2P_NATIVE_SHA384.")
+                return 2
             native_cmd = [
-                str(NATIVE_BIN), "node",
+                str(native_binary), "node",
                 "--role", args.role,
                 "--callsign", args.name,
             ]
@@ -17723,7 +17750,9 @@ def main(argv=None) -> int:
                 native_cmd.append("--tor")
             elif transport_arg:
                 native_cmd.extend(["--transport", transport_arg])
-            if zero_footprint:
+            if production_session:
+                native_cmd.append("--production")
+            if zero_footprint or production_session:
                 native_cmd.append("--zero-footprint")
             for attr, flag in (
                 ("tor_port", "--tor-port"),
@@ -17790,8 +17819,8 @@ def main(argv=None) -> int:
                 native_cmd.extend(["--kex-timeout-ms", str(args.kex_timeout_ms)])
             elif args.kex_timeout:
                 native_cmd.extend(["--kex-timeout-ms", str(args.kex_timeout * 1000)])
-            print(f"\n{BOLD}{GREEN}[CANONICAL PRODUCTION PIPELINE] Launching standalone native Rust data plane:{RESET}")
-            print(f"  {CYAN}{' '.join(native_cmd)}{RESET}")
+            # Never echo payloads, paths, bridge configuration or other argv values.
+            print("[SESSION] Starting native transport. Await peer confirmation.")
             return subprocess.call(native_cmd)
 
         run_interactive_terminal(

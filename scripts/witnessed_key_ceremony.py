@@ -28,6 +28,7 @@ import secrets
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 # Add project root to sys.path
 SCRIPT_DIR = Path(__file__).resolve().parent

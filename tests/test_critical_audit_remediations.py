@@ -127,8 +127,8 @@ class TestCriticalAuditRemediations(unittest.TestCase):
                     self.closing = True
 
             loop = asyncio.get_running_loop()
-            writer_alice = asyncio.StreamWriter(MockTransport(reader_bob), None, reader_alice, loop)
-            writer_bob = asyncio.StreamWriter(MockTransport(reader_alice), None, reader_bob, loop)
+            writer_alice = asyncio.StreamWriter(MockTransport(reader_bob), asyncio.StreamReaderProtocol(reader_alice), reader_alice, loop)
+            writer_bob = asyncio.StreamWriter(MockTransport(reader_alice), asyncio.StreamReaderProtocol(reader_bob), reader_bob, loop)
 
             # Concurrently perform handshake
             task_alice = asyncio.create_task(

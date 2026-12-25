@@ -65,18 +65,16 @@ def probe_hardware_and_environment():
 
     # 1. Native Rust Data Plane
     native_bin = ROOT / "rust_data_plane" / "target" / "release" / ("secure-transmit.exe" if os.name == "nt" else "secure-transmit")
-    if not native_bin.exists():
-        native_bin = ROOT / "rust_data_plane" / "target" / "debug" / ("secure-transmit.exe" if os.name == "nt" else "secure-transmit")
-    rust_ok = native_bin.exists()
-    status_rust = f"{GREEN}[ACTIVE]{RESET} {native_bin.name}" if rust_ok else f"{RED}[ABSENT]{RESET} Run `cargo build` in rust_data_plane/"
+    rust_ok = native_bin.is_file()
+    status_rust = (f"{GREEN}[RELEASE FILE PRESENT, UNVERIFIED]{RESET} {native_bin.name}"
+                   if rust_ok else f"{RED}[ABSENT]{RESET} Release client missing")
     print(f"  • Native Rust Data Plane   : {status_rust}")
 
     # 2. Standalone Out-of-Process Native Verifier (Blocker B-03)
     verifier_bin = ROOT / "rust_data_plane" / "target" / "release" / ("verify-binaries.exe" if os.name == "nt" else "verify-binaries")
-    if not verifier_bin.exists():
-        verifier_bin = ROOT / "rust_data_plane" / "target" / "debug" / ("verify-binaries.exe" if os.name == "nt" else "verify-binaries")
-    verifier_ok = verifier_bin.exists()
-    status_verifier = f"{GREEN}[ACTIVE]{RESET} Standalone Out-of-Process Rust Verifier ({verifier_bin.name})" if verifier_ok else f"{YELLOW}[BUILD PENDING]{RESET}"
+    verifier_ok = verifier_bin.is_file()
+    status_verifier = (f"{GREEN}[RELEASE FILE PRESENT, UNVERIFIED]{RESET} {verifier_bin.name}"
+                       if verifier_ok else f"{YELLOW}[ABSENT]{RESET}")
     print(f"  • Native Binary Verifier   : {status_verifier}")
 
     # 3. LibOQS Post-Quantum Library
@@ -146,20 +144,26 @@ def launch_web_console():
     subprocess.run(cmd)
 
 
+def _run_station(command, *, cwd=None):
+    result = subprocess.run(command, cwd=cwd)
+    if result.returncode:
+        raise SystemExit(result.returncode)
+
+
 def launch_tactical_node(role: str = "interactive"):
     """Launch the P2P Terminal Node."""
     print(f"\n{BOLD}{CYAN}[COMMAND] Launching P2P Terminal Node ({role})...{RESET}")
     cmd = [sys.executable, str(ROOT / "secure_p2p.py")]
     if role and role != "interactive":
         cmd.append(role)
-    subprocess.run(cmd)
+    _run_station(cmd)
 
 
 def launch_interactive_chat():
     """Launch the Operations Suite with the Multi-Layer Defense Pipeline."""
-    print(f"\n{BOLD}{CYAN}[COMMAND] Launching Tactical Operations Node (NORAD Alpha DEFCON-1 Mode)...{RESET}")
+    print(f"\n{BOLD}{CYAN}[COMMAND] Launching Alpha on loopback (Tor disabled)...{RESET}")
     cmd = [sys.executable, str(ROOT / "secure_p2p.py"), "alpha"]
-    subprocess.run(cmd)
+    _run_station(cmd)
 
 
 
@@ -458,52 +462,12 @@ def run_multi_assumption_pqc_kex_drill():
 
 
 def launch_dual_tactical_terminals():
-    """Spawn dual tactical military terminals in separate console windows."""
-    print(f"\n{BOLD}{CYAN}[COMMAND] Spawning Dual Military Tactical P2P Terminals (NORAD Alpha & Pentagon Bravo)...{RESET}")
-    if sys.platform == "win32":
-        launcher_bat = ROOT / "launch_tactical_terminals.bat"
-        if launcher_bat.exists():
-            # AUDITED (B603): list-form argv with cmd.exe, zero shell=True
-            subprocess.run(["cmd.exe", "/c", str(launcher_bat)])
-            return
-    # Cross-platform fallback: spawn two processes
-    if os.name == "nt":
-        key_dir = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "ST2027" / "keys"
-    else:
-        key_dir = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "ST2027" / "keys"
-    key_dir.mkdir(parents=True, exist_ok=True)
-    psk_file = key_dir / "tactical_station.psk"
-    if not psk_file.exists():
-        psk_file.write_text(secrets.token_hex(32) + "\n", encoding="utf-8")
-        if os.name != "nt":
-            try:
-                os.chmod(psk_file, 0o600)
-            except OSError:
-                pass
-    psk_path = str(psk_file)
-    from paced_socket_wrapper import NATIVE_BIN
-    alpha_sk = key_dir / "norad_alpha.sk"
-    alpha_pk = key_dir / "norad_alpha.pk"
-    bravo_sk = key_dir / "pentagon_bravo.sk"
-    bravo_pk = key_dir / "pentagon_bravo.pk"
-    if not (alpha_sk.exists() and alpha_pk.exists()):
-        subprocess.run([str(NATIVE_BIN), "auth-keygen", "--out-sk", str(alpha_sk), "--out-pk", str(alpha_pk)], check=True)
-    if not (bravo_sk.exists() and bravo_pk.exists()):
-        subprocess.run([str(NATIVE_BIN), "auth-keygen", "--out-sk", str(bravo_sk), "--out-pk", str(bravo_pk)], check=True)
-
-    print(f"{YELLOW}Spawning Terminal 1 (NORAD Alpha with ML-DSA-87 mutual auth)...{RESET}")
-    subprocess.Popen([sys.executable, str(ROOT / "secure_p2p.py"), "node",
-                      "--role", "responder", "--bind", "127.0.0.1", "--peer", "127.0.0.1",
-                      "--name", "NORAD_ALPHA", "--psk-file", psk_path,
-                      "--auth-sk-file", str(alpha_sk), "--peer-auth-pk-file", str(bravo_pk),
-                      "--require-mutual-auth"])
-    time.sleep(1.5)
-    print(f"{YELLOW}Spawning Terminal 2 (Pentagon Bravo with ML-DSA-87 mutual auth)...{RESET}")
-    subprocess.Popen([sys.executable, str(ROOT / "secure_p2p.py"), "node",
-                      "--role", "initiator", "--bind", "127.0.0.1", "--peer", "127.0.0.1",
-                      "--name", "PENTAGON_BRAVO", "--psk-file", psk_path,
-                      "--auth-sk-file", str(bravo_sk), "--peer-auth-pk-file", str(alpha_pk),
-                      "--require-mutual-auth"])
+    """Use only the paired launcher with both station preflights."""
+    launcher = ROOT / "launch_tactical_terminals.bat"
+    if sys.platform != "win32" or not launcher.is_file():
+        raise SystemExit("Paired Windows launcher unavailable. No stations started.")
+    shell = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+    _run_station([str(shell), "/d", "/c", launcher.name], cwd=ROOT)
 
 
 def inspect_tpm_quote():
@@ -763,12 +727,10 @@ def main():
     if (
         args.mode in _operational_modes
         and os.environ.get("P2P_LAB_MODE") != "1"
-        and "pytest" not in sys.modules
-        and not os.environ.get("PYTEST_CURRENT_TEST")
     ):
         import production_gate
         production_gate.arm_production_gate("destroyer_cli_default")
-        os.environ.setdefault("P2P_DATA_PLANE", "rust")
+        os.environ["P2P_DATA_PLANE"] = "rust"
 
     _drill_modes = {"drill", "cjadc2", "sel4", "pqc", "kex"}
     if args.mode in _drill_modes and _refuse_drill_in_production(args.mode):

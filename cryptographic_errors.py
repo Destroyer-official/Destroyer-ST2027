@@ -689,7 +689,7 @@ class SecureExceptionHandler:
                     self.error_reporter.log_security_event(event)
             except Exception:
                 # Logging must not mask or override original exception handling
-                logger.debug("Ignored exception: " + str(Exception))
+                logging.getLogger(__name__).debug("Security event logging failed")
 
             # Developer debug mode: re-raise the original exception (preserve original traceback).
             # Controlled by environment variable ENHANCED_FALCON_DEBUG=1 (DEV USE ONLY).

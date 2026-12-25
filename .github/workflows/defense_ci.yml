@@ -10,6 +10,19 @@ permissions:
   contents: read
 
 jobs:
+  tor-offline-tests:
+    # Report offline regressions even when the separate release audit blocks.
+    name: Tor bridge offline tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - run: cargo fetch --locked --manifest-path tor_transport/Cargo.toml
+      - run: cargo test --locked --offline --manifest-path tor_transport/Cargo.toml
+
   defense-hardening-verification:
     name: CNSA 2.0 Hardening & Reproducible Build Attestation
     runs-on: ubuntu-latest
@@ -114,7 +127,7 @@ jobs:
           cargo install --locked cargo-deny --version 0.22.1
           cargo install --locked cargo-audit
           (cd rust_data_plane && cargo deny check)
-          (cd tor_transport && cargo deny check)
+          (cd tor_transport && cargo deny --locked check)
           cargo deny --manifest-path ts_rt/Cargo.toml check
           cargo deny --manifest-path sel4_mils_appliance/Cargo.toml check
           cargo audit --db /tmp/cargo-audit-db --file rust_data_plane/Cargo.lock
@@ -129,7 +142,7 @@ jobs:
           cargo clippy --manifest-path tor_transport/Cargo.toml --all-targets -- -D warnings
           cargo test --manifest-path rust_data_plane/Cargo.toml --no-default-features
           cargo test --manifest-path rust_data_plane/Cargo.toml --features python-ffi
-          cargo test --manifest-path tor_transport/Cargo.toml
+          cargo test --locked --manifest-path tor_transport/Cargo.toml
           cargo test --manifest-path ts_rt/Cargo.toml
           cargo test --manifest-path sel4_mils_appliance/Cargo.toml
           python sel4_mils_appliance/validate_mils.py --strict
@@ -139,14 +152,16 @@ jobs:
         # memlock probe locks, and a live UDP loopback round-trips through
         # the LockedKey32 key path. Fail-closed on any step.
         run: |
-          cargo build --release --no-default-features --manifest-path rust_data_plane/Cargo.toml
-          cargo build --release --manifest-path tor_transport/Cargo.toml
+          cargo build --locked --release --no-default-features --manifest-path rust_data_plane/Cargo.toml
+          cargo build --locked --release --manifest-path tor_transport/Cargo.toml
           BIN=rust_data_plane/target/release/secure-transmit
           test -x "$BIN"
           "$BIN" selftest
-          "$BIN" production-check | tee /tmp/prod_check.json
-          grep -q '"tor_bridge_present":true' /tmp/prod_check.json
-          rm -f /tmp/prod_check.json
+          umask 077
+          SH_DIR=$(mktemp -d)
+          trap 'rm -rf -- "$SH_DIR"' EXIT
+          "$BIN" production-check | tee "$SH_DIR/prod_check.json"
+          grep -q '"tor_bridge_present":true' "$SH_DIR/prod_check.json"
           sudo apt-get update -qq
           sudo apt-get install -y -qq softhsm2
           SOFTHSM_SO=$(find /usr/lib /usr/lib64 -name "libsofthsm2.so" 2>/dev/null | head -n1 || true)
@@ -154,23 +169,25 @@ jobs:
             echo "FAIL: libsofthsm2.so not found after softhsm2 install" >&2
             exit 1
           fi
-          SH_DIR=$(mktemp -d)
-          printf "directories.tokendir = %s\nobjectstore.backend = file\nlog.level = ERROR\n" "$SH_DIR" > "$SH_DIR/softhsm2.conf"
+          mkdir "$SH_DIR/tokens"
+          printf "directories.tokendir = %s\nobjectstore.backend = file\nlog.level = ERROR\n" "$SH_DIR/tokens" > "$SH_DIR/softhsm2.conf"
           SOFTHSM2_CONF="$SH_DIR/softhsm2.conf" softhsm2-util --init-token --free --label "ST2027-CI" --pin 1234 --so-pin 12345678
-          SOFTHSM2_CONF="$SH_DIR/softhsm2.conf" P2P_PKCS11_MODULE="$SOFTHSM_SO" P2P_PKCS11_DEVICE="softhsm" P2P_PKCS11_LABEL="ST2027-CI" P2P_PKCS11_PIN="1234" "$BIN" production-check | tee /tmp/prod_hsm.json
-          grep -q '"pkcs11_token_present":true' /tmp/prod_hsm.json
-          grep -q '"tor_bridge_present":true' /tmp/prod_hsm.json
-          rm -rf "$SH_DIR" /tmp/prod_hsm.json
-          KEYFILE=$(mktemp); STATE_A=$(mktemp -u); STATE_B=$(mktemp -u)
-          "$BIN" keygen | tr -d '[:space:]' > "$KEYFILE"
-          chmod 600 "$KEYFILE"
-          "$BIN" recv --key-file "$KEYFILE" --state "$STATE_B" --bind 127.0.0.1:18999 --count 1 --timeout-ms 15000 > recv.out 2>&1 &
+          # Enumerate the lab token separately. Diagnostics must never initiate a signing challenge.
+          SOFTHSM2_CONF="$SH_DIR/softhsm2.conf" softhsm2-util --module "$SOFTHSM_SO" --show-slots > "$SH_DIR/slots"
+          grep -Eq '^[[:space:]]*Label:[[:space:]]*ST2027-CI[[:space:]]*$' "$SH_DIR/slots"
+          SOFTHSM2_CONF="$SH_DIR/softhsm2.conf" P2P_PKCS11_MODULE="$SOFTHSM_SO" P2P_PKCS11_DEVICE="softhsm" P2P_PKCS11_LABEL="ST2027-CI" "$BIN" production-check | tee "$SH_DIR/prod_hsm.json"
+          grep -q '"pkcs11_detail":"not requested"' "$SH_DIR/prod_hsm.json"
+          grep -q '"pkcs11_token_present":false' "$SH_DIR/prod_hsm.json"
+          grep -q '"pkcs11_signing_verified":false' "$SH_DIR/prod_hsm.json"
+          grep -q '"tor_bridge_present":true' "$SH_DIR/prod_hsm.json"
+          KEYFILE="$SH_DIR/key"; STATE_A="$SH_DIR/a"; STATE_B="$SH_DIR/b"
+          "$BIN" keygen --out "$KEYFILE"
+          "$BIN" recv --key-file "$KEYFILE" --state "$STATE_B" --bind 127.0.0.1:18999 --count 1 --timeout-ms 15000 > "$SH_DIR/recv.out" 2>&1 &
           RXPID=$!
           sleep 2
           "$BIN" send --key-file "$KEYFILE" --state "$STATE_A" --to 127.0.0.1:18999 --msg "CI-LOOPBACK-PROBE"
           wait $RXPID
-          grep -q "CI-LOOPBACK-PROBE" recv.out
-          rm -f "$KEYFILE" recv.out "$STATE_A" "$STATE_B"
+          grep -q "CI-LOOPBACK-PROBE" "$SH_DIR/recv.out"
 
       - name: Build & Install Native Data-Plane Extension (destroyer_core)
         run: |
@@ -227,6 +244,22 @@ jobs:
           python -m pip install --upgrade pip
           pip install --require-hashes -r requirements.txt
 
+      - name: Build and pin the Linux self-test provider before Python import
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$(mktemp -d "$RUNNER_TEMP/oqs.XXXXXXXX")"
+          pin=5a1a854b0dc9f2141bdc771c555ee60c37950183
+          git clone --no-checkout --depth 1 --branch 0.16.0 https://github.com/open-quantum-safe/liboqs.git "$src"
+          test "$(git -C "$src" rev-parse HEAD)" = "$pin"
+          git -C "$src" checkout --detach "$pin"
+          cmake -S "$src" -B "$src/build" -DBUILD_SHARED_LIBS=ON -DOQS_BUILD_ONLY_LIB=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$src/build" --parallel "$(nproc)"
+          test ! -e liboqs.so && test ! -L liboqs.so || exit 1
+          install -m 0555 "$src/build/lib/liboqs.so" liboqs.so
+          digest="$(sha384sum liboqs.so | cut -d ' ' -f 1)"
+          echo "P2P_OQS_POSIX_SHA384=$digest" >> "$GITHUB_ENV"
+
       - name: CNSA 2.0 Algorithm Purity & Cryptographic Selftests
         run: |
           python -c "from crypto_selftest import ensure_selftests; from cnsa_purity import ensure_purity_cached; ensure_selftests(); ensure_purity_cached(); print('CNSA 2.0 KATs and algorithm purity verified')"
@@ -244,63 +277,15 @@ jobs:
         run: |
           python scripts/sign_boot_config.py --help
 
-      - name: LibOQS version pin check (>=0.16.0, SKIP when native lib absent)
+      - name: Require the verified native liboqs release and version floor
         run: |
-          python -c "
-          import ctypes, json, re, sys
+          python - <<'PY'
           from pathlib import Path
-          MIN=(0,16,0)
-          def parse(v):
-              m=re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', (v or '').strip())
-              return tuple(int(x) for x in m.groups()) if m else None
-          # 1) Try native OQS_version() from any candidate lib (CI-safe: SKIP if absent).
-          cands=[Path('oqs.dll'), Path('liboqs.so'), Path('liboqs.dll'),
-                 Path('/usr/local/lib/liboqs.so'), Path('/usr/lib/liboqs.so'),
-                 Path('/usr/lib/x86_64-linux-gnu/liboqs.so')]
-          ver=None; src=None
-          for c in cands:
-              try:
-                  if c.is_file():
-                      lib=ctypes.CDLL(str(c))
-                      if hasattr(lib, 'OQS_version'):
-                          lib.OQS_version.restype=ctypes.c_char_p
-                          ver=(lib.OQS_version() or b'').decode(errors='replace'); src=str(c)
-                          break
-              except Exception:
-                  continue
-          if ver:
-              got=parse(ver)
-              print(f'liboqs native version via {src}: {ver} (parsed={got}, floor=0.16.0)')
-              if got is None or got < MIN:
-                  print(f'FAIL: liboqs {ver!r} is not an official release >= floor 0.16.0', file=sys.stderr); sys.exit(1)
-              print('PASS: liboqs native version >= 0.16.0'); sys.exit(0)
-          # 2) No native lib on this runner (expected on ubuntu-latest for Windows oqs.dll):
-          #    fall back to SBOM / verifier floor check, else SKIP — never fail when tool missing.
-          try:
-              cdx=json.loads(Path('compliance_reports/cyclonedx_sbom.json').read_text(encoding='utf-8'))
-              for comp in cdx.get('components', []):
-                  if str(comp.get('name','')).lower() in ('oqs','oqs.dll','liboqs'):
-                      v=str(comp.get('version','')); got=parse(v)
-                      print(f'SBOM liboqs pin: {v} (parsed={got}, floor=0.16.0)')
-                      if got is None or got < MIN:
-                          print(f'FAIL: SBOM liboqs pin {v!r} is not an official release >= floor 0.16.0', file=sys.stderr); sys.exit(1)
-                      print('PASS: SBOM liboqs pin >= 0.16.0 (native lib absent on this runner; see docs/liboqs_pin.md)'); sys.exit(0)
-          except SystemExit:
-              raise
-          except Exception as e:
-              print(f'SBOM fallback unavailable ({e}); trying verifier floor')
-          try:
-              from dependency_security_verifier import DependencySecurityVerifier
-              floor=DependencySecurityVerifier().critical_dependencies.get('oqs.dll', {}).get('min_version','0.16.0')
-              got=parse(str(floor))
-              print(f'verifier floor for oqs.dll: {floor}')
-              assert got is not None and got >= MIN, f'verifier floor {floor} < 0.16.0'
-              print('PASS: verifier floor >= 0.16.0 (native lib absent on this runner; SKIP native assert)'); sys.exit(0)
-          except SystemExit:
-              raise
-          except Exception as e:
-              print(f'FAIL: liboqs native lib/pin verification missing or failed ({e})', file=sys.stderr); sys.exit(1)
-          "
+          from liboqs_wrapper import LIBOQS_DLL_PATH, LIBOQS_BELOW_FLOOR, LIBOQS_NATIVE_VERSION
+          if LIBOQS_DLL_PATH != Path("liboqs.so").resolve() or LIBOQS_BELOW_FLOOR or not LIBOQS_NATIVE_VERSION:
+              raise SystemExit("Pinned liboqs provider or release version check failed")
+          print("Verified native liboqs", LIBOQS_NATIVE_VERSION)
+          PY
 
       - name: Set up Rust Toolchain & Fetch Pinned Crates (for Orchestrator Doubles / DudeCT)
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec  # stable

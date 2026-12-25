@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from pathlib import Path
 from typing import Optional, List, Dict, Any
 
 from sel4_microkit_manifest import SeL4MicrokitManifest

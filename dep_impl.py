@@ -679,7 +679,7 @@ def _is_admin():
         try:
             return ctypes.windll.shell32.IsUserAnAdmin() != 0
         except Exception as e:
-            logger.debug(f"IsUserAnAdmin check failed: {e}")
+            dep_logger.debug(f"IsUserAnAdmin check failed: {e}")
             return False
     return False
 
@@ -1131,7 +1131,7 @@ class EnhancedDEP:
                 # Check for Intel CET or ARM Pointer Authentication
                 return True  # Assume modern hardware has some form of CFG support
         except Exception:
-            logger.debug("Ignored exception: " + str(Exception))
+            dep_logger.debug("Optional platform operation failed")
         return False
 
     def _check_python_cfg_compatibility(self) -> bool:
@@ -1486,7 +1486,7 @@ class EnhancedDEP:
                 )
                 return bool(result)
         except Exception:
-            logger.debug("Ignored exception: " + str(Exception))
+            dep_logger.debug("Optional platform operation failed")
         return False
 
     def _try_cfg_with_different_sizes(self) -> bool:
@@ -1510,7 +1510,7 @@ class EnhancedDEP:
                 except Exception:  # nosec: B112
                     continue
         except Exception:
-            logger.debug("Ignored exception: " + str(Exception))
+            dep_logger.debug("Optional platform operation failed")
         return False
 
     def _try_registry_cfg_workaround(self) -> bool:
@@ -1530,9 +1530,9 @@ class EnhancedDEP:
                 dep_logger.debug("Registry CFG workaround applied")
                 return True
             except Exception:
-                logger.debug("Ignored exception: " + str(Exception))
+                dep_logger.debug("Optional platform operation failed")
         except Exception:
-            logger.debug("Ignored exception: " + str(Exception))
+            dep_logger.debug("Optional platform operation failed")
         return False
 
     def _try_process_attribute_cfg(self) -> bool:
@@ -1543,7 +1543,7 @@ class EnhancedDEP:
             dep_logger.debug("Process attribute CFG approach - limited effectiveness for current process")
             return False
         except Exception:
-            logger.debug("Ignored exception: " + str(Exception))
+            dep_logger.debug("Optional platform operation failed")
         return False
 
     def _try_enable_cfg_strict_mode(self) -> bool:
@@ -1562,7 +1562,7 @@ class EnhancedDEP:
                     dep_logger.info("CFG strict mode enabled")
                     return True
         except Exception:
-            logger.debug("Ignored exception: " + str(Exception))
+            dep_logger.debug("Optional platform operation failed")
         return False
 
     def _verify_existing_cfg(self) -> bool:
@@ -1583,7 +1583,7 @@ class EnhancedDEP:
                     dep_logger.info("CFG already enabled on process")
                     return True
         except Exception:
-            logger.debug("Ignored exception: " + str(Exception))
+            dep_logger.debug("Optional platform operation failed")
         return False
 
     def _try_non_admin_cfg_alternatives(self) -> bool:
@@ -1602,7 +1602,7 @@ class EnhancedDEP:
                 dep_logger.info(f"Non-admin CFG alternatives enabled: {alternatives_enabled}")
                 return True
         except Exception:
-            logger.debug("Ignored exception: " + str(Exception))
+            dep_logger.debug("Optional platform operation failed")
         return False
 
     def _try_registry_cfg_configuration(self) -> bool:
@@ -2464,7 +2464,7 @@ class EnhancedDEP:
                             return True
                 except Exception:
                     # GetProcessMitigationPolicy might not be available on all Windows versions
-                    logger.debug("Ignored exception: " + str(Exception))
+                    dep_logger.debug("Optional platform operation failed")
 
             # Try SetProcessDEPPolicy as fallback
             try:
@@ -3235,9 +3235,9 @@ if __name__ == "__main__":
                                     pythoncom.CoInitialize()
                                     com_initialized = True
                                 except Exception as e2:
-                                    logger.debug(f"COM CoInitialize failed: {e2}")
+                                    dep_logger.debug(f"COM CoInitialize failed: {e2}")
                         except ImportError:
-                            logger.debug("Ignored exception: " + str(Exception))
+                            dep_logger.debug("Optional platform operation failed")
 
                         c = wmi.WMI()
                         for os_info in c.Win32_OperatingSystem():
@@ -3251,7 +3251,7 @@ if __name__ == "__main__":
                             try:
                                 pythoncom.CoUninitialize()
                             except Exception as e:
-                                logger.debug(f"COM CoUninitialize failed: {e}")
+                                dep_logger.debug(f"COM CoUninitialize failed: {e}")
 
                     except ImportError:
                         log.debug(

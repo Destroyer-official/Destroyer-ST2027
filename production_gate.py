@@ -20,10 +20,8 @@ in lab/TOFU/classical-permissive modes.
 
 Design (production-grade, fail-closed):
 --------------------------------------
-1. **Canonical truthy set**: ``{'1','true','yes','on'}`` (case-insensitive,
-   whitespace-stripped) for BOTH ``P2P_PRODUCTION`` and
-   ``SECURE_P2P_PRODUCTION``. Any spelling that config.py accepted is
-   accepted here; nothing else is.
+1. **Strict by default for nonempty settings**. Either production switch or
+   P2P_TS_MODE arms the same protections unless explicitly disabled.
 2. **Sticky latch**: once True for the process lifetime, always True.
    Clearing the env after latch is detected, logged CRITICAL, and denied.
    (Mirrors config.py:23-52 but is the *only* latch in the codebase.)
@@ -71,10 +69,7 @@ TRUTHY = frozenset({
 # The two environment variables that request production posture.
 PRODUCTION_VARS = ("P2P_PRODUCTION", "SECURE_P2P_PRODUCTION")
 
-# Additional vars that imply TS / strict posture (subset of production
-# semantics used by several modules; folded into is_production via
-# is_ts_mode callers, NOT auto-promoted here to avoid surprising
-# non-TS deployments).
+# Strict TS deployments must also block Python key and network transit.
 TS_VARS = ("P2P_TS_MODE",)
 
 _lock = threading.Lock()
@@ -85,16 +80,9 @@ _log = logging.getLogger("production_gate")
 _audit = logging.getLogger("audit")
 
 
-def _truthy(name: str) -> bool:
-    val = os.environ.get(name)
-    if val is None:
-        return False
-    return val.strip().lower() in TRUTHY
-
-
 def _wants() -> tuple[bool, str]:
     """Return (wants_production, reason), failing closed on ambiguity."""
-    for var in PRODUCTION_VARS:
+    for var in PRODUCTION_VARS + TS_VARS:
         raw = os.environ.get(var)
         if raw is None:
             continue
@@ -104,12 +92,11 @@ def _wants() -> tuple[bool, str]:
         # Only explicit falsey values select lab mode.
         if norm in ("0", "false", "no", "off", ""):
             continue
-        reason = f"{var}=unrecognized:{norm!r}"
+        reason = f"{var}=unrecognized"
         _log.critical(
-            "production_gate: %s has unrecognized value %r. "
+            "production_gate: %s has unrecognized value. "
             "Treating as PRODUCTION (fail-closed); fix the spelling.",
             var,
-            raw,
         )
         return True, reason
     return False, ""
@@ -152,10 +139,8 @@ def is_production() -> bool:
 
 
 def is_ts_mode() -> bool:
-    """True when sovereign/TS posture is requested OR production is sticky."""
-    if is_production():
-        return True
-    return any(_truthy(v) for v in TS_VARS)
+    """Strict and production deployments share the same sticky latch."""
+    return is_production()
 
 
 def production_reason() -> str:
