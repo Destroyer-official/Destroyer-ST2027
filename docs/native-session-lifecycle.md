@@ -26,6 +26,8 @@ python -Bu tests/live_tor_consoles.py bravo
 
 Run each separately and check its exit code. The first case intentionally leaves the responder without a peer and requires a startup timeout before any active session. Each other case uses a fresh pair, compares authentication strings, checks six synthetic deliveries across two rotations, and asks the named side to close. Require both authenticated closures, zero reported drops, no unexpected sampled sockets and no remaining bridge processes or work directories. Sampling can miss short-lived sockets. The same host controls both identities, so repeat with independent devices before relying on the results.
 
+The monitor checks executable paths and allows only the bridge and the Windows System32 console host as direct children. It rejects any observed socket on the client or console host. Each successful pair requires a sampled established connection to a globally routable unicast address from each bridge. Socket reports contain only station indices, process names, socket states and aggregate results. The script supplies a minimal Windows environment to the native processes. Both stations still run under the same account and can access the same files.
+
 ## What the session protects
 
 The native messaging path combines P-384 and ML-KEM-1024 for key establishment, ML-DSA-87 for identity signatures and a separately provisioned 32-byte pre-shared key. AES-256-GCM protects message frames. This is hybrid cryptography. The presence of algorithms described in [NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final) and [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final) does not validate this protocol or its implementation.

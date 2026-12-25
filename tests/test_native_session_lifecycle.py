@@ -84,9 +84,10 @@ def lab(station_root):
     yield from software_lab(station_root)
 
 
-def software_lab(station_root):
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("P2P_", "SECURE_P2P_", "ST2027_", "CNSA_"))}
+def software_lab(station_root, *, environment=None):
+    source = os.environ if environment is None else environment
+    env = {k: v for k, v in source.items()
+           if not k.upper().startswith(("P2P_", "SECURE_P2P_", "ST2027_", "CNSA_"))}
     for name in ("a", "b", "other"):
         subprocess.run([BIN, "auth-keygen", "--out-sk", name + ".sk", "--out-pk", name + ".pk"],
                        cwd=station_root, env=env, check=True, capture_output=True, timeout=10)
