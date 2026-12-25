@@ -138,6 +138,20 @@ class NativeCustody(unittest.TestCase):
         return subprocess.run([str(BIN), *args], cwd=self.root, capture_output=True,
                               text=True, timeout=60, env={**self.env, **env})
 
+    def test_diagnostic_does_not_attempt_to_open_configured_token(self):
+        fixture = self.root / "unused-bridge"
+        fixture.write_bytes(b"inert fixture")
+        fixture.chmod(0o700)
+        result = self.cli("production-check", "--tor-bridge-bin", str(fixture),
+                          P2P_PKCS11_DEVICE="softhsm",
+                          P2P_PKCS11_LABEL="unavailable-test-token")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertIs(report["tor_bridge_verified"], False)
+        self.assertEqual(report["pkcs11_detail"], "not requested")
+        self.assertIs(report["pkcs11_token_present"], False)
+        self.assertIs(report["pkcs11_signing_verified"], False)
+
     def test_disk_key_refusal_precedes_all_writes(self):
         args = ["auth-keygen", "--out-sk", "seed", "--out-pk", "public"]
         for name in ("P2P_PRODUCTION", "SECURE_P2P_PRODUCTION", "P2P_TS_MODE"):
