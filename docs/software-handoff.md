@@ -118,3 +118,13 @@ Earlier attempts stalled at authentication or failed to observe a second rotatio
 Both retests matched authentication strings and observed public connections from both Tor workers. Both peers authenticated shutdown with zero reported drops. No unexpected sampled sockets, sampling errors, remaining children or bridge directories were observed. The separate nine-second no-peer test refused startup and cleaned up. The earlier paired timeout cleanup failure has not been independently reproduced under the new shared deadline.
 
 Local checks passed for 52 selected release cases, 317 Rust library cases, Clippy on release data-plane targets without default features and 143 integrity records. Sampling cannot establish anonymity or complete cleanup. One shared host cannot establish independent custody. Hardware, signing, recovery and independent acceptance remain outstanding.
+
+## Tor worker environment and failed startup
+
+An offline child fixture reproduced inheritance of synthetic parent settings before the fix. The new test checks that a provider PIN path marker, proxy marker and unrelated application marker stay out of the child. A stalled handshake then closes the pipes and the fixture completes delayed cleanup without reporting an active session. The client uses an absolute executable path at pinning and spawn. See [worker isolation](native-session-lifecycle.md#native-worker-isolation) for limitations.
+
+The Windows release client SHA-256 was `B62E963F144D6C2EA795079813B0290E8A30E576922BFD2CF37415CF8B44CF48`. The bridge SHA-256 was `4227B5E73BC6DE01B23B6832E3989D16E47439B5CAD75BE7A0D44F4EBF941239`. Local checks passed for 53 selected cases, release Clippy without default features, 143 integrity records and the nine-second no-peer timeout.
+
+An initial pair delivered all messages, but the driver stopped after 35 seconds of shutdown with a rotation still pending. Its shutdown result remains unknown. The driver now shares a 180-second watchdog across both clients during shutdown. The native timeouts are unchanged.
+
+Fresh public Tor runs with software identities on one Windows host delivered six synthetic messages each. Alpha requested closure first in one run (confirmed epochs 1 and 3, 1,974 process samples). Bravo requested closure first in the other (confirmed epochs 1 and 2, 1,941 samples). All four exits were zero with authenticated closure. Both workers had public connections in each run. There were no observed client sockets, sampling errors, reported drops, surviving children or residual bridge directories. These are scoped observations. Hardware signing, independent hosts, forced power loss, process isolation and anonymity remain unverified.

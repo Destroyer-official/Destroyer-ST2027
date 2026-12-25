@@ -4896,7 +4896,9 @@ fn build_verified_tor_command_with_bridge(
     quantum: usize,
     override_pt_bridge: Option<&str>,
 ) -> tokio::process::Command {
-    let bridge_bin = find_tor_bridge_binary(args);
+    // A bare filename must not be resolved again through PATH after pinning.
+    let bridge_bin = std::path::absolute(find_tor_bridge_binary(args))
+        .unwrap_or_else(|_| fail("cannot resolve bridge executable path"));
     let bridge_pin_opt = get_flag(args, "--tor-bridge-sha384")
         .or_else(|| std::env::var("P2P_TOR_BRIDGE_SHA384").ok())
         .map(|s| s.trim().to_string())
@@ -4908,6 +4910,22 @@ fn build_verified_tor_command_with_bridge(
         verify_binary_sha384_pin(&bridge_bin, &expected_hex, "tor bridge");
     }
     let mut cmd = tokio::process::Command::new(&bridge_bin);
+    // Keep provider configuration, PIN paths, proxies and unrelated application
+    // credentials in the parent. Forward policy decisions explicitly.
+    cmd.env_clear();
+    #[cfg(windows)]
+    for name in ["SystemRoot", "WINDIR", "USERNAME", "TMP", "TEMP"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
+    #[cfg(unix)]
+    if let Some(tmp) = std::env::var_os("TMPDIR") {
+        cmd.env("TMPDIR", tmp);
+    }
+    if policy::is_production_env() {
+        cmd.arg("--production");
+    }
     cmd.kill_on_drop(true);
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -4918,6 +4936,17 @@ fn build_verified_tor_command_with_bridge(
     }
     apply_pt_bridge_args(args, &mut cmd, override_pt_bridge);
     cmd
+}
+
+async fn finish_stream_worker(mut child: tokio::process::Child) -> Result<(), String> {
+    match tokio::time::timeout(Duration::from_secs(15), child.wait()).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(_)) => Err("Tor bridge shutdown incomplete".into()),
+        _ => {
+            let _ = child.kill().await;
+            Err("Tor bridge shutdown incomplete".into())
+        }
+    }
 }
 
 // Reserve cleanup time within the parent's original connection deadline.
@@ -5851,8 +5880,8 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             Some(tokio::time::Instant::now().checked_add(Duration::from_millis(kex_timeout_ms))
                 .ok_or("invalid startup timeout")?)
         };
+        let mut bridge_child: Option<tokio::process::Child> = None;
         let establish = async {
-            let mut bridge_child: Option<tokio::process::Child> = None;
             let peer_label: String;
             let mut transport: Box<dyn AsyncDuplex> = if is_tor && role == "initiator" {
                 let to = get_flag(args, "--to")
@@ -6017,7 +6046,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                 .await
             };
             let keys = kex_res.map_err(|e| format!("in-stream Noise_XXhfs KEX failed: {e}"))?;
-            Ok::<_, String>((transport, bridge_child, peer_label, keys))
+            Ok::<_, String>((transport, peer_label, keys))
         };
         let wait_for_startup_deadline = async {
             match startup_deadline {
@@ -6026,13 +6055,25 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             }
         };
         tokio::pin!(wait_for_startup_deadline);
-        let (transport, mut bridge_child, peer_label, keys) = tokio::select! {
+        let outcome = tokio::select! {
             biased;
-            _ = tokio::signal::ctrl_c() => return Err("connection cancelled".into()),
-            _ = &mut wait_for_startup_deadline => return Err("stream startup timed out".into()),
-            established = establish => established?,
+            _ = tokio::signal::ctrl_c() => Err("connection cancelled".into()),
+            _ = &mut wait_for_startup_deadline => Err("stream startup timed out".into()),
+            established = establish => established,
         };
         drop(psk);
+        let (transport, peer_label, keys) = match outcome {
+            Ok(session) => session,
+            Err(reason) => {
+                // Dropping the establishment future closes IPC. Give the
+                // connected worker a bounded chance to remove its workdir.
+                drop(signer);
+                if let Some(child) = bridge_child.take() {
+                    finish_stream_worker(child).await.map_err(|e| format!("{reason}: {e}"))?;
+                }
+                return Err(reason);
+            }
+        };
         enforce_strict_memlock_if_required(&keys.frame_key);
         enforce_strict_memlock_if_required(&keys.ratchet_root);
 
@@ -6600,19 +6641,8 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         drop(outbound_docs);
         drop(stdin_rx);
 
-        if let Some(mut child) = bridge_child.take() {
-            // The transport close and the local worker exit are separate
-            // outcomes. Release session keys before waiting for the worker.
-            let exited_cleanly = match tokio::time::timeout(Duration::from_secs(15), child.wait()).await {
-                Ok(Ok(status)) => status.success(),
-                _ => {
-                    let _ = child.kill().await;
-                    false
-                }
-            };
-            if !exited_cleanly {
-                return Err("Tor bridge shutdown incomplete".into());
-            }
+        if let Some(child) = bridge_child.take() {
+            finish_stream_worker(child).await?;
         }
         if let Some(err_msg) = confirm_failure {
             return Err(err_msg);

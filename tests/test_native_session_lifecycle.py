@@ -269,6 +269,58 @@ def test_production_refuses_before_network_or_writes(lab):
         assert "LISTENING" not in result.stdout
 
 
+def test_tor_worker_environment_isolated(lab, station_root):
+    """An offline worker checks isolation and exits after a stalled handshake."""
+    import hashlib
+    import shutil
+
+    compiler = shutil.which("rustc")
+    if not compiler:
+        pytest.skip("requires rustc for the offline child fixture")
+    _, env, work = lab
+    fixture = station_root / "env_check.rs"
+    child = station_root / ("env_check.exe" if os.name == "nt" else "env_check")
+    fixture.write_text("""
+fn main() {
+    for name in ["STATION_PRIVATE_MARKER", "HTTPS_PROXY", "P2P_HSM_PIN_FILE"] {
+        if std::env::var_os(name).is_some() {
+            eprintln!("UNEXPECTED_INHERITANCE");
+            return;
+        }
+    }
+    if std::env::temp_dir().is_dir() {
+        eprintln!("ISOLATED_WORKER");
+    }
+    eprintln!("[CONNECTED]");
+    std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    std::fs::write("worker-finished", b"IPC closed").unwrap();
+}
+""", encoding="utf8")
+    subprocess.run([compiler, str(fixture), "-o", str(child)], check=True, timeout=60)
+    pin = hashlib.sha384(child.read_bytes()).hexdigest()
+    result = subprocess.run(
+        [BIN, "node", "--tor", "--role", "responder", "--zero-footprint",
+         "--require-mutual-auth", "--auth-sk-file", station_root / "a.sk",
+         "--peer-auth-pk-file", station_root / "b.pk", "--psk-file", station_root / "shared",
+         "--tor-bridge-bin", child, "--tor-bridge-sha384", pin,
+         "--onion-client-auth-pk", "descriptor:x25519:" + "A" * 52,
+         "--kex-timeout-ms", "1500", "--headless"],
+        env=dict(env, STATION_PRIVATE_MARKER="test", HTTPS_PROXY="test",
+                 P2P_HSM_PIN_FILE="unused-test-path"),
+        cwd=work, capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode != 0
+    assert "UNEXPECTED_INHERITANCE" not in result.stdout
+    assert "ISOLATED_WORKER" in result.stdout, result.stderr
+    assert "ACTIVE" not in result.stdout
+    assert "AUTHENTICATED_CLOSE" not in result.stdout
+    assert "shutdown incomplete" not in result.stderr
+    marker = work / "worker-finished"
+    assert marker.read_bytes() == b"IPC closed"
+    marker.unlink()
+
+
 def test_stream_interruption_cannot_claim_clean_shutdown(lab):
     a, b = pair(lab[0], "stream")
     a.until("ACTIVE")

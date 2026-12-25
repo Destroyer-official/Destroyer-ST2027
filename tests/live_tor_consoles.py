@@ -233,8 +233,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 print("confirmed fresh epoch", request_rotation(a, b, src))
         stage = "authenticated shutdown"
         (a if "alpha" in sys.argv else b).send("/quit")
+        # A rotation may already be in flight. Allow for the native drain
+        # (120s), close handshake (30s) and worker exit (15s) on both sides.
+        # Use one overall watchdog, never a fresh budget per station.
+        shutdown_deadline = time.monotonic() + 180
         for p in peers:
-            p.proc.wait(timeout=35)
+            p.proc.wait(timeout=max(0, shutdown_deadline - time.monotonic()))
         print("exit codes", [p.proc.returncode for p in peers])
         done.set()
         worker.join(3)

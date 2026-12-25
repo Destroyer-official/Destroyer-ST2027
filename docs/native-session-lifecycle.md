@@ -14,6 +14,12 @@ When the responder quits first, it sends a separate authenticated request and co
 
 For a bounded Tor startup the client reserves up to five seconds of the existing deadline for worker shutdown. The worker timer stops on connection. The client continues to enforce its own deadline through authentication. This does not guarantee cleanup after forced termination, interruption during key exchange or power loss.
 
+## Native worker isolation
+
+The Rust client resolves the bridge executable to an absolute path before checking its digest. It clears inherited environment variables before starting the bridge. On Windows it forwards SystemRoot, WINDIR, USERNAME, TMP and TEMP when available. On Unix it forwards TMPDIR when set. The client passes production and strategic mode explicitly. The worker no longer inherits the caller's proxy, token provider settings, PIN paths or other application variables. Use absolute paths for transport executables and check any external transport dependencies in the target environment.
+
+After the bridge connects, an unsuccessful cookie check, key exchange failure or startup cancellation closes the IPC pipes. The client then waits up to 15 seconds for worker teardown before requesting termination. This cleanup period does not extend the authentication deadline. Forced termination can still leave files. The two processes run as the same account, so environment filtering provides no account or filesystem isolation.
+
 ## Repeat the public Tor exercise
 
 Use a disposable Windows account with Python, pytest and psutil. The script opens two separate console processes on one host using temporary software credentials. It connects to the public Tor network and publishes a temporary service with client authorization. Run it only on an approved network. Normal tests never invoke this script. The default station launcher stays on loopback.
