@@ -103,3 +103,18 @@ A nine-second startup limit with no peer produced the expected worker timeout. N
 Two fresh public Tor pairs completed. Alpha requested closure in the first and Bravo in the second. Each pair matched authentication strings, delivered six messages across two rotations, reported zero drops and authenticated closure on both consoles. All four client exits were zero. Only Tor workers showed sockets across 764 and 1,650 process samples respectively, with zero sampling errors. No surviving children or residual bridge directories were observed before harness cleanup. These observations cannot establish anonymity, complete erasure or independent device security.
 
 Local checks passed for 317 release Rust library tests, 19 Rust bridge tests and 45 selected release CLI and custody checks. Bandit reported zero medium or higher findings across 538 tracked Python files. Both cargo-deny checks passed with warnings. The staged content matched all 143 integrity records. These are scoped checks. Release remains blocked pending the outstanding acceptance evidence and independent review.
+
+## Public Tor retest with coordinated shutdown
+
+Two Windows console processes used synthetic messages, fresh software identities, one Windows account and the public Tor network. The release client SHA-256 was `D9FBDC792A778FC5694405D6F533B4CE84BFAC6BA645165F5232759FA9720D60`. The release bridge SHA-256 was `4227B5E73BC6DE01B23B6832E3989D16E47439B5CAD75BE7A0D44F4EBF941239`. Both were built locally with locked dependencies. These hashes identify this exercise only. The subsequent relocation of a Rust test module was checked with the library suite and Clippy.
+
+Earlier attempts stalled at authentication or failed to observe a second rotation. One interrupted startup left a bridge directory until the disposable parent folder was removed. A later pair delivered all messages but failed to close while a step was unconfirmed. The harness now shares its startup budget across stations and checks both event histories. The responder now requests shutdown and remains available to finish an outstanding rotation before the initiator sends the first authenticated close. Upgrade both peers together.
+
+| First to request exit | Messages delivered | Fresh epochs observed after requests | Process samples | Exit codes |
+| --- | --- | --- | --- | --- |
+| Alpha | 6 of 6 | 1 and 3 | 2,361 | 0 and 0 |
+| Bravo | 6 of 6 | 1 and 3 | 1,638 | 0 and 0 |
+
+Both retests matched authentication strings and observed public connections from both Tor workers. Both peers authenticated shutdown with zero reported drops. No unexpected sampled sockets, sampling errors, remaining children or bridge directories were observed. The separate nine-second no-peer test refused startup and cleaned up. The earlier paired timeout cleanup failure has not been independently reproduced under the new shared deadline.
+
+Local checks passed for 52 selected release cases, 317 Rust library cases, Clippy on release data-plane targets without default features and 143 integrity records. Sampling cannot establish anonymity or complete cleanup. One shared host cannot establish independent custody. Hardware, signing, recovery and independent acceptance remain outstanding.

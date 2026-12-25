@@ -10,6 +10,8 @@ The threshold certificate profile now encodes serials as minimal positive DER in
 
 Upgrade both stations together. The initiator coordinates key rotation in ordered streams. Either operator can still use `/rekey`. When the responder requests a change, it pauses application sends and issues one authenticated, sequenced control cell. The initiator can combine this with an automatic change already underway. An authenticated request by itself never advances the epoch. The existing signed step, peer key checks, confirmation and timeout remain in force. Older clients may reject the new request. There is no fallback to weaker checks. Datagram behavior is unchanged.
 
+When the responder quits first, it sends a separate authenticated request and continues processing any rotation in flight. The initiator drains pending work before sending the first close frame. A request cannot substitute for either authenticated close frame. This change also requires upgrading both peers.
+
 For a bounded Tor startup the client reserves up to five seconds of the existing deadline for worker shutdown. The worker timer stops on connection. The client continues to enforce its own deadline through authentication. This does not guarantee cleanup after forced termination, interruption during key exchange or power loss.
 
 ## Repeat the public Tor exercise
@@ -27,6 +29,8 @@ python -Bu tests/live_tor_consoles.py bravo
 Run each separately and check its exit code. The first case intentionally leaves the responder without a peer and requires a startup timeout before any active session. Each other case uses a fresh pair, compares authentication strings, checks six synthetic deliveries across two rotations, and asks the named side to close. Require both authenticated closures, zero reported drops, no unexpected sampled sockets and no remaining bridge processes or work directories. Sampling can miss short-lived sockets. The same host controls both identities, so repeat with independent devices before relying on the results.
 
 The monitor checks executable paths and allows only the bridge and the Windows System32 console host as direct children. It rejects any observed socket on the client or console host. Each successful pair requires a sampled established connection to a globally routable unicast address from each bridge. Socket reports contain only station indices, process names, socket states and aggregate results. The script supplies a minimal Windows environment to the native processes. Both stations still run under the same account and can access the same files.
+
+The live exercise uses a shared ten-minute startup budget. The second station gets the remaining time less ten seconds for cleanup. The test checks each requested rotation against both histories because automatic rotations can occur between message deliveries. A new matching step and confirmation must exceed both previous epoch numbers.
 
 ## What the session protects
 

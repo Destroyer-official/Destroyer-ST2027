@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     failures += 1
         monitor_finished.set()
 
-    def start(i, addr=None):
+    def start(i, timeout_ms, addr=None):
         wd = root / ("alpha" if i == 0 else "bravo")
         wd.mkdir()
         for source, dest in [
@@ -147,7 +147,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "--tor-bridge-sha384",
             pin,
             "--kex-timeout-ms",
-            "9000" if "timeout" in sys.argv else "300000",
+            str(timeout_ms),
         ]
         if i:
             args += ["--to", addr, "--onion-auth-sk-file", wd / "client"]
@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory() as tmp:
         )
         if "timeout" in sys.argv:
             stage = "startup deadline"
-            a = start(0)
+            a = start(0, 9000)
             a.proc.wait(timeout=25)
             a.reader.join(3)
             assert a.proc.returncode != 0
@@ -203,15 +203,20 @@ with tempfile.TemporaryDirectory() as tmp:
             assert children and not any(c.is_running() for c in children.values())
             print("bounded startup failure and cleanup passed")
             raise SystemExit(0)
-        # Let Rust enforce its 300 s startup and 120 s rotation deadlines.
+        # Publication consumes part of the pair's budget. Give the later
+        # client a shorter timer so its worker can exit before the listener.
         stage = "service publication"
-        a = start(0)
-        addr = a.until("[ONION] ", 315).split("[ONION] ")[1].strip()
+        deadline = time.monotonic() + 600
+        a = start(0, 600000)
+        addr = a.until("[ONION] ", 615).split("[ONION] ")[1].strip()
         assert re.fullmatch(r"[a-z2-7]{56}\.onion:\d+", addr)
         print("published test service")
         stage = "authentication"
-        b = start(1, addr)
-        banners = [p.until("stream: ACTIVE", 315) for p in (b, a)]
+        remaining = int((deadline - time.monotonic() - 10) * 1000)
+        assert remaining >= 9000
+        b = start(1, remaining, addr)
+        banners = [p.until("stream: ACTIVE", max(1, deadline - time.monotonic() + 15))
+                   for p in (b, a)]
         assert all("TOR-ONION-STREAM" in x for x in banners)
         sas = [x.split("sas=")[1].split()[0] for x in banners]
         assert sas[0] and sas[0] == sas[1]
@@ -252,6 +257,14 @@ with tempfile.TemporaryDirectory() as tmp:
                   max(rotations(peers[1], "CONFIRM"), default=0))
         sys.exit(1)
     finally:
+        if stage == "authentication":
+            # Do not immediately kill the other worker during a paired timeout.
+            for p in peers:
+                if p.proc.poll() is None:
+                    try:
+                        p.proc.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        pass
         for p in peers:
             p.close()
         done.set()

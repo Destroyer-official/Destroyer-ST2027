@@ -6082,7 +6082,10 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
         // A request uses the existing authenticated, sequenced rekey cell.
         // Its exact length cannot be confused with a fragment header.
         const REQUEST_ROTATION: &[u8] = b"RK-REQ-1";
+        const REQUEST_CLOSE: &[u8] = b"END-REQ1";
         const _: () = assert!(REQUEST_ROTATION.len() < fragment::FRAGMENT_HEADER_LEN);
+        const _: () = assert!(REQUEST_CLOSE.len() < fragment::FRAGMENT_HEADER_LEN);
+        let mut close_requested = false;
         let mut request_sent = false;
         let mut manual_rekey_queued = false;
         let mut stdin_open = use_stdin;
@@ -6171,14 +6174,24 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                 if quitting && session_ready && outbound_rekeys.is_empty() && inbound_rekey_buffers.is_empty()
                     && inbound_doc_buffers.is_empty() && outbound_msgs.is_empty() && outbound_docs.is_empty()
                     && !manual_rekey_queued && pending_frame_key.is_none() {
-                    let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
-                    let trailing = align_tamaraw_tail(
-                        post_cover_ticks.max(need_window),
-                        wire_cells_emitted,
-                        tamaraw_l,
-                    );
-                    post_cover_remaining = Some(trailing);
-                    stdin_open = false;
+                    // The initiator controls rotation. Let it drain any step
+                    // already in transit before either side enters post-cover.
+                    // A request is never accepted as the authenticated close.
+                    if role == "responder" && !close_received {
+                        if !close_requested {
+                            outbound_rekeys.push_back(REQUEST_CLOSE.to_vec());
+                            close_requested = true;
+                        }
+                    } else {
+                        let need_window = min_session_cells.saturating_sub(wire_cells_emitted);
+                        let trailing = align_tamaraw_tail(
+                            post_cover_ticks.max(need_window),
+                            wire_cells_emitted,
+                            tamaraw_l,
+                        );
+                        post_cover_remaining = Some(trailing);
+                        stdin_open = false;
+                    }
                 }
             }
 
@@ -6508,6 +6521,15 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
                         msgs_received += 1;
                         println!("stream: RECV_DOC seq={seq2} file={} size={} sha384={} saved={saved}",
                             meta.filename, meta.size_bytes, meta.sha384_hex);
+                    } else if ftype == FTYPE_REKEY && pt.as_slice() == REQUEST_CLOSE {
+                        if !session_ready || role != "initiator" || close_requested
+                            || !inbound_rekey_buffers.is_empty() {
+                            confirm_failure = Some("unexpected stream close request".into());
+                            break;
+                        }
+                        close_requested = true;
+                        quitting = true;
+                        stdin_open = false;
                     } else if ftype == FTYPE_REKEY && pt.as_slice() == REQUEST_ROTATION {
                         if !session_ready || role != "initiator" || close_sent || post_cover_remaining.is_some()
                             || !inbound_rekey_buffers.is_empty() {

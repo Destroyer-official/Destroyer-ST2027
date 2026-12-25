@@ -188,6 +188,21 @@ def test_authenticated_lifecycle(lab, transport, terminal):
             assert "AUTHENTICATED_CLOSE" in output
 
 
+def test_responder_quits_while_initiator_sends_rotation(lab):
+    alpha, bravo = pair(lab[0], "stream", terminal=True)
+    for peer in (alpha, bravo):
+        peer.until("stream: ACTIVE")
+    bravo.send("/rekey")
+    bravo.until("Rekey step emitted for Epoch 1")
+    alpha.send("/quit")
+    alpha.until("RATCHET_STEP_RECV epoch=1")
+    bravo.until("RATCHET_CONFIRM_RECV epoch=1")
+    for peer in (alpha, bravo):
+        log = peer.finish()
+        assert "AUTHENTICATED_CLOSE" in log
+        assert "drops=0" in log
+
+
 @pytest.mark.parametrize("both_request", [False, True])
 def test_ordered_stream_responder_request_has_one_coordinator(lab, both_request):
     alpha, bravo = pair(lab[0], "stream", terminal=True)
