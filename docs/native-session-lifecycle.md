@@ -30,9 +30,10 @@ Set `CARGO_TARGET_DIR` to the absolute shared Cargo build directory. Build the r
 python -Bu tests/live_tor_consoles.py timeout
 python -Bu tests/live_tor_consoles.py alpha
 python -Bu tests/live_tor_consoles.py bravo
+python -Bu tests/live_tor_consoles.py alpha --extended
 ```
 
-Run each separately and check its exit code. The first case intentionally leaves the responder without a peer and requires a startup timeout before any active session. Each other case uses a fresh pair, compares authentication strings, checks six synthetic deliveries across two rotations, and asks the named side to close. Require both authenticated closures, zero reported drops, no unexpected sampled sockets and no remaining bridge processes or work directories. Sampling can miss short-lived sockets. The same host controls both identities, so repeat with independent devices before relying on the results.
+Run each separately and check its exit code. The first case intentionally leaves the responder without a peer and requires a startup timeout before any active session. Each other case uses a fresh pair, compares authentication strings and asks the named side to close. Standard runs check six deliveries and two rotation requests. The extended option checks 16 deliveries and seven alternating requests. The driver compares each station's complete received message sequence to detect duplicates, omissions or reordering. Require both authenticated closures, zero reported drops, no unexpected sampled sockets and no remaining bridge processes or work directories. Sampling can miss short-lived sockets. The same host controls both identities, so repeat with independent devices before relying on the results.
 
 The monitor checks executable paths and allows only the bridge and the Windows System32 console host as direct children. It rejects any observed socket on the client or console host. Each successful pair requires a sampled established connection to a globally routable unicast address from each bridge. Socket reports contain only station indices, process names, socket states and aggregate results. The script supplies a minimal Windows environment to the native processes. Both stations still run under the same account and can access the same files.
 

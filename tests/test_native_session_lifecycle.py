@@ -1,7 +1,9 @@
 """Two real CLI processes, ephemeral software identities, no production devices."""
+import errno
 import os
 from pathlib import Path
 import queue
+import secrets
 import socket
 import subprocess
 import tempfile
@@ -135,15 +137,21 @@ def pair(start, transport, wrong=None, terminal=False, udp_args=()):
 
     with ExitStack() as stack:
         endpoints = []
-        for _ in range(32):
-            tcp = stack.enter_context(socket.socket())
-            tcp.bind(("127.0.0.1", 0))
-            udp = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-            try:
-                udp.bind(tcp.getsockname())
-            except OSError:
-                continue
-            endpoints.append(f"127.0.0.1:{udp.getsockname()[1]}")
+        # Windows may allocate consecutive TCP ports inside a large UDP
+        # exclusion range. Spread attempts across unprivileged ports.
+        for port in secrets.SystemRandom().sample(range(16384, 65536), 64):
+            with ExitStack() as attempt:
+                tcp = attempt.enter_context(socket.socket())
+                udp = attempt.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+                try:
+                    tcp.bind(("127.0.0.1", port))
+                    udp.bind(tcp.getsockname())
+                except OSError as exc:
+                    if exc.errno not in (errno.EADDRINUSE, errno.EACCES, 10013, 10048):
+                        raise
+                    continue
+                stack.enter_context(attempt.pop_all())
+            endpoints.append(f"127.0.0.1:{port}")
             if len(endpoints) == 2:
                 break
         assert len(endpoints) == 2

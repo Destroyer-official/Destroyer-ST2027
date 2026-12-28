@@ -14,8 +14,9 @@ import json
 import os
 import re
 import sys
+import tempfile
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -32,8 +33,9 @@ MAX_MIRROR_AGE_DAYS = 30
 def parse_pins() -> list[tuple[str, str]]:
     pins = []
     for fn in PIN_FILES:
-        if not fn.exists():
-            continue
+        if not fn.is_file() or fn.is_symlink():
+            raise RuntimeError("Required pin file unavailable")
+        before = len(pins)
         buf = ""
         for line in fn.read_text(encoding="utf-8").splitlines():
             s = line.strip()
@@ -43,14 +45,41 @@ def parse_pins() -> list[tuple[str, str]]:
                 buf += s[:-1].strip() + " "
                 continue
             buf += s
-            m = re.match(r"([A-Za-z0-9_.\-]+)==([A-Za-z0-9_.\-+]+)", buf)
-            if m:
-                pins.append((m.group(1), m.group(2)))
+            m = re.fullmatch(r"([\w.-]+)==([\w.+-]+)(?:\s+--hash=sha256:[a-fA-F0-9]{64})*", buf, re.ASCII)
+            if not m:
+                raise RuntimeError(f"Unsupported requirement in {fn.name}")
+            pins.append((m.group(1), m.group(2)))
             buf = ""
+        if buf or len(pins) == before:
+            raise RuntimeError(f"Empty or unfinished pin file: {fn.name}")
     seen = {}
     for n, v in pins:
-        seen[n.lower()] = (n, v)
+        canonical = re.sub(r"[-_.]+", "-", n.lower())
+        if canonical in seen:
+            raise RuntimeError(f"Duplicate package pin: {n}")
+        seen[canonical] = (n, v)
     return sorted(seen.values())
+
+
+def _unique(fields):
+    result = {}
+    for name, value in fields:
+        if name in result:
+            raise ValueError("duplicate JSON field")
+        result[name] = value
+    return result
+
+
+def _osv_ids(data):
+    if not isinstance(data, dict) or set(data) - {"vulns"}:
+        raise ValueError("unexpected OSV response")
+    rows = data.get("vulns", [])
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"].strip()
+        for row in rows
+    ):
+        raise ValueError("invalid OSV findings")
+    return [row["id"] for row in rows]
 
 
 def osv_query(name: str, version: str) -> dict:
@@ -61,29 +90,32 @@ def osv_query(name: str, version: str) -> dict:
     ctx = ssl.create_default_context()
     ctx.check_hostname = True
     with urllib.request.urlopen(req, context=ctx, timeout=TIMEOUT) as r:  # nosec B310 - https-only + verified ctx + timeout
-        return json.loads(r.read().decode())
+        data = json.loads(r.read().decode(), object_pairs_hook=_unique)
+        _osv_ids(data)
+        return data
 
 
 def _is_production_posture() -> bool:
     try:
         from production_gate import is_production
         return bool(is_production())
-    except Exception:
-        return False
+    except (ImportError, RuntimeError, ValueError, OSError):
+        return True
 
 
-def _verify_mirror_signature(mirror_file: Path, *, require_signature: bool) -> None:
+def _verify_mirror_signature(mirror_file: Path, raw: bytes, *, require_signature: bool) -> None:
     sig_path = mirror_file.with_name(mirror_file.name + ".mldsa87.sig")
     if not sig_path.exists():
         if require_signature:
             raise RuntimeError(f"Offline mirror signature missing (fail-closed): {sig_path}")
         return
     from liboqs_wrapper import LibOQS_MLDSA_87
-    from report_trust import verify_with_anchor
 
     pub_path = REPO / "certs" / "audit_signer.mldsa87.pub"
     verifier = LibOQS_MLDSA_87()
-    if not verify_with_anchor(mirror_file, sig_path, pub_path, verifier):
+    if pub_path.is_symlink() or sig_path.is_symlink() or not verifier.verify(
+        pub_path.read_bytes(), raw, sig_path.read_bytes()
+    ):
         raise RuntimeError(
             f"Offline mirror ML-DSA-87 signature verification FAILED for {mirror_file} (fail-closed)"
         )
@@ -96,18 +128,21 @@ def load_and_validate_mirror(
     require_signature: bool = False,
 ) -> dict[tuple[str, str], list]:
     """Load, verify freshness/signature/coverage, and return {(pkg_lower, ver): vulns}."""
-    if not mirror_file.exists():
+    if not mirror_file.is_file() or mirror_file.is_symlink():
         raise RuntimeError(f"Offline mirror file missing: {mirror_file} (fail-closed)")
 
-    _verify_mirror_signature(mirror_file, require_signature=require_signature)
+    raw = mirror_file.read_bytes()
+    _verify_mirror_signature(mirror_file, raw, require_signature=require_signature)
 
     try:
-        db = json.loads(mirror_file.read_text(encoding="utf-8"))
-    except Exception as exc:
+        db = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    except (ValueError, RecursionError) as exc:
         raise RuntimeError(f"Invalid offline mirror JSON {mirror_file}: {exc}") from exc
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if isinstance(db, dict):
+        if db.get("schema_version") != "2.0" or db.get("source") != OSV_URL:
+            raise RuntimeError("Unsupported offline mirror format or source")
         if db.get("skipped_offline"):
             raise RuntimeError(
                 "Offline mirror is marked 'skipped_offline' instead of verified clean (fail-closed)"
@@ -116,43 +151,48 @@ def load_and_validate_mirror(
         if not isinstance(gen_raw, str) or not gen_raw.strip():
             raise RuntimeError("Offline mirror missing required 'generated_utc' timestamp (fail-closed)")
         try:
-            gen_dt = datetime.fromisoformat(gen_raw.replace("Z", "+00:00"))
+            gen_dt = datetime.fromisoformat(gen_raw)
             if gen_dt.tzinfo is None:
-                gen_dt = gen_dt.replace(tzinfo=timezone.utc)
+                raise ValueError("timezone required")
         except ValueError as exc:
             raise RuntimeError(f"Invalid offline mirror timestamp {gen_raw!r}: {exc}") from exc
 
-        max_age = min(int(db.get("max_age_days", MAX_MIRROR_AGE_DAYS)), MAX_MIRROR_AGE_DAYS)
-        if gen_dt > now + timedelta(days=1):
+        max_age = db.get("max_age_days")
+        if type(max_age) is not int or not 1 <= max_age <= MAX_MIRROR_AGE_DAYS:
+            raise RuntimeError("invalid mirror lifetime")
+        if gen_dt > now + timedelta(minutes=5):
             raise RuntimeError(f"Offline mirror timestamp is far in the future ({gen_raw}) (fail-closed)")
         if (now - gen_dt) > timedelta(days=max_age):
             raise RuntimeError(
                 f"Offline mirror expired (generated {gen_raw}, max_age_days={max_age}) (fail-closed)"
             )
         items = db.get("packages")
-        if not isinstance(items, list):
+        if not isinstance(items, list) or not items:
             raise RuntimeError("Offline mirror missing 'packages' list (fail-closed)")
-    elif isinstance(db, list):
-        items = db
     else:
-        raise RuntimeError("Offline mirror JSON must be an object or array (fail-closed)")
+        raise TypeError("Offline mirror requires dated object records")
+    if not pins or type(db.get("pin_count")) is not int or db["pin_count"] != len(items) or len(items) != len(pins):
+        raise RuntimeError("Offline mirror package count mismatch")
 
     index: dict[tuple[str, str], list] = {}
     for item in items:
-        if not isinstance(item, dict):
-            continue
-        pkg = str(item.get("package", "")).strip().lower()
-        ver = str(item.get("version", "")).strip()
-        if not pkg or not ver:
-            continue
+        if not isinstance(item, dict) or not item:
+            raise RuntimeError("Invalid mirror record")
+        pkg = item.get("package")
+        ver = item.get("version")
+        if not isinstance(pkg, str) or not isinstance(ver, str) or (pkg.lower(), ver) in index:
+            raise RuntimeError("Invalid or duplicate mirror package")
+        pkg = pkg.lower()
         if item.get("skipped_offline"):
             raise RuntimeError(
                 f"Offline mirror marks {pkg}=={ver} as 'skipped_offline' instead of verified clean (fail-closed)"
             )
-        vulns = item.get("vulns")
-        if vulns is None:
-            vulns = item.get("osv_ids", [])
-        index[(pkg, ver)] = list(vulns)
+        vulns = item.get("osv_ids")
+        if ("vulns" in item or not isinstance(vulns, list)
+                or any(not isinstance(v, str) or not v.strip() for v in vulns)
+                or item.get("status") != ("vulnerable" if vulns else "clean")):
+            raise RuntimeError("Invalid or inconsistent mirror findings")
+        index[(pkg, ver)] = vulns
 
     missing = [(n, v) for n, v in pins if (n.lower(), v) not in index]
     if missing:
@@ -163,18 +203,34 @@ def load_and_validate_mirror(
     return index
 
 
+def require_clean_mirror() -> int:
+    """Offline release check with mandatory signature and current pin coverage."""
+    pins = parse_pins()
+    findings = load_and_validate_mirror(DEFAULT_MIRROR, pins, require_signature=True)
+    if any(findings.values()):
+        raise RuntimeError("Offline mirror contains unresolved package advisories")
+    return len(pins)
+
+
 def generate_mirror(mirror_file: Path, pins: list[tuple[str, str]]) -> int:
     """Query live OSV for every pin, write compliance mirror JSON, and sign with audit_signer."""
     from liboqs_wrapper import LibOQS_MLDSA_87
-    from report_trust import load_or_create_audit_signer
+    from report_trust import audit_signer_paths, load_or_create_audit_signer
+
+    anchor = (REPO / "certs" / "audit_signer.mldsa87.pub").read_bytes()
+    public, secret = audit_signer_paths()
+    if (not public.is_file() or public.is_symlink() or public.read_bytes() != anchor
+            or not secret.is_file() or secret.is_symlink()):
+        raise RuntimeError("Provision the existing audit signer before refreshing the mirror")
+    if not pins or pins != parse_pins():
+        raise RuntimeError("Mirror generation requires the complete current pin set")
 
     packages = []
     vulns_found = 0
     print(f"Generating signed OSV offline mirror for {len(pins)} pinned packages -> {mirror_file}")
     for name, ver in pins:
         data = osv_query(name, ver)
-        vulns = data.get("vulns", [])
-        vuln_ids = [v.get("id", str(v)) if isinstance(v, dict) else str(v) for v in vulns]
+        vuln_ids = _osv_ids(data)
         if vuln_ids:
             vulns_found += 1
         packages.append(
@@ -188,7 +244,7 @@ def generate_mirror(mirror_file: Path, pins: list[tuple[str, str]]) -> int:
 
     payload = {
         "schema_version": "2.0",
-        "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_utc": datetime.now(UTC).isoformat(),
         "max_age_days": MAX_MIRROR_AGE_DAYS,
         "source": OSV_URL,
         "pin_count": len(packages),
@@ -196,12 +252,20 @@ def generate_mirror(mirror_file: Path, pins: list[tuple[str, str]]) -> int:
     }
     raw_bytes = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
     mirror_file.parent.mkdir(parents=True, exist_ok=True)
-    mirror_file.write_bytes(raw_bytes)
-
-    _pk, sk = load_or_create_audit_signer()
+    pk, sk = load_or_create_audit_signer()
+    if pk != anchor:
+        raise RuntimeError("Unrecognized audit signer")
     sig = LibOQS_MLDSA_87().sign(sk, raw_bytes)
     sig_path = mirror_file.with_name(mirror_file.name + ".mldsa87.sig")
-    sig_path.write_bytes(sig)
+    with tempfile.TemporaryDirectory(dir=mirror_file.parent) as directory:
+        candidate = Path(directory) / mirror_file.name
+        candidate_sig = candidate.with_name(sig_path.name)
+        candidate.write_bytes(raw_bytes)
+        candidate_sig.write_bytes(sig)
+        load_and_validate_mirror(candidate, pins, require_signature=True)
+        # A reader between replacements rejects the mismatched pair.
+        candidate_sig.replace(sig_path)
+        candidate.replace(mirror_file)
     print(
         f"Wrote {mirror_file} (sha384={hashlib.sha384(raw_bytes).hexdigest()[:16]}...) "
         f"and signature {sig_path.name} ({len(sig)}B ML-DSA-87)"
@@ -220,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--offline", action="store_true", help="Air-gapped operation: use local vulnerability mirror")
     parser.add_argument("--mirror", default=None, help="Path to local vulnerability mirror JSON file")
-    parser.add_argument("--require-signature", action="store_true", help="Require ML-DSA-87 mirror signature")
+    parser.add_argument("--require-signature", action="store_true", help="Compatibility flag. All CLI mirror reads require a signature.")
     parser.add_argument(
         "--generate-mirror",
         action="store_true",
@@ -228,20 +292,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    pins = parse_pins()
+    try:
+        pins = parse_pins()
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"FAIL: invalid pin inventory ({type(exc).__name__})", file=sys.stderr)
+        return 1
     mirror_file = Path(args.mirror) if args.mirror else DEFAULT_MIRROR
-    if args.generate_mirror:
-        return generate_mirror(mirror_file, pins)
-
     prod_mode = _is_production_posture()
     offline_mode = args.offline or (os.environ.get("P2P_AIRGAP_MODE", "").strip().lower() in ("1", "true", "yes"))
-    require_sig = bool(args.require_signature or prod_mode or (mirror_file.resolve() == DEFAULT_MIRROR.resolve()))
+    if args.generate_mirror:
+        if offline_mode:
+            print("FAIL: mirror refresh requires network access", file=sys.stderr)
+            return 1
+        return generate_mirror(mirror_file, pins)
 
     if offline_mode:
         print(f"Auditing {len(pins)} pinned packages against offline mirror: {mirror_file}...")
         try:
-            mirror_index = load_and_validate_mirror(mirror_file, pins, require_signature=require_sig)
-        except Exception as exc:
+            mirror_index = load_and_validate_mirror(mirror_file, pins, require_signature=True)
+        except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
             print(f"FAIL: offline mirror validation failed: {exc}", file=sys.stderr)
             return 1
     else:
@@ -256,16 +325,16 @@ def main(argv: list[str] | None = None) -> int:
                 data = {"vulns": mirror_index[(name.lower(), ver)]}
             else:
                 data = osv_query(name, ver)
-        except Exception as e:
+        except (OSError, RuntimeError, TypeError, ValueError) as e:
             if not prod_mode and mirror_file.exists():
                 try:
                     if mirror_index is None:
                         mirror_index = load_and_validate_mirror(
-                            mirror_file, pins, require_signature=require_sig
+                            mirror_file, pins, require_signature=True
                         )
                     print(f"  WARN {name}=={ver}: OSV unreachable ({e}), using verified offline mirror")
                     data = {"vulns": mirror_index[(name.lower(), ver)]}
-                except Exception as mirror_exc:
+                except (ImportError, OSError, RuntimeError, TypeError, ValueError) as mirror_exc:
                     print(f"  ERROR {name}=={ver}: OSV unreachable ({e}) and offline mirror invalid ({mirror_exc})")
                     query_errors.append((name, ver))
                     continue

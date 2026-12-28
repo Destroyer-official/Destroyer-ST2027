@@ -43,7 +43,8 @@ if __name__ != "__main__":
 if (
     not __debug__
     or os.name != "nt"
-    or sys.argv[1:] not in (["alpha"], ["bravo"], ["timeout"])
+    or sys.argv[1:] not in (["alpha"], ["bravo"], ["timeout"],
+                            ["alpha", "--extended"], ["bravo", "--extended"])
 ):
     sys.exit("Requires normal Windows Python with alpha, bravo or timeout")
 
@@ -221,14 +222,16 @@ with tempfile.TemporaryDirectory() as tmp:
         sas = [x.split("sas=")[1].split()[0] for x in banners]
         assert sas[0] and sas[0] == sas[1]
         print("both active over Tor; matching SAS")
-        for i in range(3):
+        rounds = 8 if "--extended" in sys.argv else 3
+        for i in range(rounds):
             for src, dst, msg in [(a, b, "hello-bravo-"), (b, a, "hi-alpha-")]:
                 stage = f"delivery round {i} to {'Bravo' if dst is b else 'Alpha'}"
                 src.send(msg + str(i))
-                dst.until(msg + str(i), 125)
+                delivered = dst.until(msg + str(i), 125)
+                assert "RECV_MSG" in delivered and delivered.rstrip().endswith("payload=" + msg + str(i))
             print("received both messages round", i)
-            if i < 2:
-                src = b if i == 0 else a
+            if i < rounds - 1:
+                src = b if i % 2 == 0 else a
                 stage = f"rotation {i + 1}"
                 print("confirmed fresh epoch", request_rotation(a, b, src))
         stage = "authenticated shutdown"
@@ -247,6 +250,10 @@ with tempfile.TemporaryDirectory() as tmp:
             assert "AUTHENTICATED_CLOSE" in p.finish()
         print("authenticated close both")
         stage = "transport evidence and cleanup"
+        for peer, prefix in [(a, "hi-alpha-"), (b, "hello-bravo-")]:
+            received = [line.rstrip().partition("payload=")[2] for line in peer.log if "RECV_MSG" in line]
+            assert received == [prefix + str(i) for i in range(rounds)]
+        print("all messages received exactly once and in order", rounds * 2)
         assert all(any("drops=0" in l for l in p.log) for p in peers)
         assert public_workers == {0, 1}
         print("both verified Tor workers observed with public connections")

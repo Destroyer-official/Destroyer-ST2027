@@ -368,7 +368,7 @@ class ProductionDeployer:
                 raw = fp.read_bytes()
                 # Git checks out source text with platform-specific line endings.
                 # Executables below always require exact byte-for-byte pins.
-                if fp.suffix in {".py", ".rs", ".bat", ".ps1", ".toml", ".lock"}:
+                if fp.suffix in {".py", ".rs", ".bat", ".ps1", ".toml", ".lock", ".txt"}:
                     raw = raw.replace(b"\r\n", b"\n")
                 matched = (
                     len(raw) == spec.get("size_bytes")
@@ -506,7 +506,14 @@ class ProductionDeployer:
             return False
     
     def check_dependencies(self) -> bool:
-        """Verify all Python dependencies are installed."""
+        """Check the signed offline advisory snapshot before local provisioning."""
+        try:
+            from scripts.audit_pins import require_clean_mirror
+            count = require_clean_mirror()
+        except Exception:
+            self.log_error("Signed offline advisory check failed")
+            return False
+        self.log_pass(f"Signed offline advisory check passed for {count} pins")
         required_packages = [
             'cryptography',
             'psutil',

@@ -223,6 +223,14 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
             print(f"  [-] FAIL: Manifest verification error: {e}")
             all_passed = False
 
+    try:
+        from scripts.audit_pins import require_clean_mirror
+        results["offline_advisory_pins_checked"] = require_clean_mirror()
+    except Exception:
+        results["offline_advisory_pins_checked"] = 0
+        print("  [-] FAIL: signed offline advisory check failed")
+        all_passed = False
+
     # 3. Verify SBOM Artifacts and Signatures
     print("\n[*] Verifying Software Bill of Materials (SBOM) Artifacts & Signatures...")
     cdx_path = sbom_dir / "cyclonedx_sbom.json"
