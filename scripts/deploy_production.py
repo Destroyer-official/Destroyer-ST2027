@@ -323,7 +323,8 @@ class ProductionDeployer:
             self.log_error("Missing critical_modules.hashes")
             return False
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+            from scripts.native_inventory import read_inventory
+            manifest = read_inventory(ROOT)
             required = {"scripts/deploy_production.py", "secure_transmit_2027.py", "rust_data_plane/src/main.rs",
                         "tor_transport/src/main.rs", "dependency_security_verifier.py", "ts_runtime.py",
                         "rust_data_plane/src/auth.rs", "rust_data_plane/src/policy.rs",
@@ -355,18 +356,6 @@ class ProductionDeployer:
             required.update(f"{prefix}_{station}.bat"
                             for prefix in ("start_native_terminal", "start_tactical", "start_terminal")
                             for station in ("alpha", "bravo"))
-            # Cargo path patches lack registry checksums. Cover the full local
-            # source tree, including any unexpected build scripts.
-            vendor = ROOT / "tor_transport/vendor"
-            if vendor.is_symlink() or not vendor.is_dir():
-                self.log_error("Missing or redirected bridge dependencies")
-                return False
-            for item in vendor.rglob("*"):
-                if item.is_symlink():
-                    self.log_error("Redirected bridge dependency")
-                    return False
-                if item.is_file():
-                    required.add(item.relative_to(ROOT).as_posix())
             if not isinstance(manifest, dict) or not required.issubset(manifest):
                 self.log_error("Critical source manifest is incomplete")
                 return False
@@ -395,7 +384,7 @@ class ProductionDeployer:
                     ok = False
                 else:
                     self.log_pass(f"Manifest verified: {rel}")
-        except (OSError, ValueError, AttributeError, RuntimeError):
+        except (ImportError, OSError, ValueError, AttributeError, RuntimeError):
             self.log_error("Failed verifying critical_modules.hashes")
             return False
 

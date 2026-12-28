@@ -151,39 +151,16 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
     results["source_tree_merkle_root"] = source_tree_merkle_root
     print(f"\n  [=] Core Modules Merkle Root: {source_tree_merkle_root[:24]}...")
 
-    # 2c. Full Source Merkle Tree Coverage (Rust Data Plane + Python Core + Production Configs)
-    print("\n[*] Auditing Complete Source Merkle Coverage (Rust Core + Python Subsystems)...")
-    full_merkle_hasher = hashlib.sha3_512()
-    rust_src_dir = PROJECT_ROOT / "rust_data_plane" / "src"
-    rust_files = sorted([str(p.relative_to(PROJECT_ROOT)).replace("\\", "/") for p in rust_src_dir.glob("*.rs")]) if rust_src_dir.exists() else []
-    all_source_files = sorted(critical_modules + rust_files + ["config/production.toml"])
-    for rel_path in all_source_files:
-        src_path = PROJECT_ROOT / rel_path
-        if src_path.exists():
-            h = hash_file(src_path)
-            full_merkle_hasher.update(f"{rel_path}:{h['sha3_512']}".encode('utf-8'))
-    full_source_merkle_root = full_merkle_hasher.hexdigest()
-    results["full_source_merkle_root"] = full_source_merkle_root
-    results["full_source_file_count"] = len(all_source_files)
-    results["full_source_scope_description"] = (
-        f"Authoritative Sovereign Data Plane ({len(rust_files)} pure Rust modules) + Python Core Security Engine + Production Configuration"
-    )
-    print(f"  [+] Audited {len(all_source_files)} source modules across Rust data plane and Python runtime.")
-    print(f"  [=] Comprehensive Merkle Root (SHA3-512): {full_source_merkle_root[:24]}...")
-
-    # 2b. Hash-Manifest CI Gate: Critical Concurrent-Edit Files
-    # These 4 files are actively edited by multiple parties; any drift from
-    # the recorded manifest fails the build (detects unauthorized or
-    # uncoordinated changes in CI).
-    print("\n[*] Hash-Manifest CI Gate: Critical Concurrent-Edit Files...")
+    # Use the same native inventory as the deployment preflight.
+    print("\n[*] Checking release source inventory and digests...")
     manifest_path = PROJECT_ROOT / "critical_modules.hashes"
     if not manifest_path.exists():
         print(f"  [-] FAIL: Missing hash manifest {manifest_path.name}")
         all_passed = False
     else:
         try:
-            with open(manifest_path, "r", encoding="utf-8") as f:
-                expected = json.load(f)
+            from scripts.native_inventory import read_inventory
+            expected = read_inventory(PROJECT_ROOT)
             gate_passed = True
             results["critical_modules_manifest"] = {}
             for name, exp in expected.items():
@@ -226,6 +203,22 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
                 print(f"  [{'+' if match else '-'}] {name}: {status} (sha3_512={actual['sha3_512'][:16]}...)")
             if gate_passed:
                 print("  [+] All critical modules match manifest")
+                # Version 2 covers nested binaries, vendor sources and the
+                # same canonical source bytes as the manifest checks.
+                names = sorted(set(expected) | set(critical_modules) | {"config/production.toml"})
+                digest = hashlib.sha3_512()
+                for name in names:
+                    if name in expected:
+                        value = results["critical_modules_manifest"][name]["actual_sha3_512"]
+                    else:
+                        value = hash_file(PROJECT_ROOT / name)["sha3_512"]
+                    digest.update(f"{name}:{value}".encode("utf-8"))
+                results["full_source_merkle_root"] = digest.hexdigest()
+                results["full_source_file_count"] = len(names)
+                results["full_source_inventory_version"] = 2
+                results["full_source_scope_description"] = (
+                    "Critical manifest, core Python modules and production configuration"
+                )
         except Exception as e:
             print(f"  [-] FAIL: Manifest verification error: {e}")
             all_passed = False
@@ -278,7 +271,8 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
         "spdx_v2_3_present": spdx_valid,
         "spdx_path": str(spdx_path.relative_to(PROJECT_ROOT)) if spdx_valid else None,
         "spdx_mldsa87_signature_verified": spdx_sig_valid,
-        "trusted_anchor_verified": anchor_pub_path.exists(),
+        "anchor_public_key_present": anchor_pub_path.is_file(),
+        "trusted_anchor_verified": cdx_sig_valid is True and spdx_sig_valid is True,
     }
     print(f"  [+] CycloneDX v1.5 SBOM: {'PRESENT' if cdx_valid else 'MISSING'} (Sig: {'VALID' if cdx_sig_valid else 'FAIL'})")
     print(f"  [+] SPDX v2.3 SBOM:      {'PRESENT' if spdx_valid else 'MISSING'} (Sig: {'VALID' if spdx_sig_valid else 'FAIL'})")
@@ -286,66 +280,48 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
     if not (cdx_valid and spdx_valid and cdx_sig_valid and spdx_sig_valid):
         all_passed = False
 
-    # 4. Final Receipt Output & Cryptographic Signature
-    receipt_file = reports_dir / "signed_reproducible_build_receipt.json"
-    receipt_sig_file = reports_dir / "signed_reproducible_build_receipt.json.sig"
+    return _write_receipt(reports_dir, results, all_passed, anchor_pub_path)
 
-    # P1-07: Unlink stale signature before generating new receipt
-    if receipt_sig_file.exists():
-        try:
-            receipt_sig_file.unlink()
-        except Exception:
-            pass
 
-    results["overall_status"] = "PASS" if all_passed else "FAIL"
-    receipt_bytes = json.dumps(results, indent=2).encode('utf-8')
-    with open(receipt_file, "wb") as f:
-        f.write(receipt_bytes)
-
-    # Sign the receipt with ML-DSA-87 anchor
-    try:
-        from production_gate import is_production
-        is_prod = is_production()
-    except ImportError:
-        is_prod = False
-    sk_path = PROJECT_ROOT / "certs" / "sbom_mldsa87_signer.sk"
-    if sk_path.exists():
-        try:
-            from liboqs_wrapper import LibOQS_MLDSA_87
-            signer = LibOQS_MLDSA_87()
-            receipt_sig = signer.sign(sk_path.read_bytes(), receipt_bytes)
-            receipt_sig_file.write_bytes(receipt_sig)
-            print(f"  [+] Signed receipt with ML-DSA-87 -> {receipt_sig_file.name}")
-
-            # P1-08: Cryptographically verify generated signature against anchor public key
-            if anchor_pub_path.exists():
-                verifier = LibOQS_MLDSA_87()
-                anchor_pk = anchor_pub_path.read_bytes()
-                if not verifier.verify(anchor_pk, receipt_bytes, receipt_sig):
-                    print("  [-] FAIL: Receipt signature verification against anchor public key failed!")
-                    if receipt_sig_file.exists():
-                        receipt_sig_file.unlink()
-                    all_passed = False
-                else:
-                    print("  [+] Cryptographically verified receipt signature with anchor public key.")
-            elif is_prod:
-                print("  [-] FAIL: Missing anchor public key for receipt signature verification in production.")
-                all_passed = False
-        except Exception as e:
-            print(f"  [-] Receipt signing error: {e}")
-            if receipt_sig_file.exists():
-                receipt_sig_file.unlink()
-    else:
-        print("  [*] Note: sbom_mldsa87_signer.sk offline in hardware custody; verified via anchor public key.")
-
-    print("\n" + "=" * 78)
-    if all_passed:
-        print(f"[SUCCESS] Signed reproducible build verification PASSED (100% Verified)")
-        print(f"          Receipt: {receipt_file}")
-        return 0
-    else:
-        print(f"[FAILED] Build verification failed. Check errors above.")
+def _write_receipt(reports_dir, results, passed, anchor):
+    """Report signature status independently of the source and SBOM checks."""
+    receipt = reports_dir / "signed_reproducible_build_receipt.json"
+    detached = receipt.with_suffix(".json.sig")
+    key = PROJECT_ROOT / "certs" / "sbom_mldsa87_signer.sk"
+    if receipt.is_symlink() or detached.is_symlink():
+        print("Receipt output cannot be a symbolic link")
         return 1
+    detached.unlink(missing_ok=True)
+    results["overall_status"] = "FAIL"
+    results["receipt_signature_status"] = "not_attempted"
+    if passed:
+        try:
+            from production_gate import is_production
+            if is_production():
+                # This local utility cannot establish hardware signer custody.
+                results["receipt_signature_status"] = "external_signing_required"
+            elif not key.exists():
+                results["receipt_signature_status"] = "unsigned"
+                results["overall_status"] = "PASS"
+            else:
+                from liboqs_wrapper import LibOQS_MLDSA_87
+                if key.is_symlink() or not key.is_file() or not anchor.is_file():
+                    raise ValueError("invalid local signing inputs")
+                signer = LibOQS_MLDSA_87()
+                candidate = dict(results, overall_status="PASS", receipt_signature_status="verified")
+                payload = json.dumps(candidate, indent=2).encode("utf-8")
+                signature = signer.sign(key.read_bytes(), payload)
+                if signer.verify(anchor.read_bytes(), payload, signature) is not True:
+                    raise ValueError("signature rejected")
+                detached.write_bytes(signature)
+                results.update(candidate)
+        except Exception:
+            detached.unlink(missing_ok=True)
+            results["receipt_signature_status"] = "failed"
+            results["overall_status"] = "FAIL"
+    receipt.write_bytes(json.dumps(results, indent=2).encode("utf-8"))
+    print("Build checks", results["overall_status"], "receipt signature", results["receipt_signature_status"])
+    return 0 if results["overall_status"] == "PASS" else 1
 
 
 if __name__ == "__main__":

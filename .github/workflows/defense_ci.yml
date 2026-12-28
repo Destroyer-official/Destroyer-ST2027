@@ -479,7 +479,7 @@ jobs:
           python -c "import glob, os, subprocess, sys, tempfile; d = os.path.join(tempfile.gettempdir(), 'dw'); subprocess.check_call(['maturin', 'build', '-r', '--no-default-features', '--offline', '-m', 'rust_data_plane/Cargo.toml', '-i', sys.executable, '-o', d]); whls = glob.glob(os.path.join(d, 'destroyer_core-*.whl')); subprocess.check_call([sys.executable, '-m', 'pip', 'install', '--no-index', '--no-deps', '--force-reinstall'] + whls)"
           cargo build --release --offline --manifest-path ts_rt/Cargo.toml
           cargo build --release --offline --manifest-path tor_transport/Cargo.toml
-          cargo build --release --offline --manifest-path rust_data_plane/Cargo.toml --no-default-features --bin secure-transmit --bin verify-binaries
+          cargo build --locked --release --offline --manifest-path rust_data_plane/Cargo.toml --no-default-features --bin secure-transmit --bin verify-binaries
           cargo build --offline --manifest-path rust_data_plane/Cargo.toml --features lab-surfaces --bin secure-transmit
 
       # Blocking gate: full test suite minus live-hardware tests (which require real TPM/HSM silicon).

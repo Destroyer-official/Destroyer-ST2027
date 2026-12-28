@@ -180,7 +180,16 @@ def test_f04_defense_ci_builds_without_default_features():
     ci_file = Path(".github/workflows/defense_ci.yml")
     assert ci_file.exists()
     content = ci_file.read_text(encoding="utf-8")
-    assert "cargo build --release --no-default-features" in content
+    import shlex
+
+    builds = [shlex.split(line, comments=True) for line in content.splitlines()
+              if line.strip().startswith("cargo build ")]
+    releases = [args for args in builds if "--release" in args
+                and "rust_data_plane/Cargo.toml" in args]
+    assert releases
+    for args in releases:
+        assert {"--locked", "--no-default-features"} <= set(args)
+        assert not any(arg.startswith(("--features", "--all-features", "-F")) for arg in args)
     assert (
         "'maturin', 'build', '-r', '--no-default-features'" in content
         or "maturin develop -r --no-default-features" in content

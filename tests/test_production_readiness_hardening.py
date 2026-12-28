@@ -493,8 +493,13 @@ class TestFormalVerificationAndLauncherHardening:
         assert rc == 0  # nosec: B101
         assert receipt_path.exists()  # nosec: B101
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-        expected_rust = len(list((REPO_ROOT / "rust_data_plane" / "src").glob("*.rs")))
-        assert f"({expected_rust} pure Rust modules)" in receipt["full_source_scope_description"]  # nosec: B101
+        inventory = receipt["critical_modules_manifest"]
+        assert receipt["full_source_inventory_version"] == 2
+        assert receipt["full_source_file_count"] >= len(inventory)
+        for crate in ("rust_data_plane", "tor_transport"):
+            for path in (REPO_ROOT / crate / "src").rglob("*.rs"):
+                assert inventory[path.relative_to(REPO_ROOT).as_posix()]["matched"] is True
+        assert receipt["receipt_signature_status"] in ("unsigned", "verified")
         assert receipt["sbom_status"]["cyclonedx_mldsa87_signature_verified"] is True  # nosec: B101
         assert receipt["sbom_status"]["spdx_mldsa87_signature_verified"] is True  # nosec: B101
         after = {p.name: p.stat().st_mtime_ns for p in comp_dir.iterdir()} if comp_dir.exists() else {}

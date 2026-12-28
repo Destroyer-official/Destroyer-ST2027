@@ -99,6 +99,46 @@ class DeploymentEvidence(unittest.TestCase):
         self.run_native.side_effect = subprocess.CalledProcessError(1, "production-check")
         self.assertFalse(self.check())
 
+    def test_omitted_native_modules_block_before_signing(self):
+        original = json.loads(self.manifest.read_bytes())
+        self.run_native.return_value.stdout = json.dumps(self.evidence)
+        for name in ("lib.rs", "session.rs", "replay.rs", "kex_auth.rs", "bin/verify_binaries.rs"):
+            rel = "rust_data_plane/src/" + name
+            self.assertIn(rel, original)
+            self.manifest.write_text(json.dumps({k: v for k, v in original.items() if k != rel}))
+            self.assertFalse(self.check(), rel)
+        self.run_native.assert_not_called()
+
+    def test_unexpected_native_source_blocks_before_signing(self):
+        self.run_native.return_value.stdout = json.dumps(self.evidence)
+        for name in ("tor_transport/build.rs", "rust_data_plane/src/extra.rs",
+                     "tor_transport/src/extra.rs"):
+            path = self.manifest.parent / name
+            path.write_bytes(b"// fixture")
+            self.assertFalse(self.check(), name)
+            path.unlink()
+        self.run_native.assert_not_called()
+
+    def test_missing_file_and_record_do_not_change_the_baseline(self):
+        rel = "rust_data_plane/src/replay.rs"
+        data = json.loads(self.manifest.read_bytes())
+        del data[rel]
+        self.manifest.write_text(json.dumps(data))
+        (self.manifest.parent / rel).unlink()
+        self.assertFalse(self.check())
+        self.run_native.assert_not_called()
+
+    def test_ambiguous_source_records_are_rejected(self):
+        from scripts.native_inventory import read_inventory
+
+        raw = self.manifest.read_text()
+        for prefix in ('"rust_data_plane/src/main.rs": {},', '"../outside": {"size_bytes": 1},',
+                       '"C:/outside": {"size_bytes": 1},'):
+            self.manifest.write_text("{" + prefix + raw[1:])
+            with self.assertRaises(ValueError):
+                read_inventory(self.manifest.parent)
+        self.run_native.assert_not_called()
+
     def test_untracked_bridge_build_script_is_rejected(self):
         path = self.manifest.parent / "tor_transport/vendor/tor-llcrypto-0.49.0/build.rs"
         path.write_bytes(b"fn main() {}")

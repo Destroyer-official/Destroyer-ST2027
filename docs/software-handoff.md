@@ -2,6 +2,12 @@
 
 **Release decision: blocked.** Use disposable test identities and synthetic data. This review provides no military accreditation, quantified security comparison, or guarantee against a compromised endpoint. The independent assessor must identify the exact source revision, toolchain, binary hashes, device inventory and approved operating conditions before repeating any checks.
 
+## Release inventory and receipt interpretation
+
+The deployment preflight and build verifier share [the native inventory](../scripts/native_inventory.py). The manifest now covers 185 files, including all 57 Rust files in the data plane source tree, the Tor bridge source, vendored bridge dependencies and the inventory checks themselves. New source files require reviewed digest entries. Intentional removals also require a baseline review. Compare the inventory against an independently trusted revision. A manifest stored alongside source cannot establish authenticity on its own.
+
+Version 2 of the receipt inventory includes nested source files. Its aggregate digest is not comparable to earlier receipts. The historical receipt filename is unchanged. Check `receipt_signature_status` separately from `overall_status`. An offline software check can pass with an unsigned receipt. In production the local verifier returns failure with `external_signing_required` after successful input checks. A custodian must use the separate approved signing process. Independently verify any detached signature against the trusted anchor before relying on a receipt. A test result grants no deployment authority.
+
 ## Start, connect, exchange and exit
 
 Follow the [station procedure](native-session-lifecycle.md). Use separate private directories and two independent enrollment records. For software evaluation, explicitly select `-DeveloperSoftware`. The hardware default refuses missing credentials. Attaching hardware requires controlled enrollment and updated pins. Do not carry software identity seeds into operational use.
