@@ -51,7 +51,29 @@ def _publish(path, payload):
         staged.unlink(missing_ok=True)
 
 
-def run_reproducible_build_verification(output_dir: Optional[Path] = None):
+def _verify_ci_inventory(directory, verifier):
+    """Check the exact archived bytes without trusting the CI key for release."""
+    names = ("cyclonedx_sbom.json", "spdx_sbom.json", "cbom.json")
+    expected = {name + suffix for name in names
+                for suffix in ("", ".mldsa87.pub", ".mldsa87.sig")}
+    if directory.is_symlink() or {p.name for p in directory.iterdir()} != expected:
+        raise ValueError("Unexpected inventory bundle")
+    blobs = {}
+    for name in sorted(expected):
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Invalid inventory file")
+        blobs[name] = path.read_bytes()
+    public = blobs[names[0] + ".mldsa87.pub"]
+    for name in names:
+        if (not blobs[name] or not public or blobs[name + ".mldsa87.pub"] != public
+                or verifier.verify(public, blobs[name], blobs[name + ".mldsa87.sig"]) is not True):
+            raise ValueError("CI inventory signature mismatch")
+    return {"key_scope": "ephemeral_ci", "release_authorized": False,
+            "sha256": {k: hashlib.sha256(v).hexdigest() for k, v in blobs.items()}}
+
+
+def run_reproducible_build_verification(output_dir: Optional[Path] = None, *, ci_inventory=None):
     print("=" * 78)
     print("REPRODUCIBLE BUILD & SUPPLY CHAIN INTEGRITY VERIFICATION (SLSA-ALIGNED)")
     print("=" * 78)
@@ -263,6 +285,14 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
     if not (cdx_valid and spdx_valid and cdx_sig_valid and spdx_sig_valid):
         all_passed = False
 
+    if ci_inventory is not None and all_passed:
+        try:
+            if is_production():
+                raise ValueError("Evaluation inventory refused in production")
+            results["ci_inventory"] = _verify_ci_inventory(Path(ci_inventory), verifier)
+        except Exception:
+            print("CI inventory validation failed")
+            all_passed = False
     return _write_receipt(reports_dir, results, all_passed, anchor_pub_path)
 
 

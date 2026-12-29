@@ -157,6 +157,7 @@ def read_inventory(root: Path) -> dict:
             "scripts/deploy_production.py",
             "scripts/verify_reproducible_build.py",
             "scripts/audit_pins.py",
+            "scripts/generate_production_sbom.py",
             "report_trust.py",
             "certs/audit_signer.mldsa87.pub",
             "requirements.txt",

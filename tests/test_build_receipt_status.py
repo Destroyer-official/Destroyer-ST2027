@@ -11,6 +11,27 @@ from scripts import verify_reproducible_build as verifier
 from scripts import deploy_production, native_inventory
 
 
+def test_archived_inventory_requires_exact_bytes_and_one_key(tmp_path):
+    signer = Mock()
+    signer.verify.side_effect = lambda key, data, sig: sig == data + key
+    for name in ("spdx_sbom.json", "cyclonedx_sbom.json", "cbom.json"):
+        (tmp_path / name).write_bytes(b"{}")
+        (tmp_path / (name + ".mldsa87.pub")).write_bytes(b"key")
+        (tmp_path / (name + ".mldsa87.sig")).write_bytes(b"{}key")
+    checked = verifier._verify_ci_inventory(tmp_path, signer)
+    assert len(checked["sha256"]) == 9 and checked["release_authorized"] is False
+    (tmp_path / "cbom.json").write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        verifier._verify_ci_inventory(tmp_path, signer)
+    (tmp_path / "cbom.json.mldsa87.pub").write_bytes(b"other")
+    (tmp_path / "cbom.json.mldsa87.sig").write_bytes(b"changedother")
+    with pytest.raises(ValueError):
+        verifier._verify_ci_inventory(tmp_path, signer)
+    (tmp_path / "extra").touch()
+    with pytest.raises(ValueError):
+        verifier._verify_ci_inventory(tmp_path, signer)
+
+
 def test_interrupted_verification_invalidates_old_success(tmp_path, monkeypatch):
     receipt = tmp_path / "signed_reproducible_build_receipt.json"
     receipt.write_text('{"overall_status":"PASS"}')

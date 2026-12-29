@@ -202,7 +202,7 @@ jobs:
 
       - name: Generate CycloneDX v1.5 & SPDX v2.3 SBOMs
         run: |
-          python scripts/generate_production_sbom.py --output-dir compliance_reports/sbom
+          python scripts/generate_production_sbom.py --ci-ephemeral --output-dir compliance_reports/current-sbom
 
       - name: Verify local build inventory and generate a fresh receipt
         run: |
@@ -211,7 +211,8 @@ jobs:
           from scripts.verify_reproducible_build import run_reproducible_build_verification
           output = Path("compliance_reports/current-receipt")
           output.mkdir(exist_ok=False)
-          raise SystemExit(run_reproducible_build_verification(output))
+          raise SystemExit(run_reproducible_build_verification(
+              output, ci_inventory=Path("compliance_reports/current-sbom")))
           PY
 
       - name: Archive Cryptographic Compliance & Attestation Artifacts
@@ -223,7 +224,7 @@ jobs:
             compliance_reports/cavp_validation_report.json
             compliance_reports/acvp_cavp_validation_report.json
             compliance_reports/cnsa2_readiness_audit.json
-            compliance_reports/sbom/
+            compliance_reports/current-sbom/
           retention-days: 90
 
   adversarial-gates:

@@ -4,6 +4,14 @@
 
 ## Scope and provenance
 
+### Inventory signatures
+
+For release inventories, provision the signing material separately. The generator refuses to replace an unavailable key or to substitute another public key when a specific one is requested. Keep the approved public key outside the candidate bundle.
+
+The evaluation workflow explicitly uses `--ci-ephemeral` with a new output directory. Its receipt separates `sbom_status` for the checked-in inventories from `ci_inventory` for the fresh files. Verify all nine archived file digests against `ci_inventory.sha256`. The three generated inventories share one disposable signer. These signatures check consistency within the run and grant no release authority. Earlier receipts lacking this section cannot establish which generated files were archived.
+
+### Build receipts
+
 The local build receipt checks consistency only. Production requires an independently provisioned DLL signer fingerprint in `P2P_DLL_SIGNER_SHA384` (SHA3-384 of the public PEM bytes). A local offline check without the pin reports `signer_pin_verified=false`. A supplied but incorrect pin fails even offline. Never derive a trusted pin from the bundle being assessed. Preserve the original build and a separate witnessed rebuild before making any reproducibility claim.
 
 Identify the candidate by the full Git revision in the accompanying review record. Retrieve that revision from the authorized repository. Verify the archive digest over a separate trusted channel. An unsigned digest detects changes but cannot authenticate the publisher. The review packet contains no private keys or operational binaries.
