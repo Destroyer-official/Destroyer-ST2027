@@ -2,12 +2,10 @@
 """
 Signed Reproducible Build Verification Script
 =============================================
-Validates binary provenance, Ed25519 cryptographic signatures, SHA3-512
-cryptographic hashes, and SBOM synchronization for 2027+ Defense Authorization (ATO).
-Conforms to SLSA Level 3+ and NIST SP 800-161 (Cybersecurity Supply Chain Risk Management).
+Checks local DLL signatures, source digests, advisories and signed inventories.
+This does not independently rebuild binaries or establish accreditation.
 """
 
-import os
 import sys
 import json
 import hashlib
@@ -19,9 +17,6 @@ from typing import Optional
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-
-from cryptography.hazmat.primitives.asymmetric import ed25519
-from cryptography.hazmat.primitives import serialization
 
 
 def hash_file(filepath: Path) -> dict:
@@ -36,29 +31,6 @@ def hash_file(filepath: Path) -> dict:
     }
 
 
-def verify_ed25519_signature(binary_path: Path, sig_path: Path, pub_path: Path) -> bool:
-    """Verifies Ed25519 digital signature of native binary."""
-    if not (binary_path.exists() and sig_path.exists() and pub_path.exists()):
-        return False
-
-    with open(binary_path, "rb") as f:
-        data = f.read()
-    with open(sig_path, "rb") as f:
-        sig = f.read()
-    with open(pub_path, "rb") as f:
-        pub_bytes = f.read()
-
-    try:
-        public_key = serialization.load_pem_public_key(pub_bytes)
-        if isinstance(public_key, ed25519.Ed25519PublicKey):
-            public_key.verify(sig, data)
-            return True
-        return False
-    except Exception as e:
-        print(f"  [!] Signature verification failed for {binary_path.name}: {e}")
-        return False
-
-
 def run_reproducible_build_verification(output_dir: Optional[Path] = None):
     print("=" * 78)
     print("REPRODUCIBLE BUILD & SUPPLY CHAIN INTEGRITY VERIFICATION (SLSA-ALIGNED)")
@@ -70,7 +42,9 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
 
     results = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "verification_standard": "Reproducible Build / NIST SP 800-161 / FIPS 140-3 (SLSA L3 CI target per R28)",
+        "verification_standard": "Local artifact and inventory consistency checks",
+        "release_authorized": False,
+        "independent_rebuild_verified": False,
         "binaries": {},
         "core_modules": {},
         "sbom_status": {},
@@ -82,44 +56,16 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
     # 1. Verify Native DLL Cryptographic Boundaries
     dll_targets = ["oqs.dll", "libsodium.dll"]
     print("\n[*] Validating Native Cryptographic Binaries (oqs.dll, libsodium.dll)...")
+    from production_gate import is_production
+    from scripts.native_inventory import verify_dll
     for dll_name in dll_targets:
-        dll_path = PROJECT_ROOT / dll_name
-        sig_path = PROJECT_ROOT / f"{dll_name}.sig"
-        pub_path = PROJECT_ROOT / f"{dll_name}.pub"
-        hashes_path = PROJECT_ROOT / f"{dll_name}.hashes"
-
-        if not dll_path.exists():
-            print(f"  [-] FAIL: Missing binary {dll_name}")
+        try:
+            entry = verify_dll(PROJECT_ROOT, dll_name, require_pin=is_production())
+        except (OSError, ValueError, TypeError, ImportError):
             all_passed = False
-            continue
-
-        hashes = hash_file(dll_path)
-        sig_valid = verify_ed25519_signature(dll_path, sig_path, pub_path)
-
-        manifest_match = False
-        if hashes_path.exists():
-            try:
-                with open(hashes_path, "r", encoding="utf-8") as f:
-                    stored_hashes = json.load(f)
-                manifest_match = (
-                    stored_hashes.get("sha512") == hashes["sha512"] and
-                    stored_hashes.get("sha3_512") == hashes["sha3_512"]
-                )
-            except Exception:
-                manifest_match = False
-
-        status = "PASS" if (sig_valid and manifest_match) else "FAIL"
-        if status != "PASS":
-            all_passed = False
-
-        results["binaries"][dll_name] = {
-            "hashes": hashes,
-            "signature_verified": sig_valid,
-            "manifest_matched": manifest_match,
-            "status": status
-        }
-        print(f"  [+] {dll_name}: Ed25519 Sig: {'VERIFIED' if sig_valid else 'INVALID'} | "
-              f"SHA3-512: {hashes['sha3_512'][:16]}... | Status: {status}")
+            entry = {"status": "FAIL", "signer_pin_verified": False}
+        results["binaries"][dll_name] = entry
+        print(f"  {dll_name}: {entry['status']}")
 
     # 2. Verify Core Python Source Modules
     print("\n[*] Auditing Core Defense Python Module Integrity...")
@@ -224,6 +170,8 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
             all_passed = False
 
     try:
+        if not all_passed:
+            raise ValueError("provider or inventory checks failed")
         from scripts.audit_pins import require_clean_mirror
         results["offline_advisory_pins_checked"] = require_clean_mirror()
     except Exception:
@@ -242,7 +190,7 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
     cdx_sig_valid = False
     spdx_sig_valid = False
 
-    if cdx_valid and spdx_valid and anchor_pub_path.exists():
+    if all_passed and cdx_valid and spdx_valid and anchor_pub_path.exists():
         try:
             from liboqs_wrapper import LibOQS_MLDSA_87
             verifier = LibOQS_MLDSA_87()

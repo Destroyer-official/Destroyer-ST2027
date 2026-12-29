@@ -234,72 +234,18 @@ class ProductionDeployer:
     
     def check_dll_signatures(self) -> bool:
         """Require a trusted Ed25519 signer and matching hashes for both DLLs."""
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.exceptions import InvalidSignature
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-        dlls = [
-            ('libsodium.dll', 'libsodium.dll.sig', 'libsodium.dll.hashes', 'libsodium.dll.pub'),
-            ('oqs.dll', 'oqs.dll.sig', 'oqs.dll.hashes', 'oqs.dll.pub'),
-        ]
+        from scripts.native_inventory import verify_dll
+
         all_verified = True
-
-        for dll, sig_file, hash_file, pub_file in dlls:
-            dll_p = Path(dll)
-            if not dll_p.exists():
-                self.log_error(f"DLL missing: {dll}")
-                all_verified = False
-                continue
+        for dll in ("libsodium.dll", "oqs.dll"):
             try:
-                dll_bytes = dll_p.read_bytes()
-            except Exception as e:
-                self.log_error(f"DLL unreadable {dll}: {e}")
-                all_verified = False
-                continue
-            # Hashes
-            hp = Path(hash_file)
-            if hp.exists():
-                try:
-                    expected = json.loads(hp.read_text(encoding='utf-8'))
-                    if (
-                        not hmac.compare_digest(hashlib.sha512(dll_bytes).hexdigest(), str(expected.get("sha512", "")))
-                        or not hmac.compare_digest(hashlib.sha3_512(dll_bytes).hexdigest(), str(expected.get("sha3_512", "")))
-                    ):
-                        self.log_error(f"Hash mismatch (tamper?): {dll}")
-                        all_verified = False
-                        continue
-                except Exception as e:
-                    self.log_error(f"Hash verify error {dll}: {e}")
-                    all_verified = False
-                    continue
-            else:
-                self.log_error(f"Hash metadata missing: {hash_file}")
-                all_verified = False
-                continue
-            # Ed25519
-            sp, pp = Path(sig_file), Path(pub_file)
-            if not sp.exists() or not pp.exists():
-                self.log_error(f"Signature/pubkey missing: {sig_file} / {pub_file}")
-                all_verified = False
-                continue
-            try:
-                pub_bytes = pp.read_bytes()
-                pinned_dll_fp = os.environ.get("P2P_DLL_SIGNER_SHA384", "").strip().lower()
-                if not hmac.compare_digest(hashlib.sha3_384(pub_bytes).hexdigest(), pinned_dll_fp):
-                    raise ValueError("DLL signer public key does not match P2P_DLL_SIGNER_SHA384 pin")
-                pub_key = serialization.load_pem_public_key(pub_bytes)
-                if not isinstance(pub_key, Ed25519PublicKey):
-                    raise ValueError("Invalid DLL signing algorithm")
-                pub_key.verify(sp.read_bytes(), dll_bytes)
+                verify_dll(ROOT, dll, require_pin=True)
                 self.log_pass(f"Verified signature+hashes: {dll}")
-            except InvalidSignature:
-                self.log_error(f"INVALID signature (tamper?): {dll}")
+            except (OSError, ValueError, TypeError, ImportError):
+                self.log_error(f"DLL signature, pin or inventory check failed: {dll}")
                 all_verified = False
-            except Exception as e:
-                self.log_error(f"Signature verify error {dll}: {e}")
-                all_verified = False
-
         return all_verified
-    
+
     def compute_file_hashes(self) -> dict:
         """Compute SHA-384 hashes of critical files."""
         hashes = {}

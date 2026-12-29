@@ -1,11 +1,70 @@
 """Receipt outcomes with disposable markers. Never load a real signing key."""
 
+import hashlib
 import json
+import shutil
 from unittest.mock import Mock
 
 import pytest
 
 from scripts import verify_reproducible_build as verifier
+from scripts import deploy_production, native_inventory
+
+
+def test_dll_verification_uses_project_files(tmp_path, monkeypatch):
+    root = verifier.PROJECT_ROOT
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("P2P_DLL_SIGNER_SHA384", raising=False)
+    check = deploy_production.ProductionDeployer(check_only=True).check_dll_signatures
+    assert not check()
+    for name in ("oqs.dll", "libsodium.dll"):
+        entry = native_inventory.verify_dll(root, name, require_pin=False)
+        assert entry["signer_pin_verified"] is False
+        assert entry["hashes"]["size_bytes"] == (root / name).stat().st_size
+    # Fixture fingerprint tests matching only. Never install it as a trust anchor.
+    fingerprint = hashlib.sha3_384((root / "oqs.dll.pub").read_bytes()).hexdigest()
+    monkeypatch.setenv("P2P_DLL_SIGNER_SHA384", fingerprint)
+    assert check()
+    monkeypatch.setenv("P2P_DLL_SIGNER_SHA384", "0" * 96)
+    assert not check()
+    with pytest.raises(ValueError, match="pin mismatch"):
+        native_inventory.verify_dll(root, "oqs.dll", require_pin=False)
+
+
+def test_dll_metadata_and_signature(tmp_path, monkeypatch):
+    monkeypatch.delenv("P2P_DLL_SIGNER_SHA384", raising=False)
+    name = "libsodium.dll"
+    for suffix in ("", ".hashes", ".sig", ".pub"):
+        shutil.copyfile(verifier.PROJECT_ROOT / (name + suffix), tmp_path / (name + suffix))
+    path = tmp_path / (name + ".hashes")
+    original = json.loads(path.read_bytes())
+    for bad in (dict(original, size=True), dict(original, size=original["size"] + 1), []):
+        path.write_text(json.dumps(bad))
+        with pytest.raises(ValueError):
+            native_inventory.verify_dll(tmp_path, name, require_pin=False)
+    path.write_text('{"size":0,' + json.dumps(original)[1:])
+    with pytest.raises(ValueError, match="duplicate"):
+        native_inventory.verify_dll(tmp_path, name, require_pin=False)
+    path.write_text(json.dumps(original))
+    (tmp_path / (name + ".sig")).write_bytes(b"invalid")
+    with pytest.raises(ValueError, match="signature"):
+        native_inventory.verify_dll(tmp_path, name, require_pin=False)
+
+
+def test_rejected_dll_stops_provider_checks(tmp_path, monkeypatch):
+    monkeypatch.setenv("P2P_DLL_SIGNER_SHA384", "0" * 96)
+    mirror = Mock()
+    provider = Mock()
+    monkeypatch.setattr("scripts.audit_pins.require_clean_mirror", mirror)
+    monkeypatch.setattr("liboqs_wrapper.LibOQS_MLDSA_87", provider)
+    assert verifier.run_reproducible_build_verification(tmp_path) == 1
+    report = json.loads((tmp_path / "signed_reproducible_build_receipt.json").read_bytes())
+    assert report["release_authorized"] is False
+    assert report["independent_rebuild_verified"] is False
+    assert report["receipt_signature_status"] == "not_attempted"
+    assert all(entry["status"] == "FAIL" for entry in report["binaries"].values())
+    mirror.assert_not_called()
+    provider.assert_not_called()
 
 
 @pytest.mark.parametrize(

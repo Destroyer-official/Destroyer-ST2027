@@ -4,6 +4,8 @@
 
 ## Scope and provenance
 
+The local build receipt checks consistency only. Production requires an independently provisioned DLL signer fingerprint in `P2P_DLL_SIGNER_SHA384` (SHA3-384 of the public PEM bytes). A local offline check without the pin reports `signer_pin_verified=false`. A supplied but incorrect pin fails even offline. Never derive a trusted pin from the bundle being assessed. Preserve the original build and a separate witnessed rebuild before making any reproducibility claim.
+
 Identify the candidate by the full Git revision in the accompanying review record. Retrieve that revision from the authorized repository. Verify the archive digest over a separate trusted channel. An unsigned digest detects changes but cannot authenticate the publisher. The review packet contains no private keys or operational binaries.
 
 The two-console runs used one Windows account, release Rust processes, software identities and public Tor. See [the software record](software-handoff.md) and [session procedure](native-session-lifecycle.md). These checks cannot establish independent device custody, anonymity, secure erasure or field reliability. The Windows platform check changed the native client. Keep the new run separate from earlier binary results.

@@ -1,5 +1,7 @@
 """Shared release inventory checks. Run before reading manifest-selected files."""
 
+import hashlib
+import hmac
 import json
 import os
 import stat
@@ -85,6 +87,47 @@ def _mode(path: Path) -> int:
     ):
         raise ValueError("redirected source path")
     return info.st_mode
+
+
+def verify_dll(root: Path, name: str, *, require_pin: bool) -> dict:
+    """Bind every check to one in-memory copy of the project DLL."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    if name not in ("oqs.dll", "libsodium.dll") or not stat.S_ISDIR(_mode(root)):
+        raise ValueError("invalid DLL inventory")
+
+    def read(suffix):
+        path = root / (name + suffix)
+        if not stat.S_ISREG(_mode(path)):
+            raise ValueError("invalid DLL input")
+        return path.read_bytes()
+
+    data = read("")
+    manifest = json.loads(read(".hashes"), object_pairs_hook=_unique)
+    hashes = dict(size_bytes=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                  sha512=hashlib.sha512(data).hexdigest(), sha3_512=hashlib.sha3_512(data).hexdigest())
+    if (not data or not isinstance(manifest, dict) or type(manifest.get("size")) is not int
+            or manifest["size"] != len(data)
+            or any(manifest.get(k) != hashes[k] for k in ("sha512", "sha3_512"))):
+        raise ValueError("DLL inventory mismatch")
+
+    public = read(".pub")
+    pin = os.environ.get("P2P_DLL_SIGNER_SHA384")
+    # Preserve deployment's existing SHA3-384 fingerprint over the PEM bytes.
+    if require_pin or pin is not None:
+        if not hmac.compare_digest(hashlib.sha3_384(public).hexdigest(), (pin or "").strip().lower()):
+            raise ValueError("DLL signer pin mismatch")
+    key = serialization.load_pem_public_key(public)
+    if not isinstance(key, Ed25519PublicKey):
+        raise ValueError("invalid DLL signing algorithm")
+    try:
+        key.verify(read(".sig"), data)
+    except InvalidSignature as exc:
+        raise ValueError("invalid DLL signature") from exc
+    return dict(hashes=hashes, signature_verified=True, manifest_matched=True,
+                signer_pin_verified=pin is not None, status="PASS")
 
 
 def _files(directory: Path):
