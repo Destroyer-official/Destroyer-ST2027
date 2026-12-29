@@ -6,7 +6,7 @@
 
 Identify the candidate by the full Git revision in the accompanying review record. Retrieve that revision from the authorized repository. Verify the archive digest over a separate trusted channel. An unsigned digest detects changes but cannot authenticate the publisher. The review packet contains no private keys or operational binaries.
 
-The two-console runs used one Windows account, release Rust processes, software identities and public Tor. See [the software record](software-handoff.md) and [session procedure](native-session-lifecycle.md). These checks cannot establish independent device custody, anonymity, secure erasure or field reliability. The subsequent CI and acceptance-test edits do not change the Rust binaries.
+The two-console runs used one Windows account, release Rust processes, software identities and public Tor. See [the software record](software-handoff.md) and [session procedure](native-session-lifecycle.md). These checks cannot establish independent device custody, anonymity, secure erasure or field reliability. The Windows platform check changed the native client. Keep the new run separate from earlier binary results.
 
 ## Stop conditions
 

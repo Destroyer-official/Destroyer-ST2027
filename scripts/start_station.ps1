@@ -4,6 +4,7 @@ param(
     [switch]$IPv6,
     [switch]$IsolatedLink,
     [switch]$DeveloperSoftware,
+    [switch]$RequireWindowsPlatform,
     [switch]$Preflight
 )
 $ErrorActionPreference = 'Stop'
@@ -73,6 +74,10 @@ try {
         $sha.Dispose()
     }
     if ($actual -ne $expected) { throw 'Release identity not confirmed' }
+    if ($RequireWindowsPlatform) {
+        & $binary windows-platform-check
+        if ($LASTEXITCODE -ne 0) { throw 'Windows platform check failed' }
+    }
 
     $psk = Read-StationSetting PSK_FILE
     $peer = Read-StationSetting PEER_AUTH_PK_FILE
@@ -161,6 +166,7 @@ try {
     }
     if ($Station -eq 'bravo' -and $port -eq 0) { throw 'Peer port required' }
     $options += $endpoint
+    if ($RequireWindowsPlatform) { $options += '--require-windows-platform' }
     if ($Preflight) { exit 0 }
     & $binary @options
     exit $LASTEXITCODE

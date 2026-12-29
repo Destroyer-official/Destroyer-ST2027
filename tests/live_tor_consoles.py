@@ -40,6 +40,9 @@ def request_rotation(alpha, bravo, sender):
 
 if __name__ != "__main__":
     raise ImportError("Run this exercise explicitly as a script")
+require_platform = sys.argv[-1] == "--require-windows-platform"
+if require_platform:
+    sys.argv.pop()
 if (
     not __debug__
     or os.name != "nt"
@@ -150,6 +153,8 @@ with tempfile.TemporaryDirectory() as tmp:
             "--kex-timeout-ms",
             str(timeout_ms),
         ]
+        if require_platform:
+            args.append("--require-windows-platform")
         if i:
             args += ["--to", addr, "--onion-auth-sk-file", wd / "client"]
         else:

@@ -1,5 +1,13 @@
 # Native session lifecycle
 
+## Windows platform policy
+
+Run `secure-transmit.exe windows-platform-check` against the verified release. To enforce this at startup, pass `--require-windows-platform` to the native `node` command, including for Tor sessions, or `-RequireWindowsPlatform` to `scripts/start_station.ps1`. Repeat the switch on every launch. It is optional and fails on other operating systems. The station script uses loopback by default. This switch does not select Tor.
+
+For an isolated software preflight with disposable, separately pinned fixtures, run `powershell.exe -NoProfile -File .\scripts\start_station.ps1 -Station alpha -DeveloperSoftware -RequireWindowsPlatform -Preflight`. Preflight opens no peer session. Remove `-DeveloperSoftware` for the default hardware policy. Provision and independently pin the approved PKCS#11 driver and enroll the matching identity before testing hardware custody. Missing provisioning must stop startup.
+
+The check reads the TPM version through Windows TBS and the Secure Boot state reported by Windows. Unavailable or disabled status fails the requirement. This does not attest measured boot, seal keys, verify the signer or change firmware settings.
+
 **Deployment remains blocked.** This profile is for controlled evaluation with non-operational messages. Install the same reviewed release on both peers. Older peers lack the authenticated stream close cell and can use a different rekey format. There is no compatibility downgrade.
 
 For Python deployment, follow the [production boot configuration migration](boot-config-trust.md). The production loaders require a pinned ML-DSA-87 signer and a fresh signed counter.

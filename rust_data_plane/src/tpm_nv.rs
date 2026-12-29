@@ -328,15 +328,19 @@ impl WindowsTbsTransport {
             if tbs.is_null() {
                 return false;
             }
-            let is_present_fn = GetProcAddress(tbs, c"Tbsi_Is_Tpm_Present".as_ptr());
-            if is_present_fn.is_null() {
+            let device_info = GetProcAddress(tbs, c"Tbsi_GetDeviceInfo".as_ptr());
+            if device_info.is_null() {
                 let _ = FreeLibrary(tbs);
                 return false;
             }
-            let is_present: extern "system" fn() -> u32 = std::mem::transmute(is_present_fn);
-            let ok = is_present() != 0;
+            // TPM_DEVICE_INFO contains four UINT32 values. The second
+            // field identifies the device version, independent of the API.
+            let get_info: unsafe extern "system" fn(u32, *mut std::ffi::c_void) -> u32 =
+                std::mem::transmute(device_info);
+            let mut info = [2u32, 0, 0, 0];
+            let status = get_info(std::mem::size_of_val(&info) as u32, info.as_mut_ptr().cast());
             let _ = FreeLibrary(tbs);
-            ok
+            status == 0 && info[1] == 2
         }
     }
 

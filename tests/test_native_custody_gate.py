@@ -192,6 +192,23 @@ class NativeCustody(unittest.TestCase):
         self.assertIs(report["pkcs11_token_present"], False)
         self.assertIs(report["pkcs11_signing_verified"], False)
 
+    def test_platform_requirement_rejects_ambiguous_arguments(self):
+        flag = "--require-windows-platform"
+        for args in (["node", flag, flag], ["node", flag + "=false"], ["keygen", flag]):
+            result = self.cli(*args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("standalone node flag", result.stderr)
+            self.assertNotIn("LISTENING", result.stdout)
+
+    def test_platform_check_is_separate_from_signer_custody(self):
+        check = self.cli("windows-platform-check")
+        if check.returncode == 0:
+            self.assertEqual(os.name, "nt")
+            self.assertIn("Signing custody untested", check.stdout)
+        else:
+            self.assertIn("TPM 2.0 and Secure Boot required", check.stderr)
+        self.assertFalse(list(self.root.iterdir()))
+
     def test_disk_key_refusal_precedes_all_writes(self):
         args = ["auth-keygen", "--out-sk", "seed", "--out-pk", "public"]
         for name in ("P2P_PRODUCTION", "SECURE_P2P_PRODUCTION", "P2P_TS_MODE"):

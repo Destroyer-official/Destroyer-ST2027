@@ -4440,7 +4440,8 @@ fn validate_developer_session(command: &str, args: &[String]) {
             fail("duplicate developer session option");
         }
         match flag {
-            "--developer-session" | "--zero-footprint" | "--require-mutual-auth" | "--require-cookie" => {}
+            "--developer-session" | "--zero-footprint" | "--require-mutual-auth" | "--require-cookie"
+            | "--require-windows-platform" => {}
             "--transport" | "--bind" | "--to" | "--role" | "--callsign" | "--auth-pk-file"
             | "--auth-sk-file" | "--peer-auth-pk-file" | "--psk-file" => {
                 if options.next().is_none_or(|v| v.trim().is_empty() || v.starts_with("--")
@@ -4482,7 +4483,7 @@ fn validate_production_session(command: &str, args: &[String]) {
         match flag {
             "--production" | "--require-mutual-auth" | "--zero-footprint" | "--poisson"
             | "--headless" | "--stdin" | "--auth-pkcs11" | "--tor" | "--strategic-mode"
-            | "--require-cookie" | "--onion-auth-sk-stdin" => {}
+            | "--require-cookie" | "--onion-auth-sk-stdin" | "--require-windows-platform" => {}
             "--role" | "--bind" | "--to" | "--transport" | "--callsign" | "--psk-file"
             | "--auth-pkcs11-label" | "--auth-pkcs11-id" | "--auth-pk-file" | "--peer-auth-pk-file"
             | "--quantum" | "--interval-ms" | "--timeout-ms" | "--kex-timeout-ms"
@@ -4546,6 +4547,7 @@ fn cmd_node(args: &[String]) {
         );
         println!("  --transport <udp|tor|stream>   Transport plane (default: udp; auto-selects tor on --tor or *.onion)");
         println!("  --tor                          Enable privilege-separated embedded Arti v3 onion bridge");
+        println!("  --require-windows-platform     Require Windows TPM 2.0 and Secure Boot before starting");
         println!("  --zero-footprint               RAM-only session keys & anti-replay (refuses static keys & .state disk files)");
         println!("  --bind ADDR                    Local socket address to bind (udp/stream mode)");
         println!("  --to ADDR                      Remote peer address (IP:port or <56-char>.onion:port)");
@@ -11677,6 +11679,35 @@ fn cmd_pir_fetch(args: &[String]) {
     }
 }
 
+#[cfg(windows)]
+fn windows_secure_boot_enabled() -> bool {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueA(key: isize, subkey: *const std::ffi::c_char, name: *const std::ffi::c_char,
+            flags: u32, kind: *mut u32, data: *mut std::ffi::c_void, length: *mut u32) -> i32;
+    }
+    const HKLM: isize = 0x80000002_u32 as i32 as isize;
+    const RRF_RT_REG_DWORD: u32 = 0x10;
+    let mut value = 0u32;
+    let mut size = std::mem::size_of_val(&value) as u32;
+    // Read a single DWORD. Missing, unreadable or differently typed values
+    // cannot satisfy an explicit platform requirement.
+    let status = unsafe {
+        RegGetValueA(HKLM, c"SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State".as_ptr(),
+            c"UEFISecureBootEnabled".as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(),
+            std::ptr::addr_of_mut!(value).cast(), &mut size)
+    };
+    status == 0 && size == 4 && value == 1
+}
+
+fn require_windows_platform() {
+    #[cfg(windows)]
+    if windows_secure_boot_enabled() && probe_tpm2_present() {
+        return;
+    }
+    fail("Windows TPM 2.0 and Secure Boot required; platform status unavailable or disabled")
+}
+
 fn probe_tpm2_present() -> bool {
     #[cfg(windows)]
     {
@@ -12293,6 +12324,14 @@ fn main() {
     if args[2..].iter().any(|s| s.starts_with("--production=") || s.starts_with("--strict-hardware=") || s.starts_with("--developer-session=")) {
         fail("use --production and --strict-hardware as standalone flags, likewise --developer-session");
     }
+    if args[2..].iter().any(|s| s.starts_with("--require-windows-platform")) {
+        if args[1] != "node"
+            || args[2..].iter().filter(|s| s.starts_with("--require-windows-platform")).count() != 1
+            || !has_flag(&args[2..], "--require-windows-platform") {
+            fail("use --require-windows-platform once as a standalone node flag");
+        }
+        require_windows_platform();
+    }
     if !matches!(args[1].as_str(), "-h" | "--help" | "help") {
         let session = matches!(args[1].as_str(), "node" | "channel" | "terminal" | "kex-listen" | "kex-connect");
         if has_flag(&args[2..], "--production") || (session && (has_flag(&args[2..], "--strict-hardware")
@@ -12408,6 +12447,10 @@ fn main() {
         "pir-server" => cmd_pir_server(&args[2..]),
         "pir-fetch" => cmd_pir_fetch(&args[2..]),
         "production-check" => cmd_production_check(&args[2..]),
+        "windows-platform-check" if args.len() == 2 => {
+            require_windows_platform();
+            println!("Windows TPM 2.0 and Secure Boot detected. Signing custody untested.");
+        }
         "zeroize" | "purge" => cmd_zeroize(&args[2..]),
         "selftest" => cmd_selftest(),
         "-h" | "--help" | "help" => usage(),

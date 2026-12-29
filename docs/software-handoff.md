@@ -2,6 +2,17 @@
 
 **Release decision: blocked.** Use disposable test identities and synthetic data. This review provides no military accreditation, quantified security comparison, or guarantee against a compromised endpoint. The independent assessor must identify the exact source revision, toolchain, binary hashes, device inventory and approved operating conditions before repeating any checks.
 
+## Windows platform evaluation on 2026-12-29
+
+The test host reported TPM 2.0, Secure Boot and running virtualization-based security. The configured SoftHSM module is software. The pinned PowerShell preflight passed in explicit software mode with disposable files and refused default hardware mode without a provisioned signer. No TPM credentials were provisioned or used to sign.
+
+With `--require-windows-platform` on both native nodes, the no-peer timeout check passed. A two-console public Tor session on the same host delivered all six synthetic messages exactly once in order across two rotations. Both peers authenticated shutdown and exited zero. Across 1,259 process samples, the monitor reported no errors and observed public connections only in the Tor workers. It found no remaining children or session work directories after exit. Sampling cannot exclude activity between observations.
+
+| Windows release executable | SHA-256 |
+| --- | --- |
+| secure-transmit.exe | `13be291fa54e09e9c0446c8e484c67b81147e0bda6f461b920843b834e33acf6` |
+| secure-transmit-tor.exe | `4227b5e73bc6de01b23b6832e3989d16e47439b5cad75be7a0d44f4ebf941239` |
+
 ## Release inventory and receipt interpretation
 
 The deployment preflight and build verifier share [the native inventory](../scripts/native_inventory.py). The manifest now covers 190 files, including all 57 Rust files in the data plane source tree, the Tor bridge source, vendored bridge dependencies, the advisory audit code, the audit public key and both Python requirements files. New source files require reviewed digest entries. Intentional removals also require a baseline review. Compare the inventory against an independently trusted revision. A manifest stored alongside source cannot establish authenticity on its own.
