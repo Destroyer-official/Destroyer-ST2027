@@ -2,7 +2,15 @@
 
 **Release decision: blocked.** Use disposable test identities and synthetic data. This review provides no military accreditation, quantified security comparison, or guarantee against a compromised endpoint. The independent assessor must identify the exact source revision, toolchain, binary hashes, device inventory and approved operating conditions before repeating any checks.
 
-## Windows platform evaluation on 2026-12-29
+## Mandatory Windows production checks on 2026-12-29
+
+The updated native production session commands and Windows launcher require TPM 2.0 and Secure Boot. The deployment checker requires explicit Windows Secure Boot evidence. The updated launcher limits child environment inheritance and holds credential files open against changes. The test driver used an inert signer fixture for launcher argument checks. Physical signing remains unverified.
+
+Windows release results include 317 library tests, 98 selected regressions and Clippy with warnings denied. The first public Tor attempt stopped during service publication before any message exchange. The cause remains undetermined. Cleanup found no remaining children or session directories. After adding diagnostic categories to the test driver, a retry on the same binaries with two disposable software identities delivered six of six messages in order across two rotations. Both clients authenticated shutdown and exited zero. The monitor recorded 681 samples with no sampling errors and observed public sockets only on the two workers. It found no remaining children or session directories.
+
+Client SHA-256 was `1416551dbbcaa38416b77a20f731840882b73081ef444eef32ed1861f477e76b`. The bridge hash was unchanged from the preceding evaluation below. These single-host results do not establish independent custody or reliable service availability.
+
+## Earlier Windows platform evaluation on 2026-12-29
 
 The test host reported TPM 2.0, Secure Boot and running virtualization-based security. The configured SoftHSM module is software. The pinned PowerShell preflight passed in explicit software mode with disposable files and refused default hardware mode without a provisioned signer. No TPM credentials were provisioned or used to sign.
 

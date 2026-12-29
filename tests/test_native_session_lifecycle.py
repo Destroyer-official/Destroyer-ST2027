@@ -509,7 +509,7 @@ def test_developer_stream_lifecycle(lab, station_root, launcher):
         b.send("exercise-bravo-ready")
         a.until("exercise-bravo-ready")
         if launcher:
-            for key_path in (station_root / "a.pk", station_root / "b.pk"):
+            for key_path in (station_root / n for n in ("a.pk", "b.pk", "a.sk", "b.sk", "shared")):
                 with pytest.raises(PermissionError):
                     with key_path.open("r+b"):
                         pass

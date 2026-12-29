@@ -51,6 +51,8 @@ class DeploymentEvidence(unittest.TestCase):
             pkcs11_signing_verified=True, tor_bridge_present=True, tor_bridge_verified=True,
             accredited_government_ato=False,
         )
+        if os.name == "nt":
+            self.evidence["windows_secure_boot"] = True
 
     def set_bridge_lock(self, *versions):
         rel = "tor_transport/Cargo.lock"
@@ -91,6 +93,9 @@ class DeploymentEvidence(unittest.TestCase):
             self.run_native.return_value.stdout = json.dumps(partial)
             self.assertFalse(self.check(), name)
         for value in (False, 1, "true", None):
+            if os.name == "nt":
+                self.run_native.return_value.stdout = json.dumps(dict(self.evidence, windows_secure_boot=value))
+                self.assertFalse(self.check())
             self.run_native.return_value.stdout = json.dumps(dict(self.evidence, pkcs11_signing_verified=value))
             self.assertFalse(self.check())
         for invalid in ("", "[]", '{"production_env":false,' + json.dumps(self.evidence)[1:]):
@@ -258,6 +263,12 @@ class NativeCustody(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         data = json.loads(result.stdout)
         self.assertIs(data["production_env"], True)
+        if os.name == "nt":
+            self.assertIs(type(data["windows_secure_boot"]), bool)
+            self.assertEqual(self.cli("windows-platform-check").returncode == 0,
+                             data["windows_secure_boot"] and data["tpm2_present"])
+        else:
+            self.assertIsNone(data["windows_secure_boot"])
         self.assertIs(data["pkcs11_signing_verified"], False)
         self.assertIs(data["accredited_government_ato"], False)
         self.assertNotIn("pkcs11_serial", data)

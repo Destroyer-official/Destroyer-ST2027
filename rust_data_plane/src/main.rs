@@ -11750,6 +11750,10 @@ fn cmd_production_check(args: &[String]) {
     drop(memlock_probe);
     let prod_env = policy::is_production_env();
     let tpm2_present = probe_tpm2_present();
+    #[cfg(windows)]
+    let windows_secure_boot = Some(windows_secure_boot_enabled());
+    #[cfg(not(windows))]
+    let windows_secure_boot: Option<bool> = None;
 
     let tor_bin = find_tor_bridge_binary(args);
     let tor_bridge_present = tor_bin.is_file();
@@ -11767,7 +11771,7 @@ fn cmd_production_check(args: &[String]) {
     // in, consume a PIN attempt or sign when another prerequisite already failed.
     let (pkcs11_token_present, pkcs11_signing_verified, pkcs11_detail) = if strict_hw {
         if !prod_env || !memlock_supported || !harden.dumps_suppressed
-            || !tpm2_present || !tor_bridge_verified
+            || !tpm2_present || windows_secure_boot == Some(false) || !tor_bridge_verified
         {
             (false, false, "prerequisites failed, signing skipped")
         } else {
@@ -11797,6 +11801,7 @@ fn cmd_production_check(args: &[String]) {
         "memlock_supported": memlock_supported,
         "production_env": prod_env,
         "tpm2_present": tpm2_present,
+        "windows_secure_boot": windows_secure_boot,
         "pkcs11_token_present": pkcs11_token_present,
         "pkcs11_signing_verified": pkcs11_signing_verified,
         "tor_bridge_verified": tor_bridge_verified,
@@ -12345,7 +12350,15 @@ fn main() {
         if policy::is_production_env() {
             match args[1].as_str() {
                 "kex-listen" | "kex-connect" => fail("production refuses export of session keys, use node"),
-                "node" | "terminal" | "channel" => validate_production_session(&args[1], &args[2..]),
+                "node" | "terminal" | "channel" => {
+                    validate_production_session(&args[1], &args[2..]);
+                    // Direct invocation must enforce the same Windows policy
+                    // as the station launcher, including environment-only production.
+                    #[cfg(windows)]
+                    if !has_flag(&args[2..], "--require-windows-platform") {
+                        require_windows_platform();
+                    }
+                }
                 _ => {}
             }
         }

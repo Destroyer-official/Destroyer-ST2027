@@ -267,6 +267,18 @@ with tempfile.TemporaryDirectory() as tmp:
         print("no reported drops, child-only sockets, work directories cleared")
     except (pytest.fail.Exception, AssertionError, OSError, subprocess.SubprocessError) as e:
         print("exercise failed", stage, type(e).__name__, [p.proc.poll() for p in peers])
+        # Keep addresses and messages out of diagnostics. EOF can arrive
+        # just before Windows makes a worker's exit status available.
+        for index, peer in enumerate(peers):
+            if not peer.reader.is_alive():
+                try:
+                    peer.proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    pass
+            categories = ("timeout", "timed out", "bootstrap", "unavailable",
+                          "refused", "failed", "closed", "panic", "denied")
+            print("station", index, "exit", peer.proc.poll(), "diagnostics",
+                  [word for word in categories if any(word in line.lower() for line in peer.log)])
         if len(peers) == 2:
             print("latest step and confirmation",
                   max(rotations(peers[0], "STEP"), default=0),

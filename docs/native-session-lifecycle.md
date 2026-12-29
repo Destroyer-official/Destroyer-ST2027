@@ -2,7 +2,11 @@
 
 ## Windows platform policy
 
-Run `secure-transmit.exe windows-platform-check` against the verified release. To enforce this at startup, pass `--require-windows-platform` to the native `node` command, including for Tor sessions, or `-RequireWindowsPlatform` to `scripts/start_station.ps1`. Repeat the switch on every launch. It is optional and fails on other operating systems. The station script uses loopback by default. This switch does not select Tor.
+Run `secure-transmit.exe windows-platform-check` against the verified release. Windows production sessions require TPM 2.0 and Secure Boot automatically in the station launcher and native client, including Tor sessions. Strict hardware diagnostics check these prerequisites before attempting signing. Windows deployment requires explicit Secure Boot evidence from the updated binary. Rebuild and independently repin the client before use.
+
+For developer sessions, use `--require-windows-platform` on the native `node` command or `-RequireWindowsPlatform` on the launcher to require the same platform checks. The explicit switch fails on other operating systems. The station script uses loopback by default. This switch does not select Tor.
+
+The launcher holds read-sharing handles on the PSK and the seed or PIN file through child exit. Use 64 hex characters with an optional LF or CRLF for the PSK and seed. The launcher checks size and the native client validates key contents. The launcher removes both station environment prefixes and redundant secret paths before invoking the diagnostic or node. Only the hardware node receives the selected PIN path. Separate processes under one account still share file access.
 
 For an isolated software preflight with disposable, separately pinned fixtures, run `powershell.exe -NoProfile -File .\scripts\start_station.ps1 -Station alpha -DeveloperSoftware -RequireWindowsPlatform -Preflight`. Preflight opens no peer session. Remove `-DeveloperSoftware` for the default hardware policy. Provision and independently pin the approved PKCS#11 driver and enroll the matching identity before testing hardware custody. Missing provisioning must stop startup.
 

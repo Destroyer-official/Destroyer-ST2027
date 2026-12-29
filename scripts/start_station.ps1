@@ -10,6 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 if (!$DeveloperSoftware) {
+    $RequireWindowsPlatform = $true
     $env:P2P_PRODUCTION = '1'
     $env:SECURE_P2P_PRODUCTION = '1'
 }
@@ -56,8 +57,12 @@ $peerHandle = $null
 $localHandle = $null
 $stream = $null
 $driver = $null
+$pskHandle = $null
+$credentialHandle = $null
+$removedSettings = @{}
+$pinInstalled = $false
 try {
-    # The child inherits the full environment, including paired station settings.
+    # Reject plaintext PINs before removing station-specific settings.
     foreach ($name in @('P2P_HSM_PIN', 'P2P_ALPHA_HSM_PIN', 'P2P_BRAVO_HSM_PIN')) {
         if ([Environment]::GetEnvironmentVariable($name)) { throw 'Forbidden plaintext PIN' }
     }
@@ -74,16 +79,14 @@ try {
         $sha.Dispose()
     }
     if ($actual -ne $expected) { throw 'Release identity not confirmed' }
-    if ($RequireWindowsPlatform) {
-        & $binary windows-platform-check
-        if ($LASTEXITCODE -ne 0) { throw 'Windows platform check failed' }
-    }
 
     $psk = Read-StationSetting PSK_FILE
     $peer = Read-StationSetting PEER_AUTH_PK_FILE
     $local = Read-StationSetting AUTH_PK_FILE
     $label = Read-StationSetting AUTH_PKCS11_LABEL
     foreach ($path in @($psk, $peer, $local)) { Assert-StationFile $path }
+    $pskHandle = [IO.File]::OpenRead($psk)
+    if ($pskHandle.Length -lt 64 -or $pskHandle.Length -gt 66) { throw 'Invalid PSK file size' }
     if ($DeveloperSoftware) {
         foreach ($name in @('P2P_PRODUCTION','SECURE_P2P_PRODUCTION','P2P_TS_MODE',
                              'P2P_REQUIRE_HARDWARE','P2P_HARDWARE_STRICT')) {
@@ -100,12 +103,17 @@ try {
         if ($env:ST2027_LAB_MODE) { throw 'Conflicting lab configuration' }
         $seed = Read-StationSetting AUTH_SK_FILE
         Assert-StationFile $seed
-        if ($seed -eq $psk) { throw 'Independent credentials required' }
+        if ([IO.Path]::GetFullPath($seed) -eq [IO.Path]::GetFullPath($psk)) { throw 'Independent credentials required' }
+        $credentialHandle = [IO.File]::OpenRead($seed)
+        if ($credentialHandle.Length -lt 64 -or $credentialHandle.Length -gt 66) { throw 'Invalid seed file size' }
         $provider = @('--developer-session','--auth-sk-file',$seed)
         [Console]::Error.WriteLine('DEVELOPMENT ONLY. Software identity. No hardware custody.')
     } else {
-        $env:P2P_HSM_PIN_FILE = Read-StationSetting HSM_PIN_FILE
-        Assert-StationFile $env:P2P_HSM_PIN_FILE
+        $pinPath = Read-StationSetting HSM_PIN_FILE
+        Assert-StationFile $pinPath
+        if ([IO.Path]::GetFullPath($pinPath) -eq [IO.Path]::GetFullPath($psk)) { throw 'Independent credentials required' }
+        $credentialHandle = [IO.File]::OpenRead($pinPath)
+        if (!$credentialHandle.Length) { throw 'Empty PIN file' }
         Assert-StationFile $env:P2P_PKCS11_MODULE
         if (!$label -or $env:P2P_HSM_PIN -or $env:P2P_PKCS11_SHA384 -notmatch '\A[a-fA-F0-9]{96}\z') {
             throw 'Missing hardware settings or forbidden PIN'
@@ -166,16 +174,38 @@ try {
     }
     if ($Station -eq 'bravo' -and $port -eq 0) { throw 'Peer port required' }
     $options += $endpoint
-    if ($RequireWindowsPlatform) { $options += '--require-windows-platform' }
+    # Both the diagnostic and node inherit this process environment. Resolve
+    # station settings first, then remove both namespaces and redundant paths.
+    foreach ($name in [Environment]::GetEnvironmentVariables().Keys) {
+        if ($name -match '^P2P_(ALPHA_|BRAVO_|(AUTH_SK_FILE|PSK_FILE|HSM_PIN_FILE)$)') {
+            $removedSettings[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $null)
+        }
+    }
+    if ($RequireWindowsPlatform) {
+        & $binary windows-platform-check
+        if ($LASTEXITCODE -ne 0) { throw 'Windows platform check failed' }
+        $options += '--require-windows-platform'
+    }
     if ($Preflight) { exit 0 }
+    if (!$DeveloperSoftware) {
+        $env:P2P_HSM_PIN_FILE = $pinPath
+        $pinInstalled = $true
+    }
     & $binary @options
     exit $LASTEXITCODE
 } catch {
     [Console]::Error.WriteLine("Station $Station refused. Check release and identity digests, endpoint, provisioned files and hardware settings.")
     exit 2
 } finally {
+    if ($credentialHandle) { $credentialHandle.Dispose() }
+    if ($pskHandle) { $pskHandle.Dispose() }
     if ($peerHandle) { $peerHandle.Dispose() }
     if ($localHandle) { $localHandle.Dispose() }
     if ($driver) { $driver.Dispose() }
     if ($stream) { $stream.Dispose() }
+    if ($pinInstalled) { [Environment]::SetEnvironmentVariable('P2P_HSM_PIN_FILE', $null) }
+    foreach ($name in $removedSettings.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $removedSettings[$name])
+    }
 }

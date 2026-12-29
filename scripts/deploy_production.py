@@ -413,6 +413,8 @@ class ProductionDeployer:
                 "os_hardening_dumps_suppressed", "tpm2_present", "pkcs11_token_present",
                 "pkcs11_signing_verified", "tor_bridge_present", "tor_bridge_verified",
             )
+            if sys.platform == "win32":
+                checks += ("windows_secure_boot",)
             if (not isinstance(evidence, dict) or any(evidence.get(key) is not True for key in checks)
                     or evidence.get("accredited_government_ato") is not False):
                 self.log_error("Native strict hardware evidence incomplete")

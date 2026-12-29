@@ -42,26 +42,54 @@ def test_station_preflight_and_rejection_without_launch(tmp_path):
     script.write_bytes((ROOT / "scripts/start_station.ps1").read_bytes())
     binary = tmp_path / "rust_data_plane/target/release/secure-transmit.exe"
     binary.parent.mkdir(parents=True)
-    binary.write_bytes(b"inert release")
+    # This inert stand-in checks both child environments without a real token.
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    stub = tmp_path / "Probe.cs"
+    stub.write_text("""
+using System;
+public class Probe {
+    public static int Main(string[] args) {
+        foreach (string key in Environment.GetEnvironmentVariables().Keys) {
+            if (key.StartsWith("P2P_ALPHA_") || key.StartsWith("P2P_BRAVO_") ||
+                key == "P2P_AUTH_SK_FILE" || key == "P2P_PSK_FILE") return 3;
+        }
+        string pin = Environment.GetEnvironmentVariable("P2P_HSM_PIN_FILE");
+        if (args.Length == 1 && args[0] == "windows-platform-check")
+            return pin == null && Environment.GetEnvironmentVariable("DENY_PLATFORM") == null ? 0 : 4;
+        return args[0] == "node" && Array.IndexOf(args, "--require-windows-platform") >= 0 &&
+            pin == Environment.GetEnvironmentVariable("EXPECTED_PIN_PATH") ? 0 : 5;
+    }
+}
+""")
+    subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command",
+                    "Add-Type -Path $env:PROBE_SRC -OutputAssembly $env:PROBE_EXE "
+                    "-OutputType ConsoleApplication -ErrorAction Stop"],
+                   env=dict(os.environ, LIB="", PROBE_SRC=str(stub), PROBE_EXE=str(binary)), check=True, timeout=60)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("P2P_", "SECURE_P2P_"))}
     digest = hashlib.sha384(binary.read_bytes()).hexdigest()
     env.update(P2P_NATIVE_SHA384=digest, P2P_PKCS11_MODULE=str(binary),
                P2P_PKCS11_SHA384=digest, P2P_ALPHA_AUTH_PKCS11_LABEL="test")
     for var, value in (("AUTH_PK_FILE", b"01" * 2592), ("PEER_AUTH_PK_FILE", b"02" * 2592),
-                       ("HSM_PIN_FILE", b"inert"), ("PSK_FILE", b"inert")):
+                       ("HSM_PIN_FILE", b"inert"), ("PSK_FILE", b"ab" * 32)):
         path = tmp_path / var
         path.write_bytes(value)
         env["P2P_ALPHA_" + var] = str(path)
         if var.endswith("_PK_FILE"):
             env["P2P_ALPHA_" + var.removesuffix("_FILE") + "_SHA384"] = hashlib.sha384(value).hexdigest()
 
-    def preflight(*flags, station="alpha", pair=True, **overrides):
-        powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    def preflight(*flags, station="alpha", pair=True, launch=False, **overrides):
         return subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-File", script,
-                               *(("-Pair",) if pair else ()), "-Station", station, "-Preflight", *flags],
+                               *(("-Pair",) if pair else ()), "-Station", station,
+                               *([] if launch else ["-Preflight"]), *flags],
                               env={**env, **overrides}, capture_output=True, timeout=45).returncode
 
     assert preflight() == 0
+    assert preflight(DENY_PLATFORM="1") != 0
+    assert preflight(launch=True, EXPECTED_PIN_PATH=env["P2P_ALPHA_HSM_PIN_FILE"],
+                     P2P_HSM_PIN_FILE="unused", P2P_BRAVO_AUTH_SK_FILE="other",
+                     P2P_PSK_FILE="unused", P2P_AUTH_SK_FILE="unused") == 0
+    assert preflight(P2P_ALPHA_HSM_PIN_FILE=env["P2P_ALPHA_PSK_FILE"]) != 0
+    assert preflight(P2P_ALPHA_PSK_FILE=env["P2P_ALPHA_HSM_PIN_FILE"]) != 0
     assert preflight(P2P_ALPHA_BIND_ENDPOINT="[::1]:9060") == 0
     for endpoint in ("127.1:9000", "localhost:9000", "[127.0.0.1]:9000", "127.0.0.1:65536"):
         assert preflight(P2P_ALPHA_BIND_ENDPOINT=endpoint) != 0
@@ -89,7 +117,7 @@ def test_station_preflight_and_rejection_without_launch(tmp_path):
 
     assert preflight(P2P_PKCS11_SHA384="0" * 96) != 0
     seed = tmp_path / "seed"
-    seed.write_bytes(b"inert")
+    seed.write_bytes(b"cd" * 32)
     env["P2P_ALPHA_AUTH_SK_FILE"] = str(seed)
     assert preflight("-DeveloperSoftware") != 0
     for key in ("P2P_PKCS11_MODULE", "P2P_PKCS11_SHA384", "P2P_ALPHA_AUTH_PKCS11_LABEL",
@@ -97,6 +125,7 @@ def test_station_preflight_and_rejection_without_launch(tmp_path):
         del env[key]
     assert preflight() != 0
     assert preflight("-DeveloperSoftware") == 0
+    assert preflight("-DeveloperSoftware", P2P_ALPHA_AUTH_SK_FILE=str(tmp_path) + r"\.\PSK_FILE") != 0
     (tmp_path / "PEER_AUTH_PK_FILE").write_bytes(b"03" * 2592)
     assert preflight("-DeveloperSoftware") != 0
     (tmp_path / "PEER_AUTH_PK_FILE").write_bytes(b"02" * 2592)
