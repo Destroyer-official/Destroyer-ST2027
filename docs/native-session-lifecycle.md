@@ -24,7 +24,9 @@ Upgrade both stations together. The initiator coordinates key rotation in ordere
 
 When the responder quits first, it sends a separate authenticated request and continues processing any rotation in flight. The initiator drains pending work before sending the first close frame. A request cannot substitute for either authenticated close frame. This change also requires upgrading both peers.
 
-For a bounded Tor startup the client reserves up to five seconds of the existing deadline for worker shutdown. The worker timer stops on connection. The client continues to enforce its own deadline through authentication. This does not guarantee cleanup after forced termination, interruption during key exchange or power loss.
+For a bounded Tor startup the client reserves up to five seconds of the existing deadline for worker shutdown. Bootstrap, publication and first connection share the worker budget. An explicit longer startup budget no longer encounters a separate 120-second publication cutoff. The native stream default remains 120 seconds. The standalone bridge retains a 120-second publication limit when no startup budget is supplied. An ended status stream is an error. Publication still requires Arti to report full reachability.
+
+The worker timer stops on connection, including the first accepted stream handed to the multi-responder. The client continues to enforce its own deadline through authentication. This does not guarantee cleanup after forced termination, interruption during key exchange or power loss. Rebuild the Tor bridge and verify its new SHA-384 pin independently before use.
 
 ## Native worker isolation
 

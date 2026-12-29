@@ -2,6 +2,14 @@
 
 **Release decision: blocked.** Use disposable test identities and synthetic data. This review provides no military accreditation, quantified security comparison, or guarantee against a compromised endpoint. The independent assessor must identify the exact source revision, toolchain, binary hashes, device inventory and approved operating conditions before repeating any checks.
 
+## Tor bridge startup revision on 2026-12-29
+
+The bridge now uses the existing worker deadline for bounded publication and stops the multi-responder startup timer after its first accepted stream reaches the queue. An independent 120-second publication cutoff could previously terminate a longer attempt. The earlier failed attempt did not retain enough diagnostic information to establish its cause.
+
+On one Windows host the rebuilt release bridge passed the forced startup timeout check. Two fresh public Tor sessions used disposable software identities with the Windows platform requirement enabled. Bravo initiated shutdown after six messages and two rotations. Alpha initiated shutdown after sixteen messages and seven rotations. Both runs matched authentication strings, delivered every synthetic message once in order and completed authenticated shutdown on both peers. The monitor recorded 755 and 1,027 process samples respectively, with no sampling errors, public sockets observed only in bridge workers, and no remaining children or session directories. The multi-responder mode was not exercised on public Tor.
+
+The client SHA-256 remained `1416551dbbcaa38416b77a20f731840882b73081ef444eef32ed1861f477e76b`. The new bridge SHA-256 was `eabc0130c14b7d95ab3fa005b5e06ef5d74690490ec5b342f73b4de528da6bd3`. Both the signed offline mirror and live OSV checks passed for 29 Python pins. These checks do not cover unlisted dependencies.
+
 ## Mandatory Windows production checks on 2026-12-29
 
 The updated native production session commands and Windows launcher require TPM 2.0 and Secure Boot. The deployment checker requires explicit Windows Secure Boot evidence. The updated launcher limits child environment inheritance and holds credential files open against changes. The test driver used an inert signer fixture for launcher argument checks. Physical signing remains unverified.

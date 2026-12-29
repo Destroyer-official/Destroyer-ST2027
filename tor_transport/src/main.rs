@@ -1009,6 +1009,29 @@ fn decode_mux_packet(buf: &[u8]) -> io::Result<(u32, u8, &[u8])> {
     Ok((conn_id, op, &buf[5..]))
 }
 
+async fn wait_for_publication(
+    mut events: impl futures::Stream<Item = bool> + Unpin,
+    startup_bounded: bool,
+) -> Result<(), String> {
+    let published = async {
+        while let Some(reachable) = events.next().await {
+            if reachable {
+                return Ok(());
+            }
+        }
+        Err("onion status stream closed before publication".to_string())
+    };
+    // With a parent budget, main already covers bootstrap, publication
+    // and first connection with one timer. Never restart that timer here.
+    if startup_bounded {
+        published.await
+    } else {
+        tokio::time::timeout(std::time::Duration::from_secs(120), published)
+            .await
+            .map_err(|_| "onion publication timed out".to_string())?
+    }
+}
+
 async fn setup_responder_onion(
     args: &[String],
     work: &VolatileWorkDir,
@@ -1072,20 +1095,10 @@ async fn setup_responder_onion(
     let onion_str = hsid.display_unredacted().to_string();
 
     eprintln!("[TOR-BRIDGE] Publishing ephemeral v3 onion descriptor & building intro circuits...");
-    let mut hs_status = svc.status_events();
-    let reachable = tokio::time::timeout(std::time::Duration::from_secs(120), async {
-        while let Some(st) = hs_status.next().await {
-            if st.state().is_fully_reachable() {
-                return true;
-            }
-        }
-        false
-    })
-    .await
-    .unwrap_or(false);
-    if !reachable {
-        return Err("onion service descriptor failed to reach published intro circuits within 120s".to_string());
-    }
+    wait_for_publication(
+        svc.status_events().map(|st| st.state().is_fully_reachable()),
+        startup_budget(args)?.is_some(),
+    ).await?;
     eprintln!("[ONION] {onion_str}:{port}");
     Ok((client, svc, rend_requests, port))
 }
@@ -1342,12 +1355,17 @@ async fn run_responder(
     }
 }
 
-async fn run_multi_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), String> {
+async fn run_multi_responder(
+    args: &[String],
+    work: &VolatileWorkDir,
+    ready: tokio::sync::oneshot::Sender<()>,
+) -> Result<(), String> {
     let enforced_quantum = parse_enforced_quantum(args)?;
     let (_client, _svc, rend_requests, port) = setup_responder_onion(args, work).await?;
 
     let (inc_tx, inc_rx) = tokio::sync::mpsc::channel(MAX_MUX_CONNECTIONS);
     let accept_task = tokio::spawn(async move {
+        let mut ready = Some(ready);
         let mut stream_reqs = Box::pin(tor_hsservice::handle_rend_requests(rend_requests));
         while let Some(req) = stream_reqs.next().await {
             match req.request() {
@@ -1357,6 +1375,9 @@ async fn run_multi_responder(args: &[String], work: &VolatileWorkDir) -> Result<
                     };
                     if inc_tx.send(ds).await.is_err() {
                         break;
+                    }
+                    if let Some(sender) = ready.take() {
+                        let _ = sender.send(());
                     }
                 }
                 _ => {
@@ -1663,7 +1684,7 @@ fn main() {
             r = async {
                 match mode.as_str() {
                     "responder" => run_responder(&args, &work, ready).await,
-                    "multi-responder" => run_multi_responder(&args, &work).await,
+                    "multi-responder" => run_multi_responder(&args, &work, ready).await,
                     "initiator" => run_initiator(&args, &work, ready).await,
                     _ => Err(format!("unknown --mode '{mode}'")),
                 }
@@ -1688,6 +1709,22 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn publication_requires_reachable_status_and_respects_outer_deadline() {
+        use futures::stream;
+        for bounded in [false, true] {
+            assert!(wait_for_publication(stream::iter([false, false]), bounded)
+                .await.unwrap_err().contains("closed"));
+            wait_for_publication(stream::iter([false, true]), bounded).await.unwrap();
+        }
+        let (_sender, rx) = tokio::sync::oneshot::channel();
+        tokio::select! {
+            _ = startup_expired(Some(std::time::Duration::from_millis(10)), rx) => (),
+            _ = wait_for_publication(stream::pending(), true) => panic!("published without readiness"),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => panic!("startup deadline lost"),
+        }
+    }
 
     #[tokio::test]
     async fn startup_budget_only_limits_unconnected_workers() {
