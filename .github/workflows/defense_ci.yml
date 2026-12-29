@@ -482,18 +482,10 @@ jobs:
           cargo build --locked --release --offline --manifest-path rust_data_plane/Cargo.toml --no-default-features --bin secure-transmit --bin verify-binaries
           cargo build --offline --manifest-path rust_data_plane/Cargo.toml --features lab-surfaces --bin secure-transmit
 
-      # Blocking gate: full test suite minus live-hardware tests (which require real TPM/HSM silicon).
-      # All 16 previously deselected tests (S-04) are fully resolved and re-enabled.
+      # Preserve failures and JUnit evidence from the same run on each OS.
       - name: Run Python Test Suite (blocking)
         run: |
-          python -m pytest tests/ -q -m "not live" --junitxml=test-results-${{ matrix.os }}.xml
-
-      # Advisory visibility on failure without duplicating passing runs.
-      - name: Run Full Suite (advisory traceback summary on failure)
-        if: failure()
-        continue-on-error: true
-        run: |
-          python -m pytest tests/ -q -m "not live" --tb=no -rf || true
+          python -m pytest tests/ -q -rf -m "not live" --junitxml=test-results-${{ matrix.os }}.xml
 
       - name: Upload Test Results
         if: always()

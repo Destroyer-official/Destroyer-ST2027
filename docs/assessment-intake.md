@@ -1,0 +1,29 @@
+# ST2027 independent assessment intake
+
+**Decision — evaluation only. Operational release is blocked.** Use disposable identities and synthetic data in an approved lab. This document records the software review and lists the original evidence still needed. It grants no authority to handle classified material.
+
+## Scope and provenance
+
+Identify the candidate by the full Git revision in the accompanying review record. Retrieve that revision from the authorized repository. Verify the archive digest over a separate trusted channel. An unsigned digest detects changes but cannot authenticate the publisher. The review packet contains no private keys or operational binaries.
+
+The two-console runs used one Windows account, release Rust processes, software identities and public Tor. See [the software record](software-handoff.md) and [session procedure](native-session-lifecycle.md). These checks cannot establish independent device custody, anonymity, secure erasure or field reliability. The subsequent CI and acceptance-test edits do not change the Rust binaries.
+
+## Stop conditions
+
+1. Require passing Windows and Linux workflows for the exact candidate. Preserve each original test report and every failed or cancelled result. The prior [workflow](https://github.com/Destroyer-official/Destroyer-ST2027/actions/runs/52332677263) had two outstanding nuclear-command test failures. Refer those to the responsible authority. Keep their tests enabled.
+2. Verify the source manifest, signed advisory snapshot and dependency versions. Repeat the online review when the snapshot expires or a pin changes. Preserve the source and binary hashes separately.
+3. Run `python -B -m scripts.verify_stage9_current --require-all` from the candidate root with the original evidence tree available. Exit 2 indicates an evidence or verification error. Exit 1 indicates unresolved cases. Neither permits release. A zero exit only indicates consistency of the supplied records.
+4. The [historical register](stage9/current.csv) lists 19 passes and six blocked cases. The three referenced report hashes matched local copies during intake. The original retained build tree was unavailable. Do not transfer historical passes to a new build. Obtain the originals from custody or establish new witnessed evidence under a separate revision.
+
+## Evidence requested from the laboratory
+
+| Case | Evidence to return |
+| --- | --- |
+| V04 | Device and provider attestations tied to the exact operation and candidate. |
+| V05 | Authorized unavailability test showing refusal with no fallback session. |
+| V08 | Independent Windows station inventories, executable hashes and separate authenticated session outcomes. |
+| V11 | Approved release job, signer identity, verified signatures and matching generated and delivered digests. |
+| V13 | Witnessed interruption and state-loss results with process exits and receiver acceptance counts. |
+| V15 | Physical reboot evidence linked to the approved checkpoint store and recovery profile. |
+
+Record the UTC time, assessor, approved scope, device identifiers, exact binary hashes and evidence digests. Keep original evidence under the assessor's access controls. Never put PINs, signing material, message text, onion addresses or live credentials in this packet. Return a separate signed assessment and decision through the authorized channel.

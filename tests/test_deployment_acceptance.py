@@ -1,5 +1,5 @@
 """Deployment decisions with isolated administrative fixtures."""
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, chdir, redirect_stdout
 import hashlib
 import io
 import json
@@ -67,11 +67,16 @@ class DeploymentAcceptance(unittest.TestCase):
     def test_strict_verification_rejects_skipped_checks(self):
         with patch("production_gate.is_ts_mode", return_value=True), \
                 patch.object(verify_deployment, "DeploymentVerifier") as local, \
-                patch("builtins.open", return_value=io.StringIO()), patch("os.makedirs"):
+                chdir(self.report.parent):
             local.return_value.baseline_data = {}
             local.return_value.run_all_verifications.return_value = SimpleNamespace(
                 all_passed=True, summary={"SKIP": 1}, timestamp=deployment.datetime.now(), recommendations=[])
             self.assertEqual(verify_deployment.main([]), 1)
+            baseline = self.report.parent / "notupload/backup/baseline_verification.json"
+            saved = json.loads(baseline.read_text(encoding="utf-8"))
+            self.assertIs(saved["all_passed"], False)
+            self.assertIs(saved["release_authorized"], False)
+            self.assertEqual(saved["summary"]["SKIP"], 1)
 
     def test_unreported_false_result_is_a_failure(self):
         verifier = verify_deployment.DeploymentVerifier()
