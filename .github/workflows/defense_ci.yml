@@ -204,17 +204,22 @@ jobs:
         run: |
           python scripts/generate_production_sbom.py --output-dir compliance_reports/sbom
 
-      - name: Verify Reproducible Build Manifest & Generate SLSA Attestation Receipt
+      - name: Verify local build inventory and generate a fresh receipt
         run: |
-          python scripts/verify_reproducible_build.py
+          python - <<'PY'
+          from pathlib import Path
+          from scripts.verify_reproducible_build import run_reproducible_build_verification
+          output = Path("compliance_reports/current-receipt")
+          output.mkdir(exist_ok=False)
+          raise SystemExit(run_reproducible_build_verification(output))
+          PY
 
       - name: Archive Cryptographic Compliance & Attestation Artifacts
         uses: actions/upload-artifact@5d5d22a31266ced268874388b861e4b58bb5c2f3  # v4.3.1
         with:
           name: defense-compliance-attestation-receipts
           path: |
-            compliance_reports/signed_reproducible_build_receipt.json
-            compliance_reports/reproducible_build_receipt.json
+            compliance_reports/current-receipt/
             compliance_reports/cavp_validation_report.json
             compliance_reports/acvp_cavp_validation_report.json
             compliance_reports/cnsa2_readiness_audit.json

@@ -11,6 +11,30 @@ from scripts import verify_reproducible_build as verifier
 from scripts import deploy_production, native_inventory
 
 
+def test_interrupted_verification_invalidates_old_success(tmp_path, monkeypatch):
+    receipt = tmp_path / "signed_reproducible_build_receipt.json"
+    receipt.write_text('{"overall_status":"PASS"}')
+    signature = receipt.with_suffix(".json.sig")
+    signature.write_bytes(b"old")
+    monkeypatch.setattr(native_inventory, "verify_dll", Mock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        verifier.run_reproducible_build_verification(tmp_path)
+    report = json.loads(receipt.read_bytes())
+    assert report["overall_status"] == "PENDING"
+    assert report["release_authorized"] is False
+    assert not signature.exists()
+
+
+def test_failed_replace_cleans_up_staged_receipt(tmp_path, monkeypatch):
+    path = tmp_path / "receipt"
+    path.write_bytes(b"pending")
+    monkeypatch.setattr(verifier.os, "replace", Mock(side_effect=PermissionError))
+    with pytest.raises(PermissionError):
+        verifier._publish(path, b"complete")
+    assert path.read_bytes() == b"pending"
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_dll_verification_uses_project_files(tmp_path, monkeypatch):
     root = verifier.PROJECT_ROOT
     monkeypatch.chdir(tmp_path)

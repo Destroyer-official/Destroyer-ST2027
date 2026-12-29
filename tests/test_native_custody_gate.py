@@ -197,6 +197,20 @@ class NativeCustody(unittest.TestCase):
         self.assertIs(report["pkcs11_token_present"], False)
         self.assertIs(report["pkcs11_signing_verified"], False)
 
+    def test_tor_settings_checked_before_platform_and_credentials(self):
+        for role, expected in (("initiator", "--onion-auth-sk-file"),
+                               ("responder", "--onion-client-auth-pk")):
+            args = ("node", "--production", "--transport", "tor", "--role", role,
+                    "--zero-footprint", "--auth-pkcs11-label", "fixture",
+                    "--require-windows-platform")
+            for extra, message in (((), "--tor-bridge-sha384"),
+                                   (("--tor-bridge-sha384", "0" * 96), expected)):
+                result = self.cli(*args, *extra)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("LISTENING", result.stdout)
+        self.assertFalse(list(self.root.iterdir()))
+
     def test_platform_requirement_rejects_ambiguous_arguments(self):
         flag = "--require-windows-platform"
         for args in (["node", flag, flag], ["node", flag + "=false"], ["keygen", flag]):

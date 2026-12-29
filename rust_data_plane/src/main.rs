@@ -4464,6 +4464,24 @@ fn validate_developer_session(command: &str, args: &[String]) {
     }
 }
 
+fn validate_tor_requirements(args: &[String], role: &str) {
+    let has_bridge_pin = get_flag(args, "--tor-bridge-sha384")
+        .or_else(|| std::env::var("P2P_TOR_BRIDGE_SHA384").ok())
+        .is_some_and(|s| !s.trim().is_empty());
+    if !has_bridge_pin {
+        fail("PRODUCTION REFUSAL: --tor requires --tor-bridge-sha384 or P2P_TOR_BRIDGE_SHA384 pin");
+    }
+    if role == "responder" && get_flag(args, "--onion-client-auth-pk").is_none() {
+        fail("production Tor responder requires --onion-client-auth-pk (ClientAuthV3 Restricted Discovery)");
+    }
+    if role == "initiator"
+        && get_flag(args, "--onion-auth-sk-file").is_none()
+        && !has_flag(args, "--onion-auth-sk-stdin")
+    {
+        fail("production Tor initiator requires --onion-auth-sk-file or --onion-auth-sk-stdin");
+    }
+}
+
 fn validate_production_session(command: &str, args: &[String]) {
     if has_flag(args, "--key-file") || has_flag(args, "--key-stdin") {
         fail("production refuses static session keys via --key-file or --key-stdin");
@@ -4531,6 +4549,11 @@ fn validate_production_session(command: &str, args: &[String]) {
     }
     if !["--auth-pkcs11-label", "--auth-pkcs11-id"].iter().any(|flag| has_flag(args, flag)) {
         fail("production sessions require a non-exportable PKCS#11 signing identity");
+    }
+    // Check static Tor requirements even on hosts without platform hardware.
+    if tor {
+        let role = get_flag(args, "--role").unwrap_or_default();
+        validate_tor_requirements(args, &role);
     }
 }
 
@@ -5692,21 +5715,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
 
     let strategic = is_strategic_mode(args);
     if is_tor && (policy::is_production_env() || strategic) {
-        let has_bridge_pin = get_flag(args, "--tor-bridge-sha384")
-            .or_else(|| std::env::var("P2P_TOR_BRIDGE_SHA384").ok())
-            .is_some_and(|s| !s.trim().is_empty());
-        if !has_bridge_pin {
-            fail("PRODUCTION REFUSAL: --tor requires --tor-bridge-sha384 or P2P_TOR_BRIDGE_SHA384 pin");
-        }
-        if role == "responder" && get_flag(args, "--onion-client-auth-pk").is_none() {
-            fail("production Tor responder requires --onion-client-auth-pk (ClientAuthV3 Restricted Discovery)");
-        }
-        if role == "initiator"
-            && get_flag(args, "--onion-auth-sk-file").is_none()
-            && !has_flag(args, "--onion-auth-sk-stdin")
-        {
-            fail("production Tor initiator requires --onion-auth-sk-file or --onion-auth-sk-stdin");
-        }
+        validate_tor_requirements(args, role);
     }
 
     let psk_path = get_flag(args, "--psk-file")
@@ -12329,13 +12338,12 @@ fn main() {
     if args[2..].iter().any(|s| s.starts_with("--production=") || s.starts_with("--strict-hardware=") || s.starts_with("--developer-session=")) {
         fail("use --production and --strict-hardware as standalone flags, likewise --developer-session");
     }
-    if args[2..].iter().any(|s| s.starts_with("--require-windows-platform")) {
-        if args[1] != "node"
+    if args[2..].iter().any(|s| s.starts_with("--require-windows-platform"))
+        && (args[1] != "node"
             || args[2..].iter().filter(|s| s.starts_with("--require-windows-platform")).count() != 1
-            || !has_flag(&args[2..], "--require-windows-platform") {
-            fail("use --require-windows-platform once as a standalone node flag");
-        }
-        require_windows_platform();
+            || !has_flag(&args[2..], "--require-windows-platform"))
+    {
+        fail("use --require-windows-platform once as a standalone node flag");
     }
     if !matches!(args[1].as_str(), "-h" | "--help" | "help") {
         let session = matches!(args[1].as_str(), "node" | "channel" | "terminal" | "kex-listen" | "kex-connect");
@@ -12352,16 +12360,16 @@ fn main() {
                 "kex-listen" | "kex-connect" => fail("production refuses export of session keys, use node"),
                 "node" | "terminal" | "channel" => {
                     validate_production_session(&args[1], &args[2..]);
-                    // Direct invocation must enforce the same Windows policy
-                    // as the station launcher, including environment-only production.
-                    #[cfg(windows)]
-                    if !has_flag(&args[2..], "--require-windows-platform") {
-                        require_windows_platform();
-                    }
                 }
                 _ => {}
             }
         }
+    }
+    if has_flag(&args[2..], "--require-windows-platform")
+        || (cfg!(windows) && matches!(args[1].as_str(), "node" | "terminal" | "channel")
+            && policy::is_production_env())
+    {
+        require_windows_platform();
     }
     match args[1].as_str() {
         "keygen" => cmd_keygen(&args[2..]),

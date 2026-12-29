@@ -6,7 +6,9 @@ Checks local DLL signatures, source digests, advisories and signed inventories.
 This does not independently rebuild binaries or establish accreditation.
 """
 
+import os
 import sys
+import tempfile
 import json
 import hashlib
 from datetime import datetime, timezone
@@ -31,6 +33,24 @@ def hash_file(filepath: Path) -> dict:
     }
 
 
+def _publish(path, payload):
+    """Replace one complete file without truncating an existing file in place."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        staged = Path(handle.name)
+        try:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        except BaseException:
+            handle.close()
+            staged.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def run_reproducible_build_verification(output_dir: Optional[Path] = None):
     print("=" * 78)
     print("REPRODUCIBLE BUILD & SUPPLY CHAIN INTEGRITY VERIFICATION (SLSA-ALIGNED)")
@@ -52,6 +72,13 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
     }
 
     all_passed = True
+    # Invalidate a previous run before any verifier or provider can fail.
+    receipt = reports_dir / "signed_reproducible_build_receipt.json"
+    detached = receipt.with_suffix(".json.sig")
+    if receipt.is_symlink() or detached.is_symlink():
+        return 1
+    _publish(receipt, json.dumps(results, indent=2).encode("utf-8"))
+    detached.unlink(missing_ok=True)
 
     # 1. Verify Native DLL Cryptographic Boundaries
     dll_targets = ["oqs.dll", "libsodium.dll"]
@@ -269,13 +296,13 @@ def _write_receipt(reports_dir, results, passed, anchor):
                 signature = signer.sign(key.read_bytes(), payload)
                 if signer.verify(anchor.read_bytes(), payload, signature) is not True:
                     raise ValueError("signature rejected")
-                detached.write_bytes(signature)
+                _publish(detached, signature)
                 results.update(candidate)
         except Exception:
             detached.unlink(missing_ok=True)
             results["receipt_signature_status"] = "failed"
             results["overall_status"] = "FAIL"
-    receipt.write_bytes(json.dumps(results, indent=2).encode("utf-8"))
+    _publish(receipt, json.dumps(results, indent=2).encode("utf-8"))
     print("Build checks", results["overall_status"], "receipt signature", results["receipt_signature_status"])
     return 0 if results["overall_status"] == "PASS" else 1
 
