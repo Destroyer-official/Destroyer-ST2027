@@ -30,6 +30,10 @@ The worker timer stops on connection, including the first accepted stream handed
 
 ## Native worker isolation
 
+For a bounded startup, the initiator retries only transient rendezvous errors before a stream opens. Retry delays grow from three to twenty seconds, with a maximum of 32 attempts within the original deadline. No retry occurs after stream acceptance. A standalone worker without a startup budget retains the twelve-attempt limit.
+
+The initiator uses a generic peer label in the active banner and omits the target from its rendezvous progress messages. The responder still emits the service address for pairing. The target may still be present in process arguments. Treat local process access and terminal history as sensitive. The two-console exercise checks the initiator output for the service address and records startup phases and retry counts without copying arbitrary worker text.
+
 The Rust client resolves the bridge executable to an absolute path before checking its digest. It clears inherited environment variables before starting the bridge. On Windows it forwards SystemRoot, WINDIR, USERNAME, TMP and TEMP when available. On Unix it forwards TMPDIR when set. The client passes production and strategic mode explicitly. The worker no longer inherits the caller's proxy, token provider settings, PIN paths or other application variables. Use absolute paths for transport executables and check any external transport dependencies in the target environment.
 
 After the bridge connects, an unsuccessful cookie check, key exchange failure or startup cancellation closes the IPC pipes. The client then waits up to 15 seconds for worker teardown before requesting termination. This cleanup period does not extend the authentication deadline. Forced termination can still leave files. The two processes run as the same account, so environment filtering provides no account or filesystem isolation.

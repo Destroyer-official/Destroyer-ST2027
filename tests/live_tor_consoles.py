@@ -22,6 +22,27 @@ def rotations(station, event):
     return {int(m[1]) for line in station.log if (m := pattern.search(line))}
 
 
+def startup_progress(lines):
+    """Return only known stage names and counts, never worker text."""
+    phase = "launch"
+    retries = 0
+    for line in lines:
+        if line.startswith("[TOR-BRIDGE] Rendezvous retry "):
+            retries += 1
+        for marker, label in (
+            ("[TOR-BRIDGE] Bootstrapping", "bootstrap"),
+            ("[TOR-BRIDGE] Publishing", "publication"),
+            ("[ONION] ", "waiting-for-peer"),
+            ("[TOR-BRIDGE] Starting Tor rendezvous", "rendezvous"),
+            ("[CONNECTED]", "connected"),
+            ("[COOKIE_GATE]", "cookie-verified"),
+            ("stream: ACTIVE", "authenticated"),
+        ):
+            if line.startswith(marker):
+                phase = label
+    return phase, retries
+
+
 def request_rotation(alpha, bravo, sender):
     # The message reader may already have consumed automatic rotation events.
     # Require the same new epoch in both histories after this request.
@@ -224,6 +245,7 @@ with tempfile.TemporaryDirectory() as tmp:
         banners = [p.until("stream: ACTIVE", max(1, deadline - time.monotonic() + 15))
                    for p in (b, a)]
         assert all("TOR-ONION-STREAM" in x for x in banners)
+        assert all("peer=ephemeral-onion-peer" in x for x in banners)
         sas = [x.split("sas=")[1].split()[0] for x in banners]
         assert sas[0] and sas[0] == sas[1]
         print("both active over Tor; matching SAS")
@@ -254,6 +276,9 @@ with tempfile.TemporaryDirectory() as tmp:
         for p in peers:
             assert "AUTHENTICATED_CLOSE" in p.finish()
         print("authenticated close both")
+        assert not any(addr.split(":")[0] in line for line in b.log)
+        print("initiator address redaction passed")
+        print("initiator progress", *startup_progress(b.log))
         stage = "transport evidence and cleanup"
         for peer, prefix in [(a, "hi-alpha-"), (b, "hello-bravo-")]:
             received = [line.rstrip().partition("payload=")[2] for line in peer.log if "RECV_MSG" in line]
@@ -270,6 +295,7 @@ with tempfile.TemporaryDirectory() as tmp:
         # Keep addresses and messages out of diagnostics. EOF can arrive
         # just before Windows makes a worker's exit status available.
         for index, peer in enumerate(peers):
+            print("station", index, "progress", *startup_progress(peer.log))
             if not peer.reader.is_alive():
                 try:
                     peer.proc.wait(timeout=3)

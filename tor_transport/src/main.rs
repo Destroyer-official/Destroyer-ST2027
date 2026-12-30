@@ -1394,6 +1394,24 @@ async fn run_multi_responder(
     res
 }
 
+// A bounded worker can use the remaining startup budget for transient
+// rendezvous failures. Never reconnect after accepting a stream.
+fn rendezvous_retry(kind: ErrorKind, attempt: usize, bounded: bool) -> Option<std::time::Duration> {
+    if attempt >= (if bounded { 32 } else { 12 })
+        || !matches!(kind, ErrorKind::BootstrapRequired
+            | ErrorKind::OnionServiceNotFound
+            | ErrorKind::TorNetworkTimeout
+            | ErrorKind::RemoteNetworkTimeout
+            | ErrorKind::OnionServiceConnectionFailed
+            | ErrorKind::TorDirectoryUnusable
+            | ErrorKind::TransientFailure)
+    {
+        return None;
+    }
+    let seconds = if bounded { (attempt * 3).clamp(3, 20) } else { 3 };
+    Some(std::time::Duration::from_secs(seconds as u64))
+}
+
 async fn run_initiator(
     args: &[String],
     work: &VolatileWorkDir,
@@ -1454,39 +1472,23 @@ async fn run_initiator(
         eprintln!("[TOR-BRIDGE] ClientAuthV3 discovery key loaded into RAM keystore");
     }
 
-    eprintln!("[TOR-BRIDGE] Dialing {host}:{port} via Tor v3 rendezvous circuit...");
-    let mut data_stream = None;
-    let max_attempts = 12usize;
-    for attempt in 1..=max_attempts {
+    eprintln!("[TOR-BRIDGE] Starting Tor rendezvous");
+    let bounded = startup_budget(args)?.is_some();
+    let mut attempt = 0;
+    let data_stream = loop {
+        attempt += 1;
         match client.connect((host.as_str(), port)).await {
-            Ok(ds) => {
-                data_stream = Some(ds);
-                break;
-            }
+            Ok(ds) => break ds,
             Err(e) => {
                 let kind = e.kind();
-                let retryable = matches!(
-                    kind,
-                    ErrorKind::BootstrapRequired
-                        | ErrorKind::OnionServiceNotFound
-                        | ErrorKind::TorNetworkTimeout
-                        | ErrorKind::RemoteNetworkTimeout
-                        | ErrorKind::OnionServiceConnectionFailed
-                        | ErrorKind::TorDirectoryUnusable
-                        | ErrorKind::TransientFailure
-                );
-                if !retryable || attempt == max_attempts {
-                    return Err(format!("Tor .onion connect failed: {e}"));
-                }
-                eprintln!(
-                    "[TOR-BRIDGE] Circuit/descriptor pending (attempt {attempt}/{max_attempts}: {kind}); retrying in 3s..."
-                );
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let Some(delay) = rendezvous_retry(kind, attempt, bounded) else {
+                    return Err(format!("Tor rendezvous failed: {kind}"));
+                };
+                eprintln!("[TOR-BRIDGE] Rendezvous retry {attempt}: {kind}");
+                tokio::time::sleep(delay).await;
             }
         }
-    }
-    let data_stream =
-        data_stream.ok_or_else(|| "Tor .onion connect exhausted retries".to_string())?;
+    };
     let _ = ready.send(());
     eprintln!("[CONNECTED]");
 
@@ -1709,6 +1711,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendezvous_retries_are_bounded_and_transient_only() {
+        use std::time::Duration;
+        let kind = ErrorKind::TorNetworkTimeout;
+        assert_eq!(rendezvous_retry(kind, 1, true), Some(Duration::from_secs(3)));
+        assert_eq!(rendezvous_retry(kind, 12, false), None);
+        assert_eq!(rendezvous_retry(kind, 12, true), Some(Duration::from_secs(20)));
+        assert_eq!(rendezvous_retry(kind, 32, true), None);
+        assert_eq!(rendezvous_retry(ErrorKind::Internal, 1, true), None);
+    }
 
     #[tokio::test]
     async fn publication_requires_reachable_status_and_respects_outer_deadline() {

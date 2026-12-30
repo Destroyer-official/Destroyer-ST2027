@@ -277,6 +277,19 @@ def test_production_refuses_before_network_or_writes(lab):
         assert "LISTENING" not in result.stdout
 
 
+def test_invalid_tor_target_is_not_echoed(lab, station_root):
+    _, env, work = lab
+    target = "private-endpoint-fixture.onion:443"
+    result = subprocess.run(
+        [BIN, "node", "--tor", "--role", "initiator", "--to", target,
+         "--zero-footprint", "--require-mutual-auth", "--auth-sk-file", station_root / "a.sk",
+         "--peer-auth-pk-file", station_root / "b.pk", "--psk-file", station_root / "shared"],
+        cwd=work, env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode != 0
+    assert "invalid Tor .onion target" in result.stderr
+    assert "private-endpoint-fixture" not in result.stderr + result.stdout
+
+
 def test_tor_worker_environment_isolated(lab, station_root):
     """An offline worker checks isolation and exits after a stalled handshake."""
     import hashlib

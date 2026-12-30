@@ -5017,7 +5017,7 @@ async fn spawn_tor_initiator_pipe_with_bridge(
     echo_stderr: bool,
 ) -> Result<(ChildStream, tokio::process::Child), String> {
     let to_norm = parse_onion_v3_endpoint(target_onion)
-        .map_err(|e| format!("invalid Tor .onion target '{target_onion}': {e}"))?;
+        .map_err(|_| "invalid Tor .onion target".to_string())?;
     let sk_file_opt = override_auth_sk
         .map(ToString::to_string)
         .or_else(|| get_flag(args, "--onion-auth-sk-file"));
@@ -5037,11 +5037,9 @@ async fn spawn_tor_initiator_pipe_with_bridge(
     cmd.arg("--mode").arg("initiator").arg("--to").arg(&to_norm);
     if let Some(ref skf) = sk_file_opt {
         let skf_meta = std::fs::symlink_metadata(skf)
-            .map_err(|e| format!("cannot stat --onion-auth-sk-file {skf:?}: {e}"))?;
+            .map_err(|_| "cannot stat --onion-auth-sk-file".to_string())?;
         if skf_meta.file_type().is_symlink() || !skf_meta.file_type().is_file() {
-            return Err(format!(
-                "--onion-auth-sk-file {skf:?} must be a regular non-symlink file"
-            ));
+            return Err("--onion-auth-sk-file must be a regular non-symlink file".into());
         }
         cmd.arg("--auth-sk-file").arg(skf);
     } else if use_sk_stdin {
@@ -5897,7 +5895,7 @@ fn cmd_stream_node(args: &[String], role: &str, is_tor: bool, zero_footprint: bo
             let mut transport: Box<dyn AsyncDuplex> = if is_tor && role == "initiator" {
                 let to = get_flag(args, "--to")
                     .ok_or("--to <addr>.onion:port required")?;
-                peer_label = to.clone();
+                peer_label = "ephemeral-onion-peer".to_string();
                 let (stream, child) = spawn_tor_initiator_pipe(
                     args,
                     &to,
