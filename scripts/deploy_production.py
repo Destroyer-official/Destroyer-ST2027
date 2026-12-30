@@ -144,6 +144,8 @@ class ProductionDeployer:
         """Validate the retained evidence before performing local deployment work."""
         self.pending_cases = None
         try:
+            from scripts.native_inventory import verify_acceptance_inputs
+            verify_acceptance_inputs(ROOT)
             from scripts.verify_stage9_current import verify
             pending = verify()
             if not isinstance(pending, list) or any(
@@ -314,7 +316,7 @@ class ProductionDeployer:
                 raw = fp.read_bytes()
                 # Git checks out source text with platform-specific line endings.
                 # Executables below always require exact byte-for-byte pins.
-                if fp.suffix in {".py", ".rs", ".bat", ".ps1", ".toml", ".lock", ".txt"}:
+                if fp.suffix in {".py", ".rs", ".bat", ".ps1", ".toml", ".lock", ".txt", ".csv"}:
                     raw = raw.replace(b"\r\n", b"\n")
                 matched = (
                     len(raw) == spec.get("size_bytes")

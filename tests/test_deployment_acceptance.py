@@ -42,6 +42,13 @@ class DeploymentAcceptance(unittest.TestCase):
         self.verify.return_value = ["V04", "V11"]
         self.assertEqual(self.blocked_before_checks()["acceptance_pending"], ["V04", "V11"])
 
+    def test_inventory_failure_prevents_acceptance_verification(self):
+        with patch("scripts.native_inventory.verify_acceptance_inputs",
+                   side_effect=ValueError("private-path")):
+            self.assertIsNone(self.blocked_before_checks()["acceptance_pending"])
+        self.verify.assert_not_called()
+        self.assertNotIn("private-path", self.stdout.getvalue() + self.report.read_text())
+
     def test_missing_evidence_suppresses_detail(self):
         self.verify.side_effect = FileNotFoundError("private-path")
         self.assertIsNone(self.blocked_before_checks()["acceptance_pending"])

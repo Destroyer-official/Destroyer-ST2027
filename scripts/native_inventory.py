@@ -143,6 +143,31 @@ def _files(directory: Path):
             raise ValueError("unsupported source file")
 
 
+ACCEPTANCE_INPUTS = (
+    "docs/stage9/current.csv",
+    "scripts/native_inventory.py",
+    "scripts/deploy_production.py",
+    "scripts/verify_stage9.py",
+    "scripts/verify_stage9_current.py",
+    "scripts/verify_v09_candidate.py",
+    "scripts/compare_native_builds.py",
+    "scripts/native_release.py",
+    "verify_deployment.py",
+)
+
+
+def verify_acceptance_inputs(root: Path) -> None:
+    """Check the acceptance register and verifier sources before importing them."""
+    records = read_inventory(root)
+    for name in ACCEPTANCE_INPUTS:
+        data = (root / name).read_bytes().replace(b"\r\n", b"\n")
+        record = records[name]
+        if (not data or len(data) != record["size_bytes"]
+                or hashlib.sha512(data).hexdigest() != record.get("sha512")
+                or hashlib.sha3_512(data).hexdigest() != record.get("sha3_512")):
+            raise ValueError("Acceptance input differs from the source inventory")
+
+
 def read_inventory(root: Path) -> dict:
     path = root / "critical_modules.hashes"
     if not stat.S_ISREG(_mode(path)):
@@ -151,6 +176,7 @@ def read_inventory(root: Path) -> dict:
     if not isinstance(records, dict) or not records:
         raise ValueError("invalid manifest structure")
     required = {f"rust_data_plane/src/{name}.rs" for name in _MODULES}
+    required.update(ACCEPTANCE_INPUTS)
     required.update(
         {
             "scripts/native_inventory.py",

@@ -104,6 +104,25 @@ class DeploymentEvidence(unittest.TestCase):
         self.run_native.side_effect = subprocess.CalledProcessError(1, "production-check")
         self.assertFalse(self.check())
 
+    def test_acceptance_inputs_are_required_and_checked(self):
+        from scripts.native_inventory import ACCEPTANCE_INPUTS, verify_acceptance_inputs
+        root = self.manifest.parent
+        original = json.loads(self.manifest.read_bytes())
+        verify_acceptance_inputs(root)
+        for name in ACCEPTANCE_INPUTS:
+            with self.subTest(name=name):
+                path = root / name
+                content = path.read_bytes()
+                path.write_bytes(content + b"changed")
+                with self.assertRaises(ValueError):
+                    verify_acceptance_inputs(root)
+                path.write_bytes(content)
+                self.manifest.write_text(json.dumps({k: v for k, v in original.items() if k != name}))
+                with self.assertRaises(ValueError):
+                    verify_acceptance_inputs(root)
+                self.manifest.write_text(json.dumps(original))
+        self.run_native.assert_not_called()
+
     def test_omitted_native_modules_block_before_signing(self):
         original = json.loads(self.manifest.read_bytes())
         self.run_native.return_value.stdout = json.dumps(self.evidence)
