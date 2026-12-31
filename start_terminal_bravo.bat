@@ -1,11 +1,5 @@
 @echo off
-cd /d "%~dp0"
-title BASE BRAVO - PENTAGON JOINT OPERATIONS COMMAND
-color 0A
-echo =======================================================================
-echo   LAUNCHING BASE BRAVO (PENTAGON JOINT OPERATIONS COMMAND)
-echo   Post-Quantum ML-KEM-1024 / ML-DSA-87 / Rust AEAD / Zero-Gap Node
-echo =======================================================================
-echo.
-call start_tactical_bravo.bat
-pause
+setlocal
+cd /d "%~dp0" || exit /b 2
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "scripts\start_station.ps1" -Station bravo
+exit /b %errorlevel%

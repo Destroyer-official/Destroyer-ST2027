@@ -18,7 +18,6 @@ Evaluates the complete Phase 1-4 compliance dossier:
 
 import datetime
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -28,21 +27,18 @@ REPO_ROOT = _this_dir.parent if _this_dir.name == "scripts" else _this_dir
 REPORTS_DIR = REPO_ROOT / "compliance_reports"
 REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
-try:
-    from generate_oscal_ssp import verify_oscal_ssp_signature
-    from generate_production_cbom import verify_cbom_signature
-    from active_cyber_defense import verify_acd_report_signature
-    from zero_trust_assessment import verify_zero_trust_assessment_signature
-    from generate_oscal_sar import verify_oscal_sar_signature
-    import platform_hsm_interface as phi
-except ImportError:
+if __package__:
+    from .generate_oscal_ssp import verify_oscal_ssp_signature
+    from .generate_production_cbom import verify_cbom_signature
+    from .generate_oscal_sar import verify_oscal_sar_signature
+else:
     sys.path.insert(0, str(REPO_ROOT))
     from generate_oscal_ssp import verify_oscal_ssp_signature
     from generate_production_cbom import verify_cbom_signature
-    from active_cyber_defense import verify_acd_report_signature
-    from zero_trust_assessment import verify_zero_trust_assessment_signature
     from generate_oscal_sar import verify_oscal_sar_signature
-    import platform_hsm_interface as phi
+
+from active_cyber_defense import verify_acd_report_signature
+from zero_trust_assessment import verify_zero_trust_assessment_signature
 
 
 class AODecisionEngine:
@@ -174,46 +170,14 @@ class AODecisionEngine:
         return sig_valid
 
     def evaluate_gate_4_hardware_root(self) -> bool:
-        """Verify hardware TPM 2.0 physical attestation or witnessed ceremony affidavit."""
-        # Temporarily enable native TPM for the hardware probe; ALWAYS
-        # restore ambient state (a leak would void later production-mode
-        # fail-closed construction in the same process).
-        _tpm_native_snapshot = os.environ.get("P2P_ALLOW_TPM_NATIVE")
-        os.environ["P2P_ALLOW_TPM_NATIVE"] = "1"
-        tpm_ready = False
-        try:
-            if hasattr(phi, "_windows_tbs_available") and phi._windows_tbs_available():
-                tpm_ready = True
-            elif hasattr(phi, "is_tpm_available") and phi.is_tpm_available():
-                tpm_ready = True
-        # AUDITED (B110): intentional best-effort cleanup/probe fallback; no security decision swallowed (triaged 2026-09 waves)
-        except Exception:  # nosec: B110
-            pass
-        finally:
-            if _tpm_native_snapshot is None:
-                os.environ.pop("P2P_ALLOW_TPM_NATIVE", None)
-            else:
-                os.environ["P2P_ALLOW_TPM_NATIVE"] = _tpm_native_snapshot
-
-        # Check key ceremony affidavit as complementary proof
-        affidavit_path = REPO_ROOT / "certs" / "key_ceremony_affidavit.json"
-        affidavit_valid = False
-        if affidavit_path.exists():
-            try:
-                with open(affidavit_path, "r", encoding="utf-8") as f:
-                    aff_data = json.load(f)
-                root_trust = aff_data.get("hardware_root_of_trust", {})
-                affidavit_valid = root_trust.get("verified", False)
-            # AUDITED (B110): intentional best-effort cleanup/probe fallback; no security decision swallowed (triaged 2026-09 waves)
-            except Exception:  # nosec: B110
-                pass
-
-        ok = tpm_ready or affidavit_valid
-        details = "Native Win32 TBS physical TPM 2.0 PCR registers (0/1/2/7) verified" if tpm_ready else (
-            "Witnessed Key Ceremony hardware root affidavit certified" if affidavit_valid else "TPM 2.0 unavailable"
+        """Do not equate a local provider or unsigned affidavit with a verified quote."""
+        # No trusted verifier binds a fresh quote to an enrolled station and
+        # approved PCR policy here. Do not override native access policy to probe.
+        self._record(
+            "G4", "Hardware Root-of-Trust (TPM 2.0)", False,
+            "Independent verification of fresh device-bound TPM evidence is unavailable",
         )
-        self._record("G4", "Hardware Root-of-Trust (TPM 2.0)", ok, details)
-        return ok
+        return False
 
     def evaluate_gate_5_red_team_drill(self) -> bool:
         """Verify red-team adversarial penetration drill report shows all vectors defended."""
@@ -282,16 +246,9 @@ class AODecisionEngine:
     def evaluate_gate_7_canary_pilot_iscm(self) -> bool:
         """Verify Canary Pilot Deployment & Continuous Monitoring (ISCM / cATO) Telemetry."""
         telemetry_path = REPORTS_DIR / "canary_pilot_telemetry.json"
-        if not telemetry_path.exists():
-            # If not yet generated, attempt on-demand execution
-            try:
-                from deploy_canary_pilot import CanaryPilotDeployer
-                deployer = CanaryPilotDeployer()
-                deployer.run_pilot_evaluation()
-                deployer.export_telemetry_report(telemetry_path)
-            except Exception as e:
-                self._record("G7", "Canary Pilot ISCM Continuous Telemetry", False, f"Missing telemetry and generation failed: {e}")
-                return False
+        if not telemetry_path.is_file():
+            self._record("G7", "Canary Pilot ISCM Continuous Telemetry", False, "Missing telemetry")
+            return False
 
         try:
             with open(telemetry_path, "r", encoding="utf-8") as f:
@@ -302,12 +259,19 @@ class AODecisionEngine:
             all_passed = summary.get("all_probes_passed", False)
             status = data.get("overall_status", "")
 
-            ok = (total >= 5) and (passed == total) and all_passed and (status == "OPERATIONAL")
+            probes = data.get("probes")
+            ok = (
+                type(total) is int and type(passed) is int and total == passed == 5
+                and all_passed is True and status == "OPERATIONAL"
+                and isinstance(probes, list) and len(probes) == 5
+                and all(isinstance(p, dict) and p.get("status") == "PASS" for p in probes)
+                and {p.get("probe_id") for p in probes} == {f"ISCM-P{i}" for i in range(1, 6)}
+            )
             self._record(
                 "G7",
                 "Canary Pilot ISCM Continuous Telemetry",
                 ok,
-                f"{passed}/{total} continuous monitoring probes OPERATIONAL per NIST SP 800-137 / DoD cATO",
+                "Historical probe records complete" if ok else "Incomplete or inconsistent probe records",
             )
             return ok
         except Exception as e:
@@ -411,7 +375,7 @@ class AODecisionEngine:
         )
         return sig_valid
 
-    def evaluate_all_and_package_evidence(self, output_dir: Optional[Path] = None) -> Dict[str, Any]:
+    def evaluate_all_and_package_evidence(self, output_dir: Optional[Path] = None, *, write_report: bool = True) -> Dict[str, Any]:
         """Evaluate all gates and write a SELF-ASSESSMENT evidence pack.
 
         Returns the decision dict and writes
@@ -425,6 +389,7 @@ class AODecisionEngine:
         print("  This script is not an Authorizing Official and grants nothing.")
         print("=" * 80)
 
+        self.gate_results = []
         g1 = self.evaluate_gate_1_oscal_ssp()
         g2 = self.evaluate_gate_2_acvp_validation()
         g3 = self.evaluate_gate_3_cbom_provenance()
@@ -480,6 +445,9 @@ class AODecisionEngine:
                 ],
             },
         }
+
+        if not write_report:
+            return decision
 
         out_dir = Path(output_dir) if output_dir is not None else REPORTS_DIR
         out_dir.mkdir(parents=True, exist_ok=True)

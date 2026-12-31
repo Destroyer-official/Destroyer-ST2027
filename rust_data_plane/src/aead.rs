@@ -113,6 +113,7 @@ fn is_valid_frame_type(ftype: u8) -> bool {
             | FTYPE_ATTESTATION_EVIDENCE
             | FTYPE_REVOCATION
             | FTYPE_DOC
+            | crate::frame::FTYPE_CLOSE
     )
 }
 
@@ -275,173 +276,6 @@ pub fn open_indexed(
         return Err(AeadError);
     }
     Ok((seq, ftype, pt[..len].to_vec()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn test_key() -> FrameKey {
-        FrameKey::from_bytes([0x42u8; 32])
-    }
-
-    #[test]
-    fn nist_gcm_empty_vector_pins_backend() {
-        // NIST SP 800-38D test case 1 (all-zero key/nonce/plaintext/AAD):
-        // C empty, T as below. Expected value cross-verified with the
-        // independent Python `cryptography` (OpenSSL) implementation —
-        // never hand-trusted: a from-memory constant was caught wrong
-        // by this very test during the legacy-cipher migration.
-        use aes_gcm::aead::Aead;
-        let key = Key::<Aes256Gcm>::from([0u8; 32]);
-        let nonce = Nonce::<Aes256Gcm>::from([0u8; 12]);
-        let cipher = Aes256Gcm::new(&key);
-        let ct = cipher
-            .encrypt(&nonce, Payload { msg: b"", aad: b"" })
-            .unwrap();
-        assert_eq!(ct, hex_to_bytes("530f8afbc74536b9a963b4f1c4cb738b"));
-        let pt = cipher
-            .decrypt(&nonce, Payload { msg: &ct, aad: b"" })
-            .unwrap();
-        assert!(pt.is_empty());
-    }
-
-    #[test]
-    fn roundtrip_msg_and_chaff() {
-        let key = test_key();
-        for (seq, ftype, pt) in [
-            (1u64, FTYPE_MSG, b"hello".as_slice()),
-            (2u64, FTYPE_CHAFF, b"".as_slice()),
-            (3u64, FTYPE_REKEY, b"rekey_step_data".as_slice()),
-            (
-                4u64,
-                FTYPE_ATTESTATION_EVIDENCE,
-                b"cert_chain_der".as_slice(),
-            ),
-            (5u64, FTYPE_REVOCATION, b"crl_der_bytes".as_slice()),
-            (1_000_000u64, FTYPE_MSG, &[7u8; 1205][..]),
-        ] {
-            let frame = seal(&key, seq, DIR_SEND, ftype, pt).unwrap();
-            let (t, out) = open(&key, DIR_SEND, &frame).unwrap();
-            assert_eq!(t, ftype);
-            assert_eq!(&out[..], pt);
-        }
-    }
-
-    #[test]
-    fn tampered_tag_header_or_type_drops() {
-        let key = test_key();
-        let frame = seal(&key, 9, DIR_SEND, FTYPE_MSG, b"data").unwrap();
-        // Flip a tag byte.
-        let mut bad = frame.clone();
-        let n = bad.len();
-        bad[n - 1] ^= 0x01;
-        assert!(open(&key, DIR_SEND, &bad).is_err());
-        // Flip a header byte.
-        let mut bad = frame.clone();
-        bad[3] ^= 0x80;
-        assert!(open(&key, DIR_SEND, &bad).is_err());
-        // Wrong direction bit.
-        assert!(open(&key, DIR_RECV, &frame).is_err());
-        // Unknown type byte (re-seal manually is overkill; corrupt + fix tag is
-        // infeasible — instead assert short-frame rejection).
-        assert!(open(&key, DIR_SEND, &frame[..10]).is_err());
-    }
-
-    #[test]
-    fn dir_separation_changes_nonce() {
-        assert_ne!(make_nonce(7, DIR_SEND), make_nonce(7, DIR_RECV));
-        assert_ne!(make_nonce(7, DIR_SEND), make_nonce(8, DIR_SEND));
-    }
-
-    #[test]
-    fn hkdf_derive_is_deterministic_and_salted_by_info() {
-        // Determinism + info-sensitivity through behavior (fields are
-        // private by design, so no byte-level key comparison here).
-        let secret = [9u8; 32];
-        let a = FrameKey::derive(&secret, b"destroyer/frame/v1");
-        let b = FrameKey::derive(&secret, b"destroyer/frame/v1");
-        let c = FrameKey::derive(&secret, b"destroyer/frame/v2");
-        let f1 = seal(&a, 5, DIR_SEND, FTYPE_MSG, b"probe").unwrap();
-        assert!(open(&b, DIR_SEND, &f1).is_ok());
-        assert!(open(&c, DIR_SEND, &f1).is_err());
-    }
-
-    #[test]
-    fn header_whitening_masks_seq_and_ftype_on_wire() {
-        let key = test_key();
-        let frame = seal(&key, 42, DIR_SEND, FTYPE_MSG, b"top-secret-payload").unwrap();
-        // Cleartext ftype was 0x01. On wire byte 10 MUST be whitened.
-        assert_ne!(frame[10], FTYPE_MSG, "ftype must be masked on wire");
-        // Cleartext seq was 42. Byte 7 on wire MUST NOT be 42.
-        assert_ne!(frame[7], 42, "seq must be masked on wire");
-        // peek_seq with key unmasks seq 42 correctly:
-        assert_eq!(peek_seq(&key, &frame), Some(42));
-        // Wrong key yields wrong unmasked seq:
-        let wrong_key = FrameKey::from_bytes([0x99u8; 32]);
-        assert_ne!(peek_seq(&wrong_key, &frame), Some(42));
-    }
-
-    fn hex_to_bytes(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
-    }
-    #[test]
-    fn in_band_epoch_rekey_frame_roundtrip() {
-        let key = test_key();
-        let payload = b"EPOCH_REKEY_PAYLOAD_TEST_1588_BYTES";
-        let frame = seal(&key, 101, DIR_SEND, FTYPE_IN_BAND_EPOCH_REKEY, payload).unwrap();
-        let (seq, ftype, pt) = open_indexed(&key, DIR_SEND, &frame).unwrap();
-        assert_eq!(seq, 101);
-        assert_eq!(ftype, FTYPE_IN_BAND_EPOCH_REKEY);
-        assert_eq!(&pt, payload);
-    }
-
-    #[test]
-    fn etm_ctr_hmac_roundtrip_and_frame_cap() {
-        let secret = [0x5Au8; 32];
-        let k = FrameKeyEtM::from_slice(&secret);
-        let wire = seal_ctr_hmac(&k, 7, DIR_SEND, FTYPE_MSG, b"classified-etm-payload").unwrap();
-        // Verify independent nonce-derived header protection hides plaintext seq/ftype
-        assert_ne!(wire[16 + 7], 7);
-        assert_ne!(wire[16 + 10], FTYPE_MSG);
-        let (seq, ftype, pt) = open_ctr_hmac(&k, DIR_SEND, &wire).unwrap();
-        assert_eq!(seq, 7);
-        assert_eq!(ftype, FTYPE_MSG);
-        assert_eq!(&pt, b"classified-etm-payload");
-
-        // Tamper HMAC tag -> reject
-        let mut bad_tag = wire.clone();
-        let n = bad_tag.len();
-        bad_tag[n - 1] ^= 0x01;
-        assert!(open_ctr_hmac(&k, DIR_SEND, &bad_tag).is_err());
-
-        // Tamper masked header -> reject
-        let mut bad_hdr = wire.clone();
-        bad_hdr[16] ^= 0x80;
-        assert!(open_ctr_hmac(&k, DIR_SEND, &bad_hdr).is_err());
-
-        // Wrong direction -> reject
-        assert!(open_ctr_hmac(&k, DIR_RECV, &wire).is_err());
-
-        // Enforce hard <= 10_000 frame cap per key
-        assert!(seal_ctr_hmac(&k, ETM_MAX_FRAMES_PER_KEY, DIR_SEND, FTYPE_MSG, b"over").is_err());
-    }
-
-    #[test]
-    fn etm_blob_large_payload_roundtrip_and_aad_binding() {
-        let key = [0x3Cu8; 32];
-        let pt = vec![0xA5u8; 98_304];
-        let blob = seal_etm_blob(&key, b"BP7AN2-TEST", &pt).unwrap();
-        let out = open_etm_blob(&key, b"BP7AN2-TEST", &blob).unwrap();
-        assert_eq!(out, pt);
-        assert!(open_etm_blob(&key, b"WRONG-AAD", &blob).is_err());
-        let mut bad = blob;
-        bad[20] ^= 0x01;
-        assert!(open_etm_blob(&key, b"BP7AN2-TEST", &bad).is_err());
-    }
 }
 
 /// Hard per-key frame limit for Encrypt-then-MAC (`<= 10_000` frames) enforcing CNSA 2.0 rekey discipline.
@@ -685,4 +519,171 @@ pub fn open_etm_blob(
     let mut cipher = Ctr128BE::<Aes256>::new(&keys.enc_key.into(), &wire_nonce.into());
     cipher.apply_keystream(&mut pt);
     Ok(pt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_key() -> FrameKey {
+        FrameKey::from_bytes([0x42u8; 32])
+    }
+
+    #[test]
+    fn nist_gcm_empty_vector_pins_backend() {
+        // NIST SP 800-38D test case 1 (all-zero key/nonce/plaintext/AAD):
+        // C empty, T as below. Expected value cross-verified with the
+        // independent Python `cryptography` (OpenSSL) implementation —
+        // never hand-trusted: a from-memory constant was caught wrong
+        // by this very test during the legacy-cipher migration.
+        use aes_gcm::aead::Aead;
+        let key = Key::<Aes256Gcm>::from([0u8; 32]);
+        let nonce = Nonce::<Aes256Gcm>::from([0u8; 12]);
+        let cipher = Aes256Gcm::new(&key);
+        let ct = cipher
+            .encrypt(&nonce, Payload { msg: b"", aad: b"" })
+            .unwrap();
+        assert_eq!(ct, hex_to_bytes("530f8afbc74536b9a963b4f1c4cb738b"));
+        let pt = cipher
+            .decrypt(&nonce, Payload { msg: &ct, aad: b"" })
+            .unwrap();
+        assert!(pt.is_empty());
+    }
+
+    #[test]
+    fn roundtrip_msg_and_chaff() {
+        let key = test_key();
+        for (seq, ftype, pt) in [
+            (1u64, FTYPE_MSG, b"hello".as_slice()),
+            (2u64, FTYPE_CHAFF, b"".as_slice()),
+            (3u64, FTYPE_REKEY, b"rekey_step_data".as_slice()),
+            (
+                4u64,
+                FTYPE_ATTESTATION_EVIDENCE,
+                b"cert_chain_der".as_slice(),
+            ),
+            (5u64, FTYPE_REVOCATION, b"crl_der_bytes".as_slice()),
+            (1_000_000u64, FTYPE_MSG, &[7u8; 1205][..]),
+        ] {
+            let frame = seal(&key, seq, DIR_SEND, ftype, pt).unwrap();
+            let (t, out) = open(&key, DIR_SEND, &frame).unwrap();
+            assert_eq!(t, ftype);
+            assert_eq!(&out[..], pt);
+        }
+    }
+
+    #[test]
+    fn tampered_tag_header_or_type_drops() {
+        let key = test_key();
+        let frame = seal(&key, 9, DIR_SEND, FTYPE_MSG, b"data").unwrap();
+        // Flip a tag byte.
+        let mut bad = frame.clone();
+        let n = bad.len();
+        bad[n - 1] ^= 0x01;
+        assert!(open(&key, DIR_SEND, &bad).is_err());
+        // Flip a header byte.
+        let mut bad = frame.clone();
+        bad[3] ^= 0x80;
+        assert!(open(&key, DIR_SEND, &bad).is_err());
+        // Wrong direction bit.
+        assert!(open(&key, DIR_RECV, &frame).is_err());
+        // Unknown type byte (re-seal manually is overkill; corrupt + fix tag is
+        // infeasible — instead assert short-frame rejection).
+        assert!(open(&key, DIR_SEND, &frame[..10]).is_err());
+    }
+
+    #[test]
+    fn dir_separation_changes_nonce() {
+        assert_ne!(make_nonce(7, DIR_SEND), make_nonce(7, DIR_RECV));
+        assert_ne!(make_nonce(7, DIR_SEND), make_nonce(8, DIR_SEND));
+    }
+
+    #[test]
+    fn hkdf_derive_is_deterministic_and_salted_by_info() {
+        // Determinism + info-sensitivity through behavior (fields are
+        // private by design, so no byte-level key comparison here).
+        let secret = [9u8; 32];
+        let a = FrameKey::derive(&secret, b"destroyer/frame/v1");
+        let b = FrameKey::derive(&secret, b"destroyer/frame/v1");
+        let c = FrameKey::derive(&secret, b"destroyer/frame/v2");
+        let f1 = seal(&a, 5, DIR_SEND, FTYPE_MSG, b"probe").unwrap();
+        assert!(open(&b, DIR_SEND, &f1).is_ok());
+        assert!(open(&c, DIR_SEND, &f1).is_err());
+    }
+
+    #[test]
+    fn header_whitening_masks_seq_and_ftype_on_wire() {
+        let key = test_key();
+        let frame = seal(&key, 42, DIR_SEND, FTYPE_MSG, b"top-secret-payload").unwrap();
+        // Cleartext ftype was 0x01. On wire byte 10 MUST be whitened.
+        assert_ne!(frame[10], FTYPE_MSG, "ftype must be masked on wire");
+        // Cleartext seq was 42. Byte 7 on wire MUST NOT be 42.
+        assert_ne!(frame[7], 42, "seq must be masked on wire");
+        // peek_seq with key unmasks seq 42 correctly:
+        assert_eq!(peek_seq(&key, &frame), Some(42));
+        // Wrong key yields wrong unmasked seq:
+        let wrong_key = FrameKey::from_bytes([0x99u8; 32]);
+        assert_ne!(peek_seq(&wrong_key, &frame), Some(42));
+    }
+
+    fn hex_to_bytes(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+    #[test]
+    fn in_band_epoch_rekey_frame_roundtrip() {
+        let key = test_key();
+        let payload = b"EPOCH_REKEY_PAYLOAD_TEST_1588_BYTES";
+        let frame = seal(&key, 101, DIR_SEND, FTYPE_IN_BAND_EPOCH_REKEY, payload).unwrap();
+        let (seq, ftype, pt) = open_indexed(&key, DIR_SEND, &frame).unwrap();
+        assert_eq!(seq, 101);
+        assert_eq!(ftype, FTYPE_IN_BAND_EPOCH_REKEY);
+        assert_eq!(&pt, payload);
+    }
+
+    #[test]
+    fn etm_ctr_hmac_roundtrip_and_frame_cap() {
+        let secret = [0x5Au8; 32];
+        let k = FrameKeyEtM::from_slice(&secret);
+        let wire = seal_ctr_hmac(&k, 7, DIR_SEND, FTYPE_MSG, b"classified-etm-payload").unwrap();
+        // Verify independent nonce-derived header protection hides plaintext seq/ftype
+        assert_ne!(wire[16 + 7], 7);
+        assert_ne!(wire[16 + 10], FTYPE_MSG);
+        let (seq, ftype, pt) = open_ctr_hmac(&k, DIR_SEND, &wire).unwrap();
+        assert_eq!(seq, 7);
+        assert_eq!(ftype, FTYPE_MSG);
+        assert_eq!(&pt, b"classified-etm-payload");
+
+        // Tamper HMAC tag -> reject
+        let mut bad_tag = wire.clone();
+        let n = bad_tag.len();
+        bad_tag[n - 1] ^= 0x01;
+        assert!(open_ctr_hmac(&k, DIR_SEND, &bad_tag).is_err());
+
+        // Tamper masked header -> reject
+        let mut bad_hdr = wire.clone();
+        bad_hdr[16] ^= 0x80;
+        assert!(open_ctr_hmac(&k, DIR_SEND, &bad_hdr).is_err());
+
+        // Wrong direction -> reject
+        assert!(open_ctr_hmac(&k, DIR_RECV, &wire).is_err());
+
+        // Enforce hard <= 10_000 frame cap per key
+        assert!(seal_ctr_hmac(&k, ETM_MAX_FRAMES_PER_KEY, DIR_SEND, FTYPE_MSG, b"over").is_err());
+    }
+
+    #[test]
+    fn etm_blob_large_payload_roundtrip_and_aad_binding() {
+        let key = [0x3Cu8; 32];
+        let pt = vec![0xA5u8; 98_304];
+        let blob = seal_etm_blob(&key, b"BP7AN2-TEST", &pt).unwrap();
+        let out = open_etm_blob(&key, b"BP7AN2-TEST", &blob).unwrap();
+        assert_eq!(out, pt);
+        assert!(open_etm_blob(&key, b"WRONG-AAD", &blob).is_err());
+        let mut bad = blob;
+        bad[20] ^= 0x01;
+        assert!(open_etm_blob(&key, b"BP7AN2-TEST", &bad).is_err());
+    }
 }

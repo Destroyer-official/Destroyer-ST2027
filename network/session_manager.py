@@ -89,6 +89,22 @@ def _derive_session_auth_key(shared_secret: bytes) -> bytes:
     return hkdf.derive(bytes(shared_secret))
 
 
+def _unique_handshake_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise SecurityError("Duplicate handshake field")
+        result[key] = value
+    return result
+
+
+def _challenge(frame):
+    value = frame.get("tpm_challenge")
+    if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdefABCDEF" for c in value):
+        raise SecurityError("Invalid attestation challenge")
+    return bytes.fromhex(value)
+
+
 async def _send_frame(w: asyncio.StreamWriter, payload: Dict[str, Any]) -> None:
     try:
         raw = json.dumps(payload).encode('utf-8')
@@ -100,10 +116,7 @@ async def _send_frame(w: asyncio.StreamWriter, payload: Dict[str, Any]) -> None:
     try:
         w.write(struct.pack('>I', len(raw)) + raw)
         if hasattr(w, 'drain'):
-            try:
-                await w.drain()
-            except (AttributeError, RuntimeError):
-                pass
+            await asyncio.wait_for(w.drain(), timeout=120.0)
     except Exception as e:
         raise SecurityError(f"Failed to transmit handshake frame: {e}") from e
 
@@ -115,7 +128,7 @@ async def _recv_frame(r: asyncio.StreamReader, timeout: float = 120.0) -> Dict[s
         if frame_len > _MAX_HANDSHAKE_FRAME:
             raise SecurityError(f"Handshake frame exceeded size limit: {frame_len} > {_MAX_HANDSHAKE_FRAME}")
         body = await asyncio.wait_for(r.readexactly(frame_len), timeout=timeout)
-        parsed = json.loads(body.decode('utf-8'))
+        parsed = json.loads(body.decode('utf-8'), object_pairs_hook=_unique_handshake_fields)
         if not isinstance(parsed, dict):
             raise SecurityError("Handshake frame root payload must be a JSON object")
         ftype = parsed.get('type')
@@ -716,6 +729,7 @@ class SessionManager:
                 raise SecurityError(
                     "MILITARY FATAL: production gate unavailable during ACD check"
                 ) from gate_exc
+        if audit_logger and AUDIT_AVAILABLE:
             audit_logger.log_event(
                 AuditEventType.KEY_EXCHANGE,
                 f"Handshake initiated with {peer_id}",
@@ -729,30 +743,28 @@ class SessionManager:
             )
 
         try:
-            our_bundle = hybrid_kex.get_public_bundle()
-
-            # Remote TPM 2.0 Attestation Quoting (Layer 1.3)
-            # If P2P_TPM_QUOTE=1 is configured or production mode is active, attach and verify ML-DSA-87 signed hardware quotes
-            try:
-                from production_gate import is_production as _pg_prod
-                _sm_in_prod = _pg_prod()
-            except Exception:
-                _sm_in_prod = True
-            tpm_quote_required = _sm_in_prod or os.environ.get("P2P_TPM_QUOTE", "0") == "1"
-            our_quote = None
+            from production_gate import is_production
+            from utils.helpers import is_env_true
+            # The Python quote helper creates an ephemeral software key. It
+            # cannot attest an enrolled physical device. Never start a
+            # production session on this compatibility path.
+            if is_production():
+                raise SecurityError(
+                    "MILITARY FATAL: TPM attestation quote generation failed. "
+                    "Production requires the native station launcher"
+                )
+            tpm_quote_required = is_env_true("P2P_TPM_QUOTE")
             if tpm_quote_required:
-                try:
-                    from tpm_quote import attach_quote_to_handshake, validate_handshake_quote
-                    our_quote = attach_quote_to_handshake(peer_id)
-                except Exception as e_tpm:
-                    logger.warning(f"Failed to generate TPM attestation quote: {e_tpm}")
-                    from utils.helpers import is_env_true
-                    if is_env_true("P2P_FAIL_ON_SOFTWARE_FALLBACK") or is_env_true("P2P_PRODUCTION") or is_env_true("SECURE_P2P_PRODUCTION"):
-                        raise SecurityError("MILITARY FATAL: TPM attestation quote generation failed")
+                from tpm_quote import attach_quote_to_handshake, validate_handshake_quote
+                trusted = self._load_trusted_ak_pubs()
+                if not trusted:
+                    raise SecurityError("No trusted attestation keys enrolled")
+                allow_deg = not is_env_true("P2P_FAIL_ON_SOFTWARE_FALLBACK")
+
+            our_bundle = hybrid_kex.get_public_bundle()
 
             # Host Posture Defense Gate (Layer 1.4)
             # If P2P_REQUIRE_HOST_POSTURE=1, verify endpoint posture against DoD Zero Trust baseline
-            from utils.helpers import is_env_true
             if is_env_true("P2P_REQUIRE_HOST_POSTURE"):
                 try:
                     import scripts.verify_host_hardening as _vhh
@@ -779,6 +791,8 @@ class SessionManager:
 
                 # 2. Receive responder's bundle
                 resp = await _recv_frame(reader)
+                if resp.get("type") != "BUNDLE_RESPONSE":
+                    raise SecurityError("Expected responder bundle")
                 peer_bundle = resp.get('bundle')
                 if not peer_bundle:
                     raise SecurityError("Responder did not provide public key bundle")
@@ -788,13 +802,7 @@ class SessionManager:
                     peer_quote = resp.get('tpm_quote')
                     if not peer_quote:
                         raise SecurityError(f"Responder {peer_id} omitted required TPM attestation quote")
-                    from tpm_quote import validate_handshake_quote
-                    from utils.helpers import is_env_true
-                    # Degraded simulation stubs forbidden in production or when fail-on-fallback is set
-                    is_prod = is_env_true("P2P_FAIL_ON_SOFTWARE_FALLBACK") or is_env_true("P2P_PRODUCTION") or is_env_true("SECURE_P2P_PRODUCTION")
-                    allow_deg = not is_prod
-                    challenge = bytes.fromhex(offer_payload.get("tpm_challenge", ""))
-                    trusted = _load_trusted_ak_pubs()
+                    challenge = _challenge(offer_payload)
                     if not validate_handshake_quote(peer_quote, expected_nonce=challenge,
                                                     trusted_pubs=trusted, allow_degraded=allow_deg):
                         raise SecurityError(f"Responder {peer_id} TPM attestation quote validation failed")
@@ -811,20 +819,22 @@ class SessionManager:
                 #    the responder can verify it after the fact.
                 init_payload = {'type': 'HANDSHAKE_INIT', 'message': handshake_msg}
                 if tpm_quote_required:
-                    resp_challenge = resp.get('tpm_challenge')
-                    if resp_challenge:
-                        init_payload['tpm_quote'] = attach_quote_to_handshake(
-                            peer_id, nonce=bytes.fromhex(resp_challenge))
+                    quote = attach_quote_to_handshake(peer_id, nonce=_challenge(resp))
+                    if not quote:
+                        raise SecurityError("Required local quote unavailable")
+                    init_payload["tpm_quote"] = quote
                 await _send_frame(writer, init_payload)
 
                 # 6. Await confirmation from responder
                 confirm = await _recv_frame(reader)
-                if not confirm.get('success'):
-                    raise SecurityError(f"Responder rejected handshake: {confirm.get('error')}")
+                if confirm.get("type") != "HANDSHAKE_CONFIRM" or confirm.get("success") is not True:
+                    raise SecurityError("Invalid or negative handshake confirmation")
 
             else:
                 # 1. Receive initiator's bundle
                 offer = await _recv_frame(reader)
+                if offer.get("type") != "BUNDLE_OFFER":
+                    raise SecurityError("Expected initiator bundle")
                 peer_bundle = offer.get('bundle')
                 if not peer_bundle:
                     raise SecurityError("Initiator did not provide public key bundle")
@@ -834,10 +844,10 @@ class SessionManager:
                 #    initiator must echo in its HANDSHAKE_INIT quote.
                 resp_payload = {'type': 'BUNDLE_RESPONSE', 'bundle': our_bundle}
                 if tpm_quote_required:
-                    init_challenge = offer.get('tpm_challenge')
-                    if init_challenge:
-                        resp_payload['tpm_quote'] = attach_quote_to_handshake(
-                            peer_id, nonce=bytes.fromhex(init_challenge))
+                    quote = attach_quote_to_handshake(peer_id, nonce=_challenge(offer))
+                    if not quote:
+                        raise SecurityError("Required local quote unavailable")
+                    resp_payload["tpm_quote"] = quote
                     resp_payload['tpm_challenge'] = secrets.token_bytes(32).hex()
                 await _send_frame(writer, resp_payload)
 
@@ -847,6 +857,8 @@ class SessionManager:
 
                 # 4. Receive handshake message
                 init_frame = await _recv_frame(reader)
+                if init_frame.get("type") != "HANDSHAKE_INIT":
+                    raise SecurityError("Expected handshake initiation")
                 handshake_msg = init_frame.get('message')
                 if not handshake_msg:
                     raise SecurityError("Initiator did not provide handshake message")
@@ -856,21 +868,17 @@ class SessionManager:
                     init_quote = init_frame.get('tpm_quote')
                     if not init_quote:
                         raise SecurityError(f"Initiator {peer_id} omitted required TPM attestation quote")
-                    from tpm_quote import validate_handshake_quote as _vhq
-                    challenge2 = bytes.fromhex(resp_payload.get('tpm_challenge', ''))
-                    trusted2 = _load_trusted_ak_pubs()
-                    if not _vhq(init_quote, expected_nonce=challenge2,
-                                trusted_pubs=trusted2, allow_degraded=allow_deg):
+                    if not validate_handshake_quote(init_quote, expected_nonce=_challenge(resp_payload),
+                                                    trusted_pubs=trusted, allow_degraded=allow_deg):
                         raise SecurityError(f"Initiator {peer_id} TPM attestation quote validation failed")
 
                 # 5. Respond to handshake to derive shared secret
                 shared_secret = hybrid_kex.respond_to_handshake(handshake_msg, peer_bundle)
 
-                # 6. Send confirmation
-                await _send_frame(writer, {'type': 'HANDSHAKE_CONFIRM', 'success': True})
-
-            if not shared_secret or len(shared_secret) != 32:
-                raise SecurityError(f"Invalid shared secret derived: expected 32 bytes, got {len(shared_secret) if shared_secret else 0}")
+            if not isinstance(shared_secret, (bytes, bytearray)) or len(shared_secret) != 32 or not any(shared_secret):
+                raise SecurityError("Invalid shared secret")
+            if not is_initiator:
+                await _send_frame(writer, {"type": "HANDSHAKE_CONFIRM", "success": True})
 
             if audit_logger and AUDIT_AVAILABLE:
                 audit_logger.log_event(

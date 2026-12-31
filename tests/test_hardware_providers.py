@@ -7,7 +7,7 @@ Covers with mocked natives (deterministic, no TPM required):
   F4. DPAPI scope flags + real user/machine roundtrips (Windows only).
   F5. Host posture shape (never raises; typed fields).
   F6. tpm2-tools seal/unseal argv shapes + fail-closed (mocked tools).
-  F7. keyctl trusted attempt (mocked keyctl success + absent paths).
+  F7. Refusal of legacy plaintext keyctl APIs and unverified custody.
 
 No network. Real TPM never touched (all native boundaries mocked).
 """
@@ -326,8 +326,7 @@ def test_keyctl_absent_graceful(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
     out = phi.store_key_kernel_keyring("p2p_test", b"x" * 16)
     assert out["ok"] is False  # nosec: B101
-    # Platform gate fires before tool detection on non-Linux hosts.
-    assert out["reason"] in ("keyctl not installed", "non-Linux host")  # nosec: B101
+    assert out["reason"] == (phi._TRUSTED_KEY_UNSUPPORTED if IS_LINUX else "non-Linux host")  # nosec: B101
 
 
 def test_keyctl_label_and_size_gates():
@@ -336,42 +335,32 @@ def test_keyctl_label_and_size_gates():
     assert "128" in phi.store_key_kernel_keyring("ok", b"x" * 129)["reason"]  # nosec: B101
 
 
-def test_keyctl_trusted_roundtrip_mocked(monkeypatch):
-    state = {}
+def test_keyctl_refuses_plaintext_without_invoking_tool(monkeypatch):
+    from unittest.mock import Mock
 
-    class _Proc:
-        def __init__(self, rc=0, stdout="", stderr=""):
-            self.returncode = rc
-            self.stdout = stdout
-            self.stderr = stderr
-
-    def _run(argv, **kwargs):
-        if argv[1] == "add":
-            state["id"] = "123456"
-            state["hex"] = None
-            out = "123456\n" if kwargs.get("text") else b"123456\n"
-            return _Proc(stdout=out)
-        if argv[1] == "padd":
-            state["hex"] = argv[2]
-            return _Proc()
-        if argv[1] == "pipe":
-            h = state.get("hex") or ""
-            out = (h + "\n") if kwargs.get("text") else ((h + "\n").encode("utf-8"))
-            return _Proc(stdout=out)
-        if argv[1] == "revoke":
-            return _Proc()
-        raise AssertionError(argv)
-
+    monkeypatch.setattr(phi, "IS_LINUX", True)
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/keyctl")
-    monkeypatch.setattr("subprocess.run", _run)
-    if not IS_LINUX:
-        out = phi.store_key_kernel_keyring("p2p_test", b"y" * 16)
-        assert out["ok"] is False  # honest non-Linux refusal  # nosec: B101
-        return
-    out = phi.store_key_kernel_keyring("p2p_test", b"y" * 16)
-    assert out == {"ok": True, "backend": "kernel-trusted", "id": "123456"}  # nosec: B101
+    run = Mock()
+    monkeypatch.setattr("subprocess.run", run)
+    for store in (phi.store_key_kernel_keyring, phi.kernel_keyring_trusted_store):
+        result = store("p2p_test", b"y" * 32)
+        assert result["ok"] is False
+        assert "plaintext" in result["reason"]
+        assert "id" not in result
     back = phi.retrieve_key_kernel_keyring("123456")
-    assert back == {"ok": True, "secret": b"y" * 16}  # nosec: B101
+    assert back["ok"] is False and "secret" not in back
+    run.assert_not_called()
+
+
+def test_keyctl_show_does_not_verify_trusted_custody(monkeypatch):
+    from subprocess import CompletedProcess
+
+    monkeypatch.setattr(phi, "IS_LINUX", True)
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/keyctl")
+    monkeypatch.setattr("subprocess.run", lambda *a, **kw: CompletedProcess(a, 0, "keyring", ""))
+    result = phi.kernel_keyring_trusted_probe()
+    assert result["supported"] is False
+    assert "unverified" in result["detail"]
 
 
 # ---------------------------------------------------------------------------

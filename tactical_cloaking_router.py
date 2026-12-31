@@ -15,7 +15,7 @@ import secrets
 from typing import Tuple, Optional
 
 
-class TacticalCloakViolation(SecurityError if "SecurityError" in globals() else RuntimeError):
+class TacticalCloakViolation(RuntimeError):
     """Raised when an operation violates tactical network cloaking policy."""
 
 

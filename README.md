@@ -1,5 +1,11 @@
 # Post-Quantum Communications Architecture (ST2027)
 
+> **Deployment is blocked.** The native signing and deployment checks require an independently enrolled public key, approved binary hashes and a provisioned hardware signer. See the [strict verification procedure and remaining acceptance cases](docs/hw_tpm_hsm_setup.md#native-production-signing). Historical results below apply only to their original builds. **Upgrade both peers together** for [signed key rotation and authenticated stream shutdown](docs/native-session-lifecycle.md).
+
+**Windows station launchers default to this computer only.** They reject public, wildcard and LAN endpoints. No internet relay or Tor service is used. For two physically connected test devices, see the [isolated link option](docs/native-session-lifecycle.md#windows-network-boundary). This launcher policy cannot guarantee anonymity or prevent forwarding by other programs.
+
+For local evaluation with disposable identities, follow the [developer session guide](docs/native-session-lifecycle.md#development-without-a-hardware-signer). The standard launchers still require a hardware signer.
+
 ## High-Assurance Transport Protocol for National Security Systems over Untrusted Networks
 
 ---
@@ -13,10 +19,10 @@ Classification Marking: UNCLASSIFIED // DEFENSE TECHNICAL RECORD
 Security Architecture : NSA Commercial National Security Algorithm Suite 2.0 (CNSA 2.0)
 Cryptographic Roots   : NIST FIPS 203 (ML-KEM-1024), NIST FIPS 204 (ML-DSA-87), NIST P-384
 Transport Profile     : Fixed 1232B Wire Cells, 50ms Constant-Rate Traffic Pacing (20.0 Hz)
-Hardware Trust Base   : Discrete TPM 2.0 (ISO/IEC 11889) + PKCS#11 v2.40 Hardware Silicon
+Hardware Trust Base   : Discrete TPM 2.0 (ISO/IEC 11889) + PKCS#11 hardware with ML-DSA-87 support
 Dual-Authorization    : DoD Directive 5210.41M / CJCSI 3260.01E Two-Person Integrity (TPI)
 Operational Release   : Baseline 2027.3+ (Pre-Evaluation Controlled Baseline)
-Evaluation Status     : CONTROLLED PRE-EVALUATION ENGINEERING BASELINE (Software/CI Gates Verified; Not Lab-Certified or Accredited; Laboratory Submittal Packet Prepared)
+Evaluation Status     : PRE-EVALUATION ONLY. Hardware and release acceptance remain open.
 ```
 
 ---
@@ -94,7 +100,7 @@ Every security control in ST2027 is documented below by layer: **what is impleme
 | :---: | :--- | :--- | :--- | :--- |
 | **1** | **Host Boot, Firmware & Bus Isolation** | `platform_hsm_interface.py` (`get_host_security_posture`), `ts_runtime.py`, `scripts/verify_host_hardening.py`, `verify_deployment.py` | Cryptography in RAM fails immediately if an unsigned kernel driver, pre-boot rootkit, or rogue PCIe/Thunderbolt device reads RAM via DMA. Auditing UEFI Secure Boot, VBS/HVCI (`VTL 1`), IOMMU / Kernel DMA Protection, Linux `kernel_lockdown`, and TPM 2.0 presence blocks execution before secret keys are unlocked on exposed hosts. | Software can inspect posture and fail-closed (`TSRequiredError`), but cannot invent physical IOMMU, VBS/HVCI, or UEFI Secure Boot enforcement where hardware/BIOS lacks it. |
 | **2** | **Memory Safety, Process Hardening & TCB Split** | `rust_data_plane/src/` (`os_hardening.rs`, `memlock.rs`, `memory_guard.rs`), `ts_rt/src/lib.rs`, `--no-default-features` release binary | C/C++ network parsers suffer buffer/use-after-free bugs, and garbage-collected runtimes (`CPython`, JVM, browser DOM) copy immutable secrets across un-wipeable heap arenas and swap. Pure-Rust bounds/ownership plus `VirtualLock`/`mlock` (`LockedKey32`), `ZeroizeOnDrop`, `compiler_fence(SeqCst)`, `PAGE_GUARD` canaries, ACG/dynamic-code blocks, and crash-dump suppression isolate live secrets and strip `--lab` simulation code out at compile time. | Under `P2P_PRODUCTION=1`, Python is blocked from key/network transit (`ControlPlaneBoundaryViolation`); cold-boot DRAM attacks still require hardware encryption / physical SCIF security. |
-| **3** | **Hardware Key Custody, Anti-Rollback & TPI** | `rust_data_plane/src/auth.rs` (`cryptoki` PKCS#11 v2.40: `libykcs11.dll`, `opensc-pkcs11.dll`, `cryptoki.dll`), `tpm_nv.rs` (PCR `[0,1,2,3,7]` + NV `0x01800001`), `nc3.rs`, `nc3_mpc.rs` | Disk keyfiles allow offline theft and VM/snapshot rollback attacks. Keeping `ML-DSA-87` signing keys non-exportable inside PKCS#11 HSM/smartcard silicon (`--auth-sk-file` rejected in production) or sealed to measured boot PCRs blocks extraction; TPM NVRAM monotonic counters reject stale state snapshots; and dual-smartcard Two-Person Integrity (`eam-auth-hw`) mandates distinct slots, serials, keys, PIN file/stdin custody, and $\Delta t \le 2000\text{ ms}$ hardware timestamps. | Dev machines without CCID tokens or `tpm2-nvread` intentionally show `[WARN]` in `verify_deployment.py` and fail-closed in strict production; `SoftHSM2` is strictly lab-only and refused in `P2P_PRODUCTION=1`. |
+| **3** | **Hardware Key Custody, Anti-Rollback & TPI** | `rust_data_plane/src/auth.rs` (`cryptoki` PKCS#11 with ML-DSA support, candidate libraries include `libykcs11.dll`, `opensc-pkcs11.dll`, `cryptoki.dll`), `tpm_nv.rs` (PCR `[0,1,2,3,7]` + NV `0x01800001`), `nc3.rs`, `nc3_mpc.rs` | Disk keyfiles allow offline theft and VM/snapshot rollback attacks. Keeping `ML-DSA-87` signing keys non-exportable inside PKCS#11 HSM/smartcard silicon (`--auth-sk-file` rejected in production) or sealed to measured boot PCRs blocks extraction; TPM NVRAM monotonic counters reject stale state snapshots; and dual-smartcard Two-Person Integrity (`eam-auth-hw`) mandates distinct slots, serials, keys, PIN file/stdin custody, and $\Delta t \le 2000\text{ ms}$ hardware timestamps. | Dev machines without CCID tokens or `tpm2-nvread` intentionally show `[WARN]` in `verify_deployment.py` and fail-closed in strict production; `SoftHSM2` is strictly lab-only and refused in `P2P_PRODUCTION=1`. |
 | **4** | **Post-Quantum Identity, Peer Pinning & Fault Defense** | `rust_data_plane/src/auth.rs`, `kex_auth.rs`, `x509.rs`, `pki.rs`, `pqc_algorithms.py` (`ML-DSA-87` FIPS 204, `SLH-DSA-256f` FIPS 205, RFC 9881) | Classical ECDSA/RSA fail against Shor's algorithm, Trust-On-First-Use (TOFU) permits silent initial-contact MitM, and unprotected lattice signers leak secret vectors under laser/voltage fault injection. Enforcing explicit out-of-band pinned `2592B` `ML-DSA-87` keys (zero TOFU in prod) defeats MitM + CRQCs at NIST Category 5, while mandatory in-memory **Verify-After-Sign (VAS)** halts and scrubs secrets if a faulted signature is detected. | Production native KEX pins `ML-DSA-87` + PSK; dual-signature `ML-DSA-87 + SLH-DSA-256f` hash diversity operates in `pqc_algorithms.py`; `verify-binaries` verifies native `.dll` digests out-of-process. |
 | **5** | **Hybrid Post-Quantum Key Exchange & Epoch Ratchet** | `rust_data_plane/src/kex_auth.rs`, `kem.rs`, `kex_combiner.rs`, `ratchet.rs` (`SecP384r1MLKEM1024`, `--psk-file`, `FTYPE_IN_BAND_EPOCH_REKEY` `0x07`) | Single-family PQ KEMs risk future algebraic breaks; X25519 only yields 128-bit classical strength below CNSA 2.0 P-384 (192-bit); static keys lack Forward Secrecy (FS) and Post-Compromise Security (PCS). Dual-PRF `HKDF-SHA384` combines `ML-KEM-1024` + `P-384` + mandatory `256-bit PSK` + SHA-384 transcript + mutual confirm HMACs + 128-bit SAS, remaining confidential unless *all three* fail; epoch ratchets re-encapsulate every `10,000` pkts / `10 MiB` (after verifying MAC + `ML-DSA-87` sig) to heal RAM compromise. | Quarantined Python `--lab` `hybrid_kex_legacy` / `Noise_XXhfs` paths are barred when `P2P_PRODUCTION=1` or `P2P_STANDARDS_TRACK_ONLY=1`; optional `kex_combiner.rs` adds Classic McEliece 8192128f. |
 | **6** | **CNSA 2.0 AEAD Record Layer, Whitening & Nonce Durability** | `rust_data_plane/src/aead.rs`, `frame.rs`, `pad.rs`, `cnsa_crypto_gateway.py` (`AES-256-GCM`, `STSTATE3` `328B` + `.seqlog`) | Non-CNSA ciphers violate cipher uniformity, random 96-bit GCM nonces face collision bounds, unpersisted counters reuse nonces after crashes, and cleartext headers reveal sequence/control types. Native Rust structurally excludes ChaCha20/Poly1305, reserves monotonic `seq` in HMAC-SHA384 `STSTATE3` + `fs2` lock **before** sealing (`Uint64BE(seq) \|\| dir \|\| 0`), masks the 11B header using `SHA384(hp_key \|\| tag)` (authenticating *unmasked* AAD), and pads cells to `{256, 512, 1232}`B quanta. | Python envelopes rely on `fsync`-persisted SQLite `gcm_nonce_ledger.db`; protection against disk-image rollback across reboots requires Layer 3 TPM 2.0 NV counters. |
@@ -118,7 +124,7 @@ The ST2027 Trusted Computing Base (TCB) maintains strict physical and logical is
 |  * Crates: rust_data_plane/ (`secure-transmit`) + tor_transport/ (`secure-transmit-tor`, Arti 0.48.0)    |
 |  * Toolchain: Pure native Rust (`--no-default-features` strips lab surfaces; zero ChaCha20, zero Tor deps)|
 |  * Cryptography: Pure-Rust ML-DSA-87 + ML-KEM-1024 + P-384 (SecP384r1MLKEM1024), AES-256-GCM           |
-|  * Hardware Interface: PKCS#11 v2.40 HSM silicon (cryptoki) + TPM 2.0 NVRAM Monotonic Counters          |
+|  * Hardware Interface: PKCS#11 ML-DSA HSM silicon (cryptoki) + TPM 2.0 NVRAM Monotonic Counters          |
 |  * Anti-Replay: 1024-packet circular sliding bitmask window (RFC 6479, 32 x u64 words, constant-time)  |
 |  * Anti-SIGINT: 50ms constant-rate transmission clock, 256/512/1232B quantization, Poisson chaff stream  |
 |  * Memory Hygiene: Explicit VirtualLock/mlock key buffers (LockedKey32), ZeroizeOnDrop, compiler fences  |
@@ -189,7 +195,7 @@ ST2027 includes 12 modular defense subsystems spanning hardware custody, combine
 | Phase | Subsystem Domain | Implemented Capabilities & Honest Scope | Implementation Modules | Verification |
 | :---: | :--- | :--- | :--- | :--- |
 | **A** | **seL4 Microkit MILS Spec & Model** | Architecture specification (`system.xml` + `validate_mils.py --strict`) & Red/Crypto/Black domain state model; hardware MMU isolation requires deploying on a physical seL4 Microkit image. | [`sel4_mils_appliance/`](sel4_mils_appliance/)<br>[`sovereign_sel4_appliance.py`](sovereign_sel4_appliance.py) | `cargo test --manifest-path sel4_mils_appliance/Cargo.toml`<br>`python sel4_mils_appliance/validate_mils.py --strict`<br>`pytest tests/test_sel4_mils_spec.py` |
-| **B** | **Hardware Silicon Enclave** | TPM 2.0 PCR sealing `[0..7]`, PKCS#11 v2.40 HSM, Windows CNG Platform Crypto Provider, and NV anti-rollback interfaces (hardware behavior verified when TPM/HSM attached). | [`rust_data_plane/src/hardware_enclave.rs`](rust_data_plane/src/hardware_enclave.rs)<br>[`hardware_enclave_manager.py`](hardware_enclave_manager.py) | `pytest tests/test_hardware_enclave_custody.py` |
+| **B** | **Hardware Silicon Enclave** | TPM 2.0 PCR sealing `[0..7]`, PKCS#11 ML-DSA HSM, Windows CNG Platform Crypto Provider, and NV anti-rollback interfaces (hardware behavior verified when TPM/HSM attached). | [`rust_data_plane/src/hardware_enclave.rs`](rust_data_plane/src/hardware_enclave.rs)<br>[`hardware_enclave_manager.py`](hardware_enclave_manager.py) | `pytest tests/test_hardware_enclave_custody.py` |
 | **C** | **Multi-Assumption PQ Combiner** | 3-way hybrid key combiner (`ML-KEM-1024` + `Classic McEliece 8192128f` + 256-bit hardware PSK) under Dual/Triple-PRF HKDF-SHA384. | [`rust_data_plane/src/kex_combiner.rs`](rust_data_plane/src/kex_combiner.rs)<br>[`pqc_multi_assumption.py`](pqc_multi_assumption.py) | `pytest tests/test_pqc_multi_assumption_combiner.py` |
 | **D** | **Decentralized Threshold MPC NC3** | $t$-of-$n$ blinded `FROST_P384_V2` / Schnorr threshold signing + `ML-DSA-87` genesis & quorum binding with strict $\Delta t \le 2000\text{ ms}$ skew check. | [`rust_data_plane/src/nc3_mpc.rs`](rust_data_plane/src/nc3_mpc.rs)<br>[`nc3_threshold_mpc.py`](nc3_threshold_mpc.py) | `pytest tests/test_nc3_threshold_mpc.py` |
 | **E** | **Simplex Optical Diode & FEC** | Write-only UDP framing (`SO_RCVBUF=0`) with Cauchy-Reed-Solomon erasure coding ($K=8, M=4$, tolerating 33.3% loss); requires physical single-strand fiber diode for physical unidirectionality. | [`rust_data_plane/src/diode.rs`](rust_data_plane/src/diode.rs)<br>[`optical_diode_controller.py`](optical_diode_controller.py) | `pytest tests/test_optical_diode_fec.py` |
@@ -937,7 +943,7 @@ The following diagram illustrates the complete chronological security pipeline a
 |  * Host Interrogation: UEFI Secure Boot, Windows VBS/HVCI code integrity, Kernel DMA Protection.       |
 |  * TPM 2.0 Attestation: Measured boot PCRs (0..7) verified; non-volatile monotonic anti-rollback check  |
 |    against NVRAM Index 0x01800001 (halts execution on sequence replay).                                 |
-|  * Key Custody Unlock: PKCS#11 v2.40 HSM / USB CCID smartcard PIN verification; zero-disk keys.         |
+|  * Key Custody Unlock: PKCS#11 ML-DSA HSM / USB CCID smartcard PIN verification; zero-disk keys.         |
 |                                       │                                                                 |
 |                                       ▼                                                                 |
 |  [STAGE 2: POST-QUANTUM MUTUAL HANDSHAKE & SAS VERIFICATION]                                            |
@@ -1015,16 +1021,11 @@ Software cannot create physical tamper boundaries or measure physical emissions.
   - *Persistent State Anchor:* Sequence numbers and epoch identifiers are checked against the NVRAM counter; if host storage indicates a lower sequence number than the hardware NVRAM index, execution halts immediately with `SecurityError`.
 - **Quantitative Assurance:** 64-bit non-resettable hardware integer counter rated for hardware non-volatility (`> 100,000` write cycles per TPM 2.0 NV endurance specs).
 
-### 5.3 Cryptographic Coprocessor / Hardware Security Module (PKCS#11 v2.40 HSM & Native Rust Data Plane)
+### 5.3 Native signing and hardware custody
 
-- **Hardware Interface:** Native Rust PKCS#11 v2.40 integration via the `cryptoki` crate ([`rust_data_plane/src/auth.rs`](rust_data_plane/src/auth.rs)) and Python master orchestrator provider ([`platform_hsm_interface.py`](platform_hsm_interface.py)). Designed to target vendor PKCS#11 v2.40 middleware (e.g., YubiHSM/YubiKey PIV, Thales Luna, Nitrokey HSM) via configurable `hsm_library_path` / `P2P_HSM_LIBRARY`; physical hardware HSM and external smartcard tokens have **not** yet been tested end-to-end in this repository's CI/host environment.
-- **Prerequisite:** Dedicated USB CCID smartcard tokens or PCIe/network HSM modules with vendor PKCS#11 middleware drivers provisioned on target hosts (`config_production.json` ships with empty `hsm_library_path` / `hsm_pin` requiring site provisioning and offline ML-DSA-87 signing via `scripts/sign_boot_config.py`).
-- **Security Provided:**
-  - *Physical Key Custody & Zero-Disk Storage:* Root ML-DSA-87 identity private keys reside exclusively within the cryptographic silicon boundary; private keys cannot be exported to RAM or disk (`--auth-sk-file` eliminated in production).
-  - *In-Silicon Signature Execution:* Cryptographic sign operations (`sign_with_hsm`) execute directly on-chip; private key bytes never enter host operating system memory.
-  - *Hardware Access Control:* Requires User PIN authentication with hardware lockout after consecutive failed attempts, preventing offline brute-force extraction.
-  - *TPM 2.0 Sealed Identity Storage:* In [`rust_data_plane/src/tpm_nv.rs`](rust_data_plane/src/tpm_nv.rs), ML-DSA-87 key seeds can be sealed to specific PCR measurements (PCR 0, 1, 2, 7) via `TPM2_Seal` / `TPM2_Unseal`. If firmware is tampered with or Secure Boot is disabled, the silicon refuses to unseal.
-- **Quantitative Assurance:** FIPS 140-3 Level 3 or Level 4 physical tamper-envelope rating with active physical zeroization upon chassis intrusion.
+The [native signer](rust_data_plane/src/auth.rs) uses the ML-DSA mechanisms and key attributes in [OASIS PKCS #11 v3.2](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/pkcs11-spec-v3.2.pdf#page=449). A device model or an installed PKCS#11 v2.40 library alone cannot establish support. The [hardware setup guide](docs/hw_tpm_hsm_setup.md#native-production-signing) lists the required settings and target tests.
+
+Production PKCS#11 signing checks driver integrity, token status, hardware signing capability and key custody attributes. The messaging signer verifies each returned signature against the enrolled public key. The separate TPM-sealed identity option unseals a seed into process memory. TPM availability alone cannot establish successful sealing, physical protection or rollback resistance. Physical validation and organizational authorization remain open.
 
 ### 5.4 Physical Memory Locking & Buffer Protection
 
@@ -1377,12 +1378,12 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | Command | Category | Purpose & Security Enforcement |
 | --- | --- | --- |
 | `keygen` | Key Management | Generates fresh 32-byte symmetric frame key with OS entropy. |
-| `auth-keygen` | Identity | Generates NIST FIPS 204 ML-DSA-87 identity keypair (`2592B` PK, `4896B` SK). |
-| `auth-sign` | Signing | Signs arbitrary file or transcript with ML-DSA-87 and domain separation. |
+| `auth-keygen` | Identity | Offline lab only. Writes a 32-byte seed and 2592-byte public key in hex. |
+| `auth-sign` | Signing | Offline lab only. Signs a file with a disk seed. |
 | `auth-verify` | Verification | Verifies ML-DSA-87 signature against pinned public key. |
 | `auth-tpm-seal` | Hardware Custody | Seals ML-DSA-87 signing seed to TPM 2.0 PCR measurements via `tpm2-tools`. |
 | `auth-tpm-unseal` | Hardware Custody | Unseals TPM-bound signing seed in volatile locked memory (`LockedKey32`). |
-| `hsm-probe` | Hardware Custody | Probes configured PKCS#11 v2.40 library/slot availability via `cryptoki`. |
+| `hsm-probe` | Hardware Custody | Checks the driver path and its required production hash. Does not open a token. |
 | `kex-listen` | Handshake | Listens for inbound `SecP384r1MLKEM1024` KEX; enforces Verify-Before-Decapsulate (ML-DSA-87 / PKI / CRL auth before KEM decapsulation) outside `--lab`. |
 | `kex-connect` | Handshake | Connects to remote peer; negotiates `SecP384r1MLKEM1024` hybrid session key. |
 | `node` | Production Loop | Integrated native KEX + paced/headless operational node (`--psk-file` + mutual auth / PKCS#11 / TPM). |
@@ -1430,7 +1431,7 @@ In [`rust_data_plane/src/main.rs`](rust_data_plane/src/main.rs), `secure-transmi
 | `eam-verify-hw` | NC3 / TPI | Verifies EAM package against temporal window ($\Delta t \le 2.0\text{s}$) and pinned officer roster (`--officer-roster`). |
 | `nc3-safety-gate` | NC3 / Safety | Evaluates outbound conversational text against the fail-closed NC3 single-officer safety gate. |
 | `zeroize` (`purge`) | Sanitization | NIST SP 800-88 3-pass wipe + unlink of key, state, `.seqlog`, and `.nvck` files. |
-| `production-check` | Readiness Gate | Audits release build flags (`!lab-surfaces`), POST self-tests, OS hardening, PKCS#11 HSM, TPM 2.0, and Tor bridge binary (`accredited_government_ato: false`). |
+| `production-check` | Readiness Gate | Diagnostic by default. The explicit strict check uses the enrolled signer for a fresh challenge when prerequisites pass. |
 | `selftest` | Diagnostics | Executes deterministic in-memory native cryptographic + `BP7AN1`/`STMIX1`/`PIRQ1` self-tests. |
 
 #### Embedded Tor Transport Bridge (`secure-transmit-tor`)
@@ -1438,7 +1439,7 @@ Dispatched by [`tor_transport/src/main.rs`](tor_transport/src/main.rs) over anon
 
 | Mode Flag | Arguments | Purpose |
 | :--- | :--- | :--- |
-| `--mode client-auth-keygen` | `[--out-pk PATH] [--out-sk PATH]` | Generates Curve25519 `ClientAuthV3` descriptor keypair. |
+| `--mode client-auth-keygen` | `--out-pk PATH --out-sk PATH` | Requires two new files. Never prints private keys. Generates Curve25519 `ClientAuthV3` descriptor keypair. |
 | `--mode responder` | `[--port 443] [--client-auth-pk KEY|PATH] [--require-restricted-discovery] [--quantum BYTES] [--tor-circuits 1..4] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]` | Hosts ephemeral Arti onion service with `vanguards = Full` and MILS quantum/circuit guards. |
 | `--mode initiator` | `--to <56-char>.onion:<port> [--auth-sk-file PATH | --auth-sk-stdin] [--quantum BYTES] [--tor-circuits 1..4] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]` | Connects over isolated Arti circuits without exposing localhost SOCKS5 ports. |
 
@@ -1483,28 +1484,13 @@ python secure_transmit_2027.py keygen --label station_command_alpha
   --out-sk alpha.auth.sk --out-pk alpha.auth.pk
 ```
 
-### 11.5 Production Node Deployment (Mutual ML-DSA-87 & Hybrid KEX)
+### 11.5 Native session evaluation
 
-Provision hardware key custody (`--auth-tpm-sealed` — accompanied by `<path>.pub` or explicit `--auth-tpm-pub` — or `--auth-pkcs11` + `--auth-pkcs11-label`/`--auth-pkcs11-id`; plaintext `--auth-sk-file` is refused in `P2P_PRODUCTION=1`), exchange 2592-byte ML-DSA-87 public keys over an authenticated out-of-band channel, and provision a 32-byte PSK on both endpoints:
-
-```bash
-# Native standalone Rust production node (Initiator, zero Python runtime; expects bravo.tpm.sealed.pub sidecar or --auth-tpm-pub):
-./rust_data_plane/target/release/secure-transmit node --role initiator \
-  --bind <LOCAL_IP>:9061 --to <RESPONDER_IP>:9060 \
-  --psk-file shared.psk --auth-tpm-sealed bravo.tpm.sealed \
-  --peer-auth-pk-file alpha.auth.pk --require-mutual-auth
-
-# Or Python orchestration dispatcher (validates posture and delegates to native `secure-transmit node`):
-python secure_p2p.py node --role responder --bind <LOCAL_IP> --peer <INITIATOR_IP> \
-  --psk-file shared.psk --auth-tpm-sealed alpha.tpm.sealed \
-  --peer-auth-pk-file bravo.auth.pk --require-mutual-auth
-```
-
-The session key is cryptographically bound to the `SecP384r1MLKEM1024` hybrid KEM transcript, both ML-DSA-87 signatures, and the PSK. Compare the printed 128-bit Short Authentication String (SAS, rendered as eight 4-hex-character groups `XXXX-XXXX-...`) out-of-band before transmitting sensitive payloads.
+**Upgrade both endpoints together.** Use the [session procedure](docs/native-session-lifecycle.md) and [hardware acceptance checks](docs/hw_tpm_hsm_setup.md#native-production-signing) on isolated test stations. The production session profile requires a non-exportable ML-DSA-87 key on a verified PKCS#11 device, an independently enrolled local public key, a distinct pinned peer key and a protected PSK. It refuses TPM-unsealed software signing, static transport keys and on-disk session state. The Windows station launchers verify the native release digest before starting a direct stream session.
 
 ### 11.6 Standalone Zero-Python Lab Key-File & Production Key Custody Discipline
 
-> **Security Gate Note on Key Provisioning:** Raw symmetric secrets on command-line arguments (`--key HEX` and `--psk HEX`) are **unconditionally rejected** across all commands so secrets never appear in `ps` process listings (`reject_forbidden_cli` in `rust_data_plane/src/main.rs`). Furthermore, raw symmetric key files (`--key-file` / `--key-stdin`) on `node`, `channel`, and `terminal` are restricted to **non-production `--lab` testing** and fail closed under `P2P_PRODUCTION=1`. Production deployments derive ephemeral keys via authenticated `SecP384r1MLKEM1024` KEX (`--psk-file`) bound to non-exportable `--auth-pkcs11` (`--auth-pkcs11-label` / `--auth-pkcs11-id`) HSM or `--auth-tpm-sealed` identities.
+> **Security Gate Note on Key Provisioning:** Raw symmetric secrets on command-line arguments (`--key HEX` and `--psk HEX`) are **unconditionally rejected** across all commands so secrets never appear in `ps` process listings (`reject_forbidden_cli` in `rust_data_plane/src/main.rs`). Furthermore, raw symmetric key files (`--key-file` / `--key-stdin`) on `node`, `channel`, and `terminal` are restricted to **non-production `--lab` testing** and fail closed under `P2P_PRODUCTION=1`. Production deployments derive ephemeral keys via authenticated `SecP384r1MLKEM1024` KEX (`--psk-file`) bound to non-exportable `--auth-pkcs11` (`--auth-pkcs11-label` / `--auth-pkcs11-id`) HSM identities.
 
 ```bash
 # Non-production / Lab File Transmission Example (--key-file):
@@ -1596,7 +1582,7 @@ To eliminate the CPython runtime memory boundary (immutable `bytes` retention in
   --tor-bridge-sha384 <96_HEX_SHA384_OF_SECURE_TRANSMIT_TOR> \
   --to <ONION_ADDR>.onion:443 \
   --psk-file keys/psk.key \
-  --auth-tpm-sealed keys/alpha.tpm.priv --auth-tpm-pub keys/alpha.tpm.pub \
+  --production --auth-pkcs11-label alpha --auth-pk-file keys/alpha_mldsa87.pk \
   --peer-auth-pk-file keys/bravo_mldsa87.pk \
   --onion-auth-sk-file keys/client_auth.sk \
   --recv-dir received_docs \
@@ -1642,7 +1628,7 @@ The native tactical terminal provides direct operator-to-operator text transit o
   --quantum 1232 \
   --callsign ALPHA-NORAD
 
-# Automated Windows Tactical Station Launchers (Lab-mode scripts; pass --auth-sk-file so P2P_PRODUCTION=1 requires switching to --auth-tpm-sealed / --auth-pkcs11-label):
+# Production-profile Windows station launchers require provisioned settings. See docs/native-session-lifecycle.md.
 start_tactical_alpha.bat   # Launches Node Alpha (Responder, NORAD)
 start_tactical_bravo.bat   # Launches Node Bravo (Initiator, Pentagon)
 ```
@@ -1730,7 +1716,7 @@ For store-and-forward delivery over untrusted relays, shared buckets, or air-gap
 ./rust_data_plane/target/release/secure-transmit node --role initiator \
   --tor --zero-footprint --tor-circuits 2 --min-session-cells 128 \
   --tor-bridge-sha384 <BRIDGE_SHA384> --to <ONION_ADDR>.onion:443 \
-  --psk-file keys/psk.key --auth-tpm-sealed keys/alpha.tpm.priv \
+  --production --psk-file keys/psk.key --auth-pkcs11-label alpha --auth-pk-file keys/alpha_mldsa87.pk \
   --peer-auth-pk-file keys/bravo_mldsa87.pk --onion-auth-sk-file keys/client_auth.sk \
   --quantum 496 --poisson --headless
 
@@ -1755,8 +1741,9 @@ For store-and-forward delivery over untrusted relays, shared buckets, or air-gap
   --mirrors 10.0.1.10:9201,10.0.1.11:9202 --records 64 --index 5 --out recovered_slot5.bp7 \
   --psk-file keys/pir.psk --auth-tpm-sealed keys/client.tpm.priv --mirror-auth-pk-files keys/m0.auth.pk,keys/m1.auth.pk
 
-# Run native release readiness gate (verifies !lab-surfaces, POST selftests, OS hardening, PKCS#11/TPM2, Tor bridge):
-./rust_data_plane/target/release/secure-transmit production-check --strict-hardware
+# On a provisioned evaluation station only. This can log in and sign a fresh challenge.
+# Configure the driver, public key and bridge pins per docs/hw_tpm_hsm_setup.md first.
+./rust_data_plane/target/release/secure-transmit production-check --production --strict-hardware
 ```
 
 ### 11.13 Complete Flag Reference, Worked Examples & Explorer/Two-PC Walkthroughs

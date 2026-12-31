@@ -2790,83 +2790,10 @@ class ConstantTime:
 
     @staticmethod
     def compare(a, b):
-        """
-        Constant-time comparison with length-independent execution flow.
-
-        This method provides secure comparison of byte sequences with potentially
-        different lengths while maintaining constant execution time independent of:
-        • Input sequence lengths (beyond initial length check)
-        • Position and number of byte differences
-        • Content of differing bytes
-
-        Algorithm Design:
-        ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-        For length-mismatched inputs, the algorithm processes all bytes from both
-        sequences using modular indexing to prevent early termination. This approach
-        ensures that execution time depends only on the length of the longer sequence,
-        not on the position where sequences differ.
-
-        Processing Pattern:
-        1. Determine shorter and longer sequence lengths
-        2. Process all bytes from shorter sequence using normal indexing
-        3. Process remaining bytes from longer sequence against fixed padding value (0xFF)
-        4. Accumulate all differences using bitwise OR operations
-
-        Security Properties:
-        • No data-dependent branching during comparison loop
-        • Fixed memory access pattern for given input lengths
-        • Uniform computational workload across all byte positions
-        • No information leakage through execution time variations
-
-        Args:
-            a (bytes-like): First byte sequence for comparison
-            b (bytes-like): Second byte sequence for comparison
-
-        Returns:
-            bool: True if sequences are byte-wise identical, False otherwise
-
-        Time Complexity: O(max(len(a), len(b))) - always processes longer sequence
-        Space Complexity: O(1) - constant additional memory
-
-        Applications:
-            • MAC verification in authenticated encryption
-            • Password hash comparison in authentication systems
-            • Digital signature verification in PKI systems
-            • Session token validation in secure protocols
-        """
-        # Handle None inputs
+        """Compare byte strings using the standard library. Lengths are public."""
         if a is None or b is None:
             return False
-
-        # Handle length mismatch case with constant-time processing
-        if len(a) != len(b):
-            shorter = min(len(a), len(b))
-            longer = max(len(a), len(b))
-
-            # Initialize to non-equal state (sequences have different lengths)
-            result = 1
-
-            # Process overlapping portion of both sequences
-            for i in range(shorter):
-                result |= a[i % len(a)] ^ b[i % len(b)]
-
-            # Process remaining bytes from longer sequence against padding value
-            # Dummy value 0xFF chosen to maximize difference detection
-            padding_val = 0xFF
-            for i in range(shorter, longer):
-                if len(a) > len(b):
-                    result |= a[i] ^ padding
-                else:
-                    result |= padding_val ^ b[i]
-
-            return False
-
-        # Equal-length sequences: standard constant-time comparison
-        result = 0
-        for i in range(len(a)):
-            result |= a[i] ^ b[i]
-
-        return result == 0
+        return hmac.compare_digest(a, b)
 
     @staticmethod
     def select(condition, a, b):
@@ -4436,7 +4363,7 @@ class SideChannelProtection:
         try:
             padding_val = bytearray(length)
             for i in range(min(length, 256)):
-                padding[i] = 1
+                padding_val[i] = 1
         except MemoryError as e:
             pqc_logger.warning(
                 f"Cache flush padding_val allocation failed due to memory constraints: {e}")
@@ -4678,6 +4605,7 @@ class EnhancedSPHINCS_256s:
     def __init__(self):
         """Initialize SPHINCS+-256s with LibOQS implementation."""
         try:
+            from production_pqc_algorithms import ProductionSPHINCS256s
             self.base_sphincs = ProductionSPHINCS256s()
             pqc_logger.info(f"[OK] SPHINCS+-256s initialized using {self.base_sphincs.impl_name}")
             
@@ -8114,7 +8042,7 @@ class BreakInRecoveryManager:
             raise ValueError(f"Incomplete recovery key bundle: missing {required_keys - set(keys.keys())}")
 
         transcript = hashlib.sha3_512(keys['mlkem_public'] + keys['falcon_public']).hexdigest()
-        logger.info(f"[RECOVERY] Break-in recovery channel established: {channel_id} (transcript={transcript[:16]}...)")
+        pqc_logger.info("Recovery channel established")
 
         return {
             'channel_id': channel_id,
@@ -8130,7 +8058,7 @@ class BreakInRecoveryManager:
             return False
         keys = channel.get('keys', {})
         if len(keys.get('mlkem_public', b'')) != 1568 or len(keys.get('mlkem_private', b'')) != 3168:
-            logger.error("[RECOVERY] ML-KEM-1024 key size mismatch during recovery verification")
+            pqc_logger.error("[RECOVERY] ML-KEM-1024 key size mismatch during recovery verification")
             return False
         return True
 

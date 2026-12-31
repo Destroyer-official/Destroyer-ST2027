@@ -7,6 +7,10 @@ Classification Marking: UNCLASSIFIED // DEFENSE TECHNICAL RECORD
 Operational Baseline  : Baseline 2027.2 (0.2.x Pre-Evaluation Engineering Baseline)
 ```
 
+## Current deployment decision
+
+Deployment remains blocked. Treat the version labels, historical test counts and device examples below as background. See [native production signing](docs/hw_tpm_hsm_setup.md#native-production-signing) for the current checks and required physical evidence. The production switches and `P2P_TS_MODE` enable strict policy. Setting them cannot grant release authorization.
+
 ## 1. Research & Evaluation Scope
 
 **Secure Transmit 2027 (ST2027)** is an open reference implementation, mathematical specification, and automated verification testbed for post-quantum defense communication protocols.
@@ -14,7 +18,7 @@ Operational Baseline  : Baseline 2027.2 (0.2.x Pre-Evaluation Engineering Baseli
 ### Evaluation Boundaries & Non-Claims
 - **No Third-Party Government Accreditation:** Automated tests, OSCAL documents, and SSDF attestations are self-attestations and reference testbeds. They do **not** constitute an official government Authority to Operate (ATO), Common Criteria EAL4+ certificate, or NIST CMVP FIPS 140-3 laboratory validation.
 - **Physical vs. Software Gatekeeper:** User-space software acts as an algorithmic enforcement engine and fail-closed gatekeeper. Physical FIPS 140-3 Level 3/4 enclosures, TEMPEST SDIP-27/28 attenuation, and physical optical data diodes require certified hardware.
-- **OpenSSL FIPS & Hardware HSM Boundary:** A local OpenSSL 3.5.9 `fips` provider binary without a platform-root-signed CMVP #4985 Level 1 validation record (`P2P_FIPS_RECORD`) fails strict TS authorization (`ts_hw_layer.require_fips_module()`). Similarly, `ts_hw_layer.probe_hardware_custody()` enforces an explicit hardware provider allowlist so software file fallbacks (`windows_cng_file_fallback`) or idle PKCS#11 DLL files cannot report false hardware custody, and `SoftHSM2` (`softhsm2-x64.dll` / `libsofthsm2.so`) is strictly limited to non-production laboratory tests and is refused fail-closed when `P2P_PRODUCTION=1`; production PKCS#11 signing requires hardware token middleware (`libykcs11.dll`, `opensc-pkcs11.dll`, or `cryptoki.dll`).
+- **OpenSSL FIPS & Hardware HSM Boundary:** A local OpenSSL 3.5.9 `fips` provider binary without a platform-root-signed CMVP #4985 Level 1 validation record (`P2P_FIPS_RECORD`) fails strict TS authorization (`ts_hw_layer.require_fips_module()`). Similarly, `ts_hw_layer.probe_hardware_custody()` enforces an explicit hardware provider allowlist so software file fallbacks (`windows_cng_file_fallback`) or idle PKCS#11 DLL files cannot report false hardware custody, and `SoftHSM2` (`softhsm2-x64.dll` / `libsofthsm2.so`) is strictly limited to non-production laboratory tests and is refused fail-closed when `P2P_PRODUCTION=1`; production PKCS#11 messaging requires a pinned module with hardware ML-DSA-87 capability and an independently enrolled public key.
 - **Synthetic Test Fixtures:** All cryptographic keys, certificates, nodes, and operational message schemas (e.g., Cursor-on-Target XML, dual authorization, emergency action directives) in this repository are **entirely synthetic, unclassified, and executed in local test harnesses**.
 
 ---

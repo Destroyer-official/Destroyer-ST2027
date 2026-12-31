@@ -18,6 +18,7 @@ except ImportError:
 # Import file transfer components
 try:
     from secure_file_sharing import (
+        _sanitize_transfer_filename,
         FileMessage,
         FileMessageType,
         FileTransferStatus,
@@ -339,6 +340,10 @@ class FileTransferManager(BaseModule):
             if 'chunks_received' not in transfer:
                 transfer['chunks_received'] = {}
                 
+            if not 0 <= chunk.chunk_number < transfer["metadata"].total_chunks:
+                raise ValueError("Unexpected chunk number")
+            if chunk.chunk_number in transfer["chunks_received"]:
+                raise ValueError("Duplicate chunk number")
             transfer['chunks_received'][chunk.chunk_number] = chunk
             
             # Update progress
@@ -348,7 +353,7 @@ class FileTransferManager(BaseModule):
             print(f"\r{BLUE} Receiving {transfer['metadata'].filename}: {progress:.1f}% ({received_chunks}/{total_chunks} chunks){RESET}", end='', flush=True)
             
             # Check if transfer is complete
-            if chunk.is_final or received_chunks == total_chunks:
+            if received_chunks == total_chunks:
                 await self._complete_file_reception(file_id)
                 
         except Exception as e:
@@ -539,38 +544,29 @@ class FileTransferManager(BaseModule):
             metadata = transfer['metadata']
             chunks = transfer['chunks_received']
             
-            # Strictly sanitize filename against path traversal (Directory Traversal / CWE-22)
-            raw_filename = os.path.basename(str(metadata.filename).replace('\\', '/'))
-            safe_filename = "".join(c for c in raw_filename if c.isalnum() or c in "._-").strip("._")
-            if not safe_filename:
-                safe_filename = f"received_file_{file_id[:8]}.dat"
+            if len(chunks) != metadata.total_chunks or metadata.file_id != file_id:
+                raise ValueError("Incomplete transfer")
+            chunk_list = [chunks[i] for i in range(metadata.total_chunks)]
+            if (any(chunk.file_id != file_id for chunk in chunk_list)
+                    or sum(len(chunk.chunk_data) for chunk in chunk_list) != metadata.file_size):
+                raise ValueError("Transfer metadata mismatch")
 
-            # Create strictly bounded output file path
-            downloads_dir = Path("downloads").resolve()
-            downloads_dir.mkdir(parents=True, exist_ok=True)
-            output_path = (downloads_dir / safe_filename).resolve()
+            safe_filename = _sanitize_transfer_filename(metadata.filename)
+            downloads_dir = Path.cwd() / "downloads"
+            downloads_dir.mkdir(mode=0o700, exist_ok=True)
+            if downloads_dir.is_symlink() or downloads_dir.resolve() != downloads_dir:
+                raise ValueError("Redirected download directory")
+            # Keep the final component unresolved for the exclusive open.
+            for number in range(1000):
+                candidate = safe_filename if not number else f"{number}_{safe_filename}"
+                output_path = downloads_dir / candidate
+                if output_path.is_symlink():
+                    raise ValueError("Redirected download destination")
+                if not os.path.lexists(output_path):
+                    break
+            else:
+                raise ValueError("Download name collision limit exceeded")
 
-            # Enforce path containment
-            try:
-                if not output_path.is_relative_to(downloads_dir):
-                    raise SecurityError(f"Path traversal attempt rejected: {metadata.filename}")
-            except AttributeError:
-                if not str(output_path).startswith(str(downloads_dir)):
-                    raise SecurityError(f"Path traversal attempt rejected: {metadata.filename}")
-            
-            # Make filename unique if it already exists
-            counter = 1
-            base_output = output_path
-            while output_path.exists():
-                name_parts = safe_filename.rsplit('.', 1)
-                if len(name_parts) == 2:
-                    output_path = (downloads_dir / f"{name_parts[0]}_{counter}.{name_parts[1]}").resolve()
-                else:
-                    output_path = (downloads_dir / f"{safe_filename}_{counter}").resolve()
-                counter += 1
-                
-            # Reassemble file
-            chunk_list = [chunks[i] for i in sorted(chunks.keys())]
             success = self.file_handler.reassemble_file(chunk_list, output_path, metadata.checksum)
             
             if success:
@@ -586,12 +582,11 @@ class FileTransferManager(BaseModule):
                 print(f"\n{RED} File integrity check failed: {metadata.filename}{RESET}")
                 await self._send_file_error(file_id, "File integrity verification failed")
                 
-            # Clean up
-            del self.active_file_transfers[file_id]
-            
-        except Exception as e:
-            self.log.error(f"Error completing file reception: {e}", exc_info=True)
-            await self._send_file_error(file_id, f"Reception error: {str(e)}")
+        except Exception:
+            self.log.error("File reception failed")
+            await self._send_file_error(file_id, "File reception failed")
+        finally:
+            self.active_file_transfers.pop(file_id, None)
 
     async def _send_file_message(self, file_message: FileMessage):
         """Send a file message to the peer."""

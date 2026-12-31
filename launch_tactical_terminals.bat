@@ -1,14 +1,9 @@
 @echo off
-cd /d "%~dp0"
-echo ===============================================================================
-echo   SPAWNING 2 ST2027 OPERATOR TERMINALS (CNSA 2.0 / POST-QUANTUM)
-echo   Post-Quantum ML-KEM-1024 + Continuous 20ms Paced Wire Transmission
-echo ===============================================================================
-echo.
-echo Terminal 1: Node Alpha (Responder)
-echo Terminal 2: Node Bravo (Initiator)
-echo.
-start "TERMINAL 1: NODE ALPHA" cmd /k "cd /d "%~dp0" && start_tactical_alpha.bat"
-timeout /t 2 /nobreak >nul
-start "TERMINAL 2: NODE BRAVO" cmd /k "cd /d "%~dp0" && start_tactical_bravo.bat"
-echo Terminals launched successfully in two separate windows.
+setlocal
+cd /d "%~dp0" || exit /b 2
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "scripts\start_station.ps1" -Pair -Station alpha -Preflight || exit /b 2
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "scripts\start_station.ps1" -Pair -Station bravo -Preflight || exit /b 2
+start "Station alpha" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "scripts\start_station.ps1" -Pair -Station alpha || exit /b 2
+"%SystemRoot%\System32\timeout.exe" /t 3 /nobreak >nul
+start "Station bravo" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "scripts\start_station.ps1" -Pair -Station bravo || exit /b 2
+echo Station processes requested. Check both windows for session status.

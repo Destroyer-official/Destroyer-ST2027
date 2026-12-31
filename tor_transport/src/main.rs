@@ -41,7 +41,7 @@ fn usage() -> ! {
         "secure-transmit-tor — privilege-separated embedded Arti v3 onion bridge\n\
          \n\
          Modes:\n\
-           --mode client-auth-keygen [--out-pk PATH] [--out-sk PATH]\n\
+           --mode client-auth-keygen --out-pk PATH --out-sk PATH\n\
            --mode responder [--port 443] [--client-auth-pk KEY|PATH] [--require-restricted-discovery]\n\
                             [--quantum BYTES] [--tor-circuits 1..4] [--pt-binary PATH --pt-type webtunnel|obfs4 --pt-bridge LINE]\n\
            --mode multi-responder [--port 443] [--client-auth-pk KEY|PATH] [--require-restricted-discovery]\n\
@@ -52,19 +52,18 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
+fn requests_production(value: &std::ffi::OsStr) -> bool {
+    // Treat misspellings and non-Unicode data as strict. Never log raw values.
+    value.to_str().is_none_or(|s| {
+        !matches!(s.trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "no" | "off")
+    })
+}
+
+/// Match the production and strict deployment switches across native processes.
 fn is_production_env() -> bool {
-    ["P2P_PRODUCTION", "SECURE_P2P_PRODUCTION"]
+    ["P2P_PRODUCTION", "SECURE_P2P_PRODUCTION", "P2P_TS_MODE"]
         .iter()
-        .any(|k| {
-            std::env::var(k)
-                .map(|v| {
-                    matches!(
-                        v.trim().to_ascii_lowercase().as_str(),
-                        "1" | "true" | "yes" | "on"
-                    )
-                })
-                .unwrap_or(false)
-        })
+        .any(|name| std::env::var_os(name).is_some_and(|v| requests_production(&v)))
 }
 
 fn parse_enforced_quantum(args: &[String]) -> Result<Option<usize>, String> {
@@ -485,8 +484,7 @@ fn write_new_file_strict(path: &Path, content: &str, restrict_mode: bool) -> Res
     }
     f.write_all(content.as_bytes())
         .map_err(|e| format!("failed writing {}: {e}", path.display()))?;
-    let _ = f.sync_all();
-    Ok(())
+    f.sync_all().map_err(|_| "failed syncing key output".to_string())
 }
 
 fn parse_client_auth_pk(arg: &str) -> Result<HsClientDescEncKey, String> {
@@ -521,34 +519,40 @@ fn parse_client_auth_sk_hex(hex_str: &str) -> Result<HsClientDescEncSecretKey, S
     Ok(HsClientDescEncSecretKey::from(secret))
 }
 
-fn cmd_client_auth_keygen(args: &[String]) {
-    let mut seed = Zeroizing::new([0u8; 32]);
-    if getrandom::fill(&mut *seed).is_err() {
-        fail("CSPRNG failure generating ClientAuthV3 x25519 key");
+fn cmd_client_auth_keygen(args: &[String]) -> Result<(), String> {
+    use std::fmt::Write as _;
+    let output = |flag: &str| {
+        if args.iter().filter(|s| s.as_str() == flag).count() != 1 {
+            return Err(format!("exactly one {flag} path required"));
+        }
+        get_flag(args, flag)
+            .filter(|s| !s.trim().is_empty() && !s.starts_with('-'))
+            .ok_or_else(|| format!("missing {flag} path"))
+    };
+    let public = output("--out-pk")?;
+    let private = output("--out-sk")?;
+    if public == private {
+        return Err("distinct key output paths required".into());
     }
+    for path in [&public, &private] {
+        if !matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            return Err("refusing to overwrite existing or inaccessible key output".into());
+        }
+    }
+    let mut seed = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut *seed).map_err(|_| "client key generation failed")?;
     let sk = curve25519::StaticSecret::from(*seed);
     let pk = curve25519::PublicKey::from(&sk);
     let desc_pk = HsClientDescEncKey::from(pk).to_string();
-    let mut sk_hex = Zeroizing::new(String::with_capacity(64));
+    let mut sk_hex = Zeroizing::new(String::with_capacity(65));
     for b in seed.iter() {
-        sk_hex.push_str(&format!("{b:02x}"));
+        write!(&mut *sk_hex, "{b:02x}").map_err(|_| "client key encoding failed")?;
     }
-
-    if let Some(out_pk) = get_flag(args, "--out-pk") {
-        if let Err(e) = write_new_file_strict(Path::new(&out_pk), &format!("{desc_pk}\n"), false) {
-            fail(&format!("failed writing --out-pk: {e}"));
-        }
-    } else {
-        println!("CLIENT_AUTH_PK={desc_pk}");
-    }
-
-    if let Some(out_sk) = get_flag(args, "--out-sk") {
-        if let Err(e) = write_new_file_strict(Path::new(&out_sk), &format!("{}\n", *sk_hex), true) {
-            fail(&format!("failed writing --out-sk: {e}"));
-        }
-    } else {
-        println!("CLIENT_AUTH_SK_HEX={}", *sk_hex);
-    }
+    sk_hex.push('\n');
+    // Publish the descriptor key only after durable private key storage.
+    write_new_file_strict(Path::new(&private), &sk_hex, true)?;
+    write_new_file_strict(Path::new(&public), &format!("{desc_pk}\n"), false)
+        .map_err(|_| "public key write failed, private output already exists".to_string())
 }
 
 fn build_tor_config(
@@ -609,16 +613,24 @@ async fn write_ipc_frame<W: AsyncWrite + Unpin>(w: &mut W, data: &[u8]) -> io::R
     w.flush().await
 }
 
+fn incomplete_frame(e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::NotConnected {
+        io::Error::new(io::ErrorKind::UnexpectedEof, "connection lost within frame")
+    } else {
+        e
+    }
+}
+
 async fn read_ipc_frame<R: AsyncRead + Unpin>(
     r: &mut R,
     enforced_quantum: Option<usize>,
 ) -> io::Result<Option<Vec<u8>>> {
     let mut hdr = [0u8; 2];
-    match r.read_exact(&mut hdr).await {
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
+    if r.read(&mut hdr[..1]).await? == 0 {
+        return Ok(None);
     }
+    // A partial header is a broken frame, never a clean stream boundary.
+    r.read_exact(&mut hdr[1..]).await.map_err(incomplete_frame)?;
     let len = u16::from_be_bytes(hdr) as usize;
     if len == 0 || len > MAX_IPC_FRAME_LEN || enforced_quantum.is_some_and(|q| len != q) {
         return Err(io::Error::new(
@@ -627,7 +639,7 @@ async fn read_ipc_frame<R: AsyncRead + Unpin>(
         ));
     }
     let mut buf = vec![0u8; len];
-    r.read_exact(&mut buf).await?;
+    r.read_exact(&mut buf).await.map_err(incomplete_frame)?;
     Ok(Some(buf))
 }
 
@@ -637,41 +649,63 @@ async fn pump_pipe_to_tor_stream<S: AsyncRead + AsyncWrite + Unpin + Send>(
     stream: S,
     enforced_quantum: Option<usize>,
 ) -> io::Result<()> {
-    let (mut tor_r, mut tor_w) = tokio::io::split(stream);
-    let mut pipe_in = tokio::io::stdin();
-    let mut pipe_out = tokio::io::stdout();
-    let (peer_eof_tx, mut peer_eof_rx) = tokio::sync::watch::channel(false);
+    pump_single_io(stream, tokio::io::stdin(), tokio::io::stdout(), enforced_quantum).await
+}
 
-    let mut up = Box::pin(async {
-        let mut up_frames = 0usize;
+async fn pump_single_io<S, R, W>(
+    stream: S,
+    mut pipe_in: R,
+    mut pipe_out: W,
+    enforced_quantum: Option<usize>,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let (mut tor_r, mut tor_w) = tokio::io::split(stream);
+    let up = async {
         while let Some(frame) = read_ipc_frame(&mut pipe_in, enforced_quantum).await? {
             write_ipc_frame(&mut tor_w, &frame).await?;
-            up_frames += 1;
         }
-        eprintln!("[TOR-BRIDGE] initiator uplink EOF after {up_frames} frames; flushing Tor stream");
-        let _ = tor_w.flush().await;
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(90),
-            peer_eof_rx.wait_for(|&closed| closed),
-        )
-        .await;
-        let _ = tor_w.shutdown().await;
-        eprintln!("[TOR-BRIDGE] initiator tor_w flushed & shut down cleanly");
-        io::Result::<()>::Ok(())
-    });
-
-    let mut down = Box::pin(async {
-        while let Some(frame) = read_ipc_frame(&mut tor_r, enforced_quantum).await? {
-            write_ipc_frame(&mut pipe_out, &frame).await?;
+        tor_w.flush().await
+    };
+    let down = async {
+        loop {
+            match read_ipc_frame(&mut tor_r, enforced_quantum).await {
+                Ok(Some(frame)) => write_ipc_frame(&mut pipe_out, &frame).await?,
+                Ok(None) => break,
+                // Only a disconnect before the first header byte qualifies.
+                // incomplete_frame converts every mid-frame loss to UnexpectedEof.
+                Err(e) if e.kind() == io::ErrorKind::NotConnected => {
+                    pipe_out.flush().await?;
+                    return Ok(Some(e));
+                }
+                Err(e) => return Err(e),
+            }
         }
-        let _ = pipe_out.flush().await;
-        let _ = peer_eof_tx.send(true);
-        io::Result::<()>::Ok(())
-    });
-
+        pipe_out.flush().await?;
+        Ok(None)
+    };
+    tokio::pin!(down);
     tokio::select! {
-        res = &mut up => res,
-        res = &mut down => res,
+        biased;
+        res = up => {
+            res?;
+            // A successful Arti flush queues cells. Keep the circuit alive
+            // briefly so the final authenticated close can reach the peer.
+            // Never wait for both endpoints to close their writers first.
+            match tokio::time::timeout(std::time::Duration::from_secs(4), down).await {
+                // Local EOF and a successful flush are both required before
+                // treating Arti's boundary disconnect as transport teardown.
+                Ok(result) => result.map(|_| ()),
+                Err(_) => tor_w.shutdown().await,
+            }
+        },
+        res = &mut down => match res? {
+            Some(e) => Err(e),
+            None => Ok(()),
+        },
         _ = tokio::signal::ctrl_c() => Ok(()),
     }
 }
@@ -975,6 +1009,29 @@ fn decode_mux_packet(buf: &[u8]) -> io::Result<(u32, u8, &[u8])> {
     Ok((conn_id, op, &buf[5..]))
 }
 
+async fn wait_for_publication(
+    mut events: impl futures::Stream<Item = bool> + Unpin,
+    startup_bounded: bool,
+) -> Result<(), String> {
+    let published = async {
+        while let Some(reachable) = events.next().await {
+            if reachable {
+                return Ok(());
+            }
+        }
+        Err("onion status stream closed before publication".to_string())
+    };
+    // With a parent budget, main already covers bootstrap, publication
+    // and first connection with one timer. Never restart that timer here.
+    if startup_bounded {
+        published.await
+    } else {
+        tokio::time::timeout(std::time::Duration::from_secs(120), published)
+            .await
+            .map_err(|_| "onion publication timed out".to_string())?
+    }
+}
+
 async fn setup_responder_onion(
     args: &[String],
     work: &VolatileWorkDir,
@@ -1038,20 +1095,10 @@ async fn setup_responder_onion(
     let onion_str = hsid.display_unredacted().to_string();
 
     eprintln!("[TOR-BRIDGE] Publishing ephemeral v3 onion descriptor & building intro circuits...");
-    let mut hs_status = svc.status_events();
-    let reachable = tokio::time::timeout(std::time::Duration::from_secs(120), async {
-        while let Some(st) = hs_status.next().await {
-            if st.state().is_fully_reachable() {
-                return true;
-            }
-        }
-        false
-    })
-    .await
-    .unwrap_or(false);
-    if !reachable {
-        return Err("onion service descriptor failed to reach published intro circuits within 120s".to_string());
-    }
+    wait_for_publication(
+        svc.status_events().map(|st| st.state().is_fully_reachable()),
+        startup_budget(args)?.is_some(),
+    ).await?;
     eprintln!("[ONION] {onion_str}:{port}");
     Ok((client, svc, rend_requests, port))
 }
@@ -1231,7 +1278,11 @@ where
     }
 }
 
-async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), String> {
+async fn run_responder(
+    args: &[String],
+    work: &VolatileWorkDir,
+    ready: tokio::sync::oneshot::Sender<()>,
+) -> Result<(), String> {
     let enforced_quantum = parse_enforced_quantum(args)?;
     let tor_circuits = parse_tor_circuits(args)?;
     let (_client, _svc, rend_requests, port) = setup_responder_onion(args, work).await?;
@@ -1240,7 +1291,7 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
     let mut accepted = None;
     while let Some(req) = stream_reqs.next().await {
         match req.request() {
-            IncomingStreamRequest::Begin(begin) if begin.port() == port => {
+            IncomingStreamRequest::Begin(begin) if begin.port().get() == port => {
                 let ds = req
                     .accept(Connected::new_empty())
                     .await
@@ -1257,6 +1308,7 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
     let Some(data_stream) = accepted else {
         return Err("onion service closed before receiving an authorized stream".to_string());
     };
+    let _ = ready.send(());
     eprintln!("[CONNECTED]");
 
     if tor_circuits == 1 {
@@ -1281,7 +1333,7 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
                     continue;
                 }
                 match req.request() {
-                    IncomingStreamRequest::Begin(begin) if begin.port() == port => {
+                    IncomingStreamRequest::Begin(begin) if begin.port().get() == port => {
                         let Ok(ds) = req.accept(Connected::new_empty()).await else {
                             continue;
                         };
@@ -1303,21 +1355,29 @@ async fn run_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), St
     }
 }
 
-async fn run_multi_responder(args: &[String], work: &VolatileWorkDir) -> Result<(), String> {
+async fn run_multi_responder(
+    args: &[String],
+    work: &VolatileWorkDir,
+    ready: tokio::sync::oneshot::Sender<()>,
+) -> Result<(), String> {
     let enforced_quantum = parse_enforced_quantum(args)?;
     let (_client, _svc, rend_requests, port) = setup_responder_onion(args, work).await?;
 
     let (inc_tx, inc_rx) = tokio::sync::mpsc::channel(MAX_MUX_CONNECTIONS);
     let accept_task = tokio::spawn(async move {
+        let mut ready = Some(ready);
         let mut stream_reqs = Box::pin(tor_hsservice::handle_rend_requests(rend_requests));
         while let Some(req) = stream_reqs.next().await {
             match req.request() {
-                IncomingStreamRequest::Begin(begin) if begin.port() == port => {
+                IncomingStreamRequest::Begin(begin) if begin.port().get() == port => {
                     let Ok(ds) = req.accept(Connected::new_empty()).await else {
                         continue;
                     };
                     if inc_tx.send(ds).await.is_err() {
                         break;
+                    }
+                    if let Some(sender) = ready.take() {
+                        let _ = sender.send(());
                     }
                 }
                 _ => {
@@ -1334,7 +1394,50 @@ async fn run_multi_responder(args: &[String], work: &VolatileWorkDir) -> Result<
     res
 }
 
-async fn run_initiator(args: &[String], work: &VolatileWorkDir) -> Result<(), String> {
+// A bounded worker can use the remaining startup budget for transient
+// rendezvous failures. Never reconnect after accepting a stream.
+fn rendezvous_retry(kind: ErrorKind, attempt: usize, bounded: bool) -> Option<std::time::Duration> {
+    if attempt >= (if bounded { 32 } else { 12 })
+        || !matches!(kind, ErrorKind::BootstrapRequired
+            | ErrorKind::OnionServiceNotFound
+            | ErrorKind::TorNetworkTimeout
+            | ErrorKind::RemoteNetworkTimeout
+            | ErrorKind::OnionServiceConnectionFailed
+            | ErrorKind::TorDirectoryUnusable
+            | ErrorKind::TransientFailure)
+    {
+        return None;
+    }
+    let seconds = if bounded { (attempt * 3).clamp(3, 20) } else { 3 };
+    Some(std::time::Duration::from_secs(seconds as u64))
+}
+
+async fn connect_with_retry<T, F, Fut>(bounded: bool, mut dial: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, ErrorKind>>,
+{
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match dial().await {
+            Ok(stream) => return Ok(stream),
+            Err(kind) => {
+                let Some(delay) = rendezvous_retry(kind, attempt, bounded) else {
+                    return Err(format!("Tor rendezvous failed: {kind}"));
+                };
+                eprintln!("[TOR-BRIDGE] Rendezvous retry {attempt}: {kind}");
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+}
+
+async fn run_initiator(
+    args: &[String],
+    work: &VolatileWorkDir,
+    ready: tokio::sync::oneshot::Sender<()>,
+) -> Result<(), String> {
     let enforced_quantum = parse_enforced_quantum(args)?;
     let tor_circuits = parse_tor_circuits(args)?;
     let target = get_flag(args, "--to")
@@ -1390,39 +1493,12 @@ async fn run_initiator(args: &[String], work: &VolatileWorkDir) -> Result<(), St
         eprintln!("[TOR-BRIDGE] ClientAuthV3 discovery key loaded into RAM keystore");
     }
 
-    eprintln!("[TOR-BRIDGE] Dialing {host}:{port} via Tor v3 rendezvous circuit...");
-    let mut data_stream = None;
-    let max_attempts = 12usize;
-    for attempt in 1..=max_attempts {
-        match client.connect((host.as_str(), port)).await {
-            Ok(ds) => {
-                data_stream = Some(ds);
-                break;
-            }
-            Err(e) => {
-                let kind = e.kind();
-                let retryable = matches!(
-                    kind,
-                    ErrorKind::BootstrapRequired
-                        | ErrorKind::OnionServiceNotFound
-                        | ErrorKind::TorNetworkTimeout
-                        | ErrorKind::RemoteNetworkTimeout
-                        | ErrorKind::OnionServiceConnectionFailed
-                        | ErrorKind::TorDirectoryUnusable
-                        | ErrorKind::TransientFailure
-                );
-                if !retryable || attempt == max_attempts {
-                    return Err(format!("Tor .onion connect failed: {e}"));
-                }
-                eprintln!(
-                    "[TOR-BRIDGE] Circuit/descriptor pending (attempt {attempt}/{max_attempts}: {kind}); retrying in 3s..."
-                );
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            }
-        }
-    }
-    let data_stream =
-        data_stream.ok_or_else(|| "Tor .onion connect exhausted retries".to_string())?;
+    eprintln!("[TOR-BRIDGE] Starting Tor rendezvous");
+    let bounded = startup_budget(args)?.is_some();
+    let data_stream = connect_with_retry(bounded, || async {
+        client.connect((host.as_str(), port)).await.map_err(|e| e.kind())
+    }).await?;
+    let _ = ready.send(());
     eprintln!("[CONNECTED]");
 
     if tor_circuits == 1 {
@@ -1554,16 +1630,52 @@ fn suppress_core_dumps() {
 #[cfg(all(not(windows), not(target_os = "linux")))]
 fn suppress_core_dumps() {}
 
+fn startup_budget(args: &[String]) -> Result<Option<std::time::Duration>, String> {
+    let flag = "--startup-timeout-ms";
+    match args.iter().filter(|s| s.as_str() == flag).count() {
+        0 => Ok(None),
+        1 => get_flag(args, flag)
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|n| *n > 0)
+            .map(|n| Some(std::time::Duration::from_millis(n)))
+            .ok_or_else(|| "invalid startup timeout".into()),
+        _ => Err("duplicate startup timeout".into()),
+    }
+}
+
+async fn startup_expired(
+    budget: Option<std::time::Duration>,
+    connected: tokio::sync::oneshot::Receiver<()>,
+) {
+    let Some(duration) = budget else {
+        return std::future::pending::<()>().await;
+    };
+    if tokio::time::timeout(duration, connected).await.is_err() {
+        return;
+    }
+    // The deadline applies only before connection. If the sender was
+    // dropped, let the worker return its own error.
+    std::future::pending::<()>().await;
+}
+
 fn main() {
     suppress_core_dumps();
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|s| s.starts_with("--production=")) {
+        fail("use --production as a standalone flag");
+    }
+    if has_flag(&args, "--production") {
+        std::env::set_var("P2P_PRODUCTION", "1");
+    }
     let mode = get_flag(&args, "--mode").unwrap_or_else(|| usage());
 
     if mode == "client-auth-keygen" {
-        cmd_client_auth_keygen(&args);
+        cmd_client_auth_keygen(&args).unwrap_or_else(|e| fail(&e));
         return;
     }
 
+    let budget = startup_budget(&args).unwrap_or_else(|e| fail(&e));
+    let started = std::time::Instant::now();
     let work = VolatileWorkDir::create()
         .unwrap_or_else(|e| fail(&format!("failed creating volatile Arti dir: {e}")));
 
@@ -1573,12 +1685,18 @@ fn main() {
         .unwrap_or_else(|e| fail(&format!("tokio runtime error: {e}")));
 
     let res = rt.block_on(async {
+        let (ready, connected) = tokio::sync::oneshot::channel();
+        let remaining = budget.map(|d| d.saturating_sub(started.elapsed()));
+        if remaining == Some(std::time::Duration::ZERO) {
+            return Err("bridge startup timed out".into());
+        }
         tokio::select! {
+            _ = startup_expired(remaining, connected) => Err("bridge startup timed out".into()),
             r = async {
                 match mode.as_str() {
-                    "responder" => run_responder(&args, &work).await,
-                    "multi-responder" => run_multi_responder(&args, &work).await,
-                    "initiator" => run_initiator(&args, &work).await,
+                    "responder" => run_responder(&args, &work, ready).await,
+                    "multi-responder" => run_multi_responder(&args, &work, ready).await,
+                    "initiator" => run_initiator(&args, &work, ready).await,
                     _ => Err(format!("unknown --mode '{mode}'")),
                 }
             } => r,
@@ -1589,7 +1707,11 @@ fn main() {
     // Shut down Arti's background Tokio tasks so SQLite handles (dir.sqlite3)
     // are released before VolatileWorkDir wipes and unlinks the temp tree.
     rt.shutdown_timeout(std::time::Duration::from_millis(250));
+    let work_path = work.path.clone();
     drop(work);
+    if !matches!(fs::symlink_metadata(work_path), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        fail("temporary bridge directory cleanup incomplete");
+    }
     if let Err(e) = res {
         fail(&e);
     }
@@ -1598,6 +1720,181 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendezvous_retries_are_bounded_and_transient_only() {
+        use std::time::Duration;
+        let kind = ErrorKind::TorNetworkTimeout;
+        assert_eq!(rendezvous_retry(kind, 1, true), Some(Duration::from_secs(3)));
+        assert_eq!(rendezvous_retry(kind, 12, false), None);
+        assert_eq!(rendezvous_retry(kind, 12, true), Some(Duration::from_secs(20)));
+        assert_eq!(rendezvous_retry(kind, 32, true), None);
+        assert_eq!(rendezvous_retry(ErrorKind::Internal, 1, true), None);
+    }
+
+    #[tokio::test]
+    async fn transient_failure_recovers_once_without_redialing() {
+        let mut attempts = 0;
+        let connected = connect_with_retry(true, || {
+            attempts += 1;
+            std::future::ready(match attempts {
+                1 => Err(ErrorKind::TorNetworkTimeout),
+                2 => Ok("stream"),
+                _ => panic!("redial after success"),
+            })
+        }).await;
+        assert_eq!(connected.unwrap(), "stream");
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn permanent_failure_does_not_retry() {
+        let mut attempts = 0;
+        let result = connect_with_retry(true, || {
+            attempts += 1;
+            assert_eq!(attempts, 1);
+            std::future::ready(Err::<(), _>(ErrorKind::Internal))
+        }).await;
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn startup_deadline_cancels_backoff_and_stalled_dial() {
+        use std::time::Duration;
+        for stall in [false, true] {
+            let attempts = std::cell::Cell::new(0);
+            let (_ready, rx) = tokio::sync::oneshot::channel();
+            tokio::select! {
+                biased;
+                _ = connect_with_retry(true, || async {
+                    attempts.set(attempts.get() + 1);
+                    if stall {
+                        std::future::pending::<()>().await;
+                    }
+                    Err::<(), _>(ErrorKind::TransientFailure)
+                }) => panic!("unexpected completion"),
+                _ = startup_expired(Some(Duration::from_millis(25)), rx) => (),
+                _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("deadline missed"),
+            }
+            assert_eq!(attempts.get(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn publication_requires_reachable_status_and_respects_outer_deadline() {
+        use futures::stream;
+        for bounded in [false, true] {
+            assert!(wait_for_publication(stream::iter([false, false]), bounded)
+                .await.unwrap_err().contains("closed"));
+            wait_for_publication(stream::iter([false, true]), bounded).await.unwrap();
+        }
+        let (_sender, rx) = tokio::sync::oneshot::channel();
+        tokio::select! {
+            _ = startup_expired(Some(std::time::Duration::from_millis(10)), rx) => (),
+            _ = wait_for_publication(stream::pending(), true) => panic!("published without readiness"),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => panic!("startup deadline lost"),
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_budget_only_limits_unconnected_workers() {
+        use std::time::Duration;
+        let flag = "--startup-timeout-ms".to_owned();
+        assert_eq!(startup_budget(&[]).unwrap(), None);
+        for invalid in ["0", "-1", "bad"] {
+            assert!(startup_budget(&[flag.clone(), invalid.into()]).is_err());
+        }
+        assert!(startup_budget(&[flag.clone(), "1".into(), flag.clone(), "2".into()]).is_err());
+        let budget = startup_budget(&[flag, "10".into()]).unwrap();
+        let (sender, rx) = tokio::sync::oneshot::channel();
+        tokio::time::timeout(Duration::from_secs(1), startup_expired(budget, rx))
+            .await.expect("unconnected worker never timed out");
+        drop(sender);
+        let (sender, rx) = tokio::sync::oneshot::channel();
+        sender.send(()).unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(60), startup_expired(budget, rx))
+            .await.is_err());
+    }
+
+    #[tokio::test]
+    async fn truncated_headers_and_payloads_are_not_clean_eof() {
+        for bytes in [&[0u8][..], &[0, 2, 1]] {
+            let mut reader = bytes;
+            let error = read_ipc_frame(&mut reader, None).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        }
+        assert!(read_ipc_frame(&mut tokio::io::empty(), None).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn boundary_disconnect_requires_local_eof_and_complete_frames() {
+        struct Disconnected;
+        impl AsyncRead for Disconnected {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+                _: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<io::Result<()>> {
+                std::task::Poll::Ready(Err(io::ErrorKind::NotConnected.into()))
+            }
+        }
+        let stream = |prefix: &'static [u8]| {
+            tokio::io::join(prefix.chain(Disconnected), tokio::io::sink())
+        };
+        pump_single_io(stream(&[]), tokio::io::empty(), tokio::io::sink(), None)
+            .await.unwrap();
+        let (open, _writer) = tokio::io::duplex(32);
+        let err = pump_single_io(stream(&[]), open, tokio::io::sink(), None)
+            .await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotConnected);
+        for prefix in [&[0u8][..], &[0, 2, 1]] {
+            let err = pump_single_io(stream(prefix), tokio::io::empty(), tokio::io::sink(), None)
+                .await.unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        }
+    }
+
+    #[tokio::test]
+    async fn ipc_eof_does_not_require_another_remote_close() {
+        let (stream, _peer) = tokio::io::duplex(1024);
+        let pump = pump_single_io(stream, tokio::io::empty(), tokio::io::sink(), None);
+        tokio::time::timeout(std::time::Duration::from_secs(7), pump)
+            .await
+            .expect("bridge waited for a second EOF")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn single_stream_simultaneous_eof_completes_without_parent_kill() {
+        let (a, b) = tokio::io::duplex(1024);
+        let exchange = async {
+            tokio::try_join!(
+                pump_single_io(a, tokio::io::empty(), tokio::io::sink(), None),
+                pump_single_io(b, tokio::io::empty(), tokio::io::sink(), None),
+            )
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(7), exchange)
+            .await
+            .expect("bridges deadlocked on EOF")
+            .unwrap();
+    }
+
+    #[test]
+    fn production_only_accepts_explicit_opt_outs() {
+        for value in ["", "  ", " 0", "Off", "NO", "false"] {
+            assert!(!requests_production(value.as_ref()));
+        }
+        for value in ["1", "on", "true", "yes", "prod", "enabled", "typo", "2"] {
+            assert!(requests_production(value.as_ref()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert!(requests_production(std::ffi::OsStr::from_bytes(&[0xff])));
+        }
+    }
+
 
     #[test]
     fn onion_v3_validation_rejects_clearnet_and_malformed() {

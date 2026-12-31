@@ -318,6 +318,16 @@ pub fn build_data_frame_directed(
     build_padded_frame_directed(key, seq, dir, quantum, FTYPE_MSG, payload)
 }
 
+/// A close is an authenticated, sequenced, quantum-padded control cell.
+pub fn build_close_frame_directed(
+    key: &FrameKey,
+    seq: u64,
+    dir: u8,
+    quantum: usize,
+) -> Result<Vec<u8>, aes_gcm::aead::Error> {
+    build_padded_frame_directed(key, seq, dir, quantum, crate::frame::FTYPE_CLOSE, &[])
+}
+
 /// Build a quantum-padded document-transfer fragment frame (`FTYPE_DOC = 0x08`).
 pub fn build_doc_frame_directed(
     key: &FrameKey,

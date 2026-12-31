@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import secrets
+import threading
 from typing import Dict, Any, Optional
 from pathlib import Path
 
@@ -162,9 +163,9 @@ def _load_counter_state() -> Dict[str, Any]:
         with open(_COUNTER_PATH, 'r', encoding='utf-8') as f:
             data = json.load(f)
         signer_id = str(data.get("signer_id", "unknown"))
-        last_counter = int(data.get("last_counter", 0))
-        if last_counter < 0:
-            last_counter = 0
+        last_counter = data["last_counter"]
+        if type(last_counter) is not int or not 0 <= last_counter < 2**64:
+            raise ValueError("Invalid configuration counter")
         return {"signer_id": signer_id, "last_counter": last_counter}
     except Exception as e:
         logger.error(f"Config counter file corrupt at {_COUNTER_PATH}: {e}")
@@ -429,6 +430,19 @@ class ConfigManager:
         }
     }
     
+    _signed = False
+
+    @property
+    def config(self):
+        """Expose snapshots of production settings, preserving lab editability."""
+        return copy.deepcopy(self._config) if self._signed else self._config
+
+    @config.setter
+    def config(self, value):
+        if self._signed:
+            raise ConfigurationError("Cannot replace a signed configuration")
+        self._config = value
+
     def __init__(self, config_path: str = "config.json"):
         """
         Initialize configuration manager.
@@ -436,6 +450,8 @@ class ConfigManager:
         Args:
             config_path: Path to configuration file
         """
+        self._signed = False
+        self._source_path = os.path.abspath(config_path)
         self.config_path = config_path
         self.config: Dict[str, Any] = {}
         self._load_config()
@@ -449,6 +465,15 @@ class ConfigManager:
         to legacy Ed25519 .sig only in lab with explicit warning.
         Checks config_path + ".sig" against pubkey_path (defaults to certs/config_signer.pub).
         """
+        if _is_production():
+            try:
+                from boot_config_trust import check_counter, verify_boot_config
+                signed = verify_boot_config(config_path)
+                check_counter(signed, _COUNTER_PATH)
+                return True
+            except Exception:
+                logger.error("Production configuration verification failed")
+                return False
         # F-04 (audit 2026-10-14): private signing key co-located in the
         # runtime tree (see verify_deployment.py for the hard ATO refusal).
         _leaked = [
@@ -605,7 +630,15 @@ class ConfigManager:
         production_mode = _is_production()
         is_prod_config = os.path.basename(self.config_path) in ('config_production.json',)
 
-        if os.path.exists(self.config_path) and (production_mode or is_prod_config):
+        signed = None
+        if production_mode:
+            try:
+                from boot_config_trust import check_counter, verify_boot_config
+                signed = verify_boot_config(self.config_path)
+                check_counter(signed, _COUNTER_PATH, advance=True)
+            except Exception as exc:
+                raise ConfigurationError("Production boot configuration rejected") from exc
+        elif os.path.exists(self.config_path) and is_prod_config:
             # Enforce signed boot configuration in production (ML-DSA-87 preferred, Ed25519 legacy lab-only)
             sig_valid = self.verify_config_signature(self.config_path)
             if not sig_valid:
@@ -615,11 +648,14 @@ class ConfigManager:
                 )
 
         try:
-            if os.path.exists(self.config_path):
+            if signed is not None or os.path.exists(self.config_path):
                 logger.info(f"Loading configuration from {self.config_path}")
 
-                with open(self.config_path, 'r') as f:
-                    loaded_config = json.load(f)
+                if signed is not None:
+                    loaded_config = json.loads(signed.raw.decode("utf-8"))
+                else:
+                    with open(self.config_path, 'r') as f:
+                        loaded_config = json.load(f)
 
                 # Check air_gapped_mode
                 air_gapped = loaded_config.get("air_gapped_mode") or loaded_config.get("network", {}).get("air_gapped_mode")
@@ -664,7 +700,9 @@ class ConfigManager:
             raise ConfigurationError(
                 f"Invalid configuration '{self.config_path}': {'; '.join(errors)}"
             )
-    
+
+        self._signed = signed is not None
+
     def _merge_configs(self, user_config: Dict[str, Any], default_config: Dict[str, Any], _prefix: str = "") -> Dict[str, Any]:
         """
         Recursively merge user configuration with defaults.
@@ -777,13 +815,13 @@ class ConfigManager:
                         port = int(str(raw).strip())
                     except Exception:
                         _emit_config_audit(
-                            f"Ignoring invalid P2P_LISTEN_PORT={raw!r} in production "
+                            f"Ignoring invalid P2P_LISTEN_PORT in production "
                             "(must be integer 1024-65535)"
                         )
                         continue
                     if not 1024 <= port <= 65535:
                         _emit_config_audit(
-                            f"Ignoring out-of-range P2P_LISTEN_PORT={port} in production "
+                            f"Ignoring out-of-range P2P_LISTEN_PORT in production "
                             "(must be 1024-65535)"
                         )
                         continue
@@ -799,13 +837,13 @@ class ConfigManager:
                 if env_var == 'P2P_LOG_DIR':
                     if not _is_log_dir_allowed(raw):
                         _emit_config_audit(
-                            f"Ignoring disallowed P2P_LOG_DIR={raw!r} in production "
+                            f"Ignoring disallowed P2P_LOG_DIR in production "
                             "(must be under ./logs)"
                         )
                         continue
                     norm = os.path.normpath(str(raw).strip())
                     self.set(dotted, norm)
-                    logger.info(f"Applied production allowlisted env {env_var}->{dotted}={norm}")
+                    logger.info(f"Applied production allowlisted env {env_var}->{dotted}")
                     continue
                 if env_var == 'P2P_LOG_LEVEL':
                     self.set(dotted, str(raw).strip())
@@ -881,7 +919,7 @@ class ConfigManager:
                 return default
         
         return value
-    
+
     def set(self, key_path: str, value: Any) -> None:
         """
         Set configuration value by dot-separated key path.
@@ -890,6 +928,8 @@ class ConfigManager:
             key_path: Dot-separated path to configuration value
             value: Value to set
         """
+        if self._signed:
+            raise ConfigurationError("Signed configuration cannot be changed at runtime")
         keys = key_path.split('.')
         config = self.config
         
@@ -935,7 +975,7 @@ class ConfigManager:
         elif "audit" in module_name:
             fallback_key = "security.audit_logging.fallback_to_file"
 
-        return bool(self.get(fallback_key, False))
+        return not self._signed and self.get(fallback_key, False) is True
     
     def save(self, path: Optional[str] = None) -> bool:
         """
@@ -947,6 +987,9 @@ class ConfigManager:
         Returns:
             True if saved successfully, False otherwise
         """
+        if self._signed or _is_production():
+            logger.error("Refusing unsigned configuration write in production")
+            return False
         save_path = path or self.config_path
         target_dir = os.path.dirname(save_path) if os.path.dirname(save_path) else '.'
         temp_path = None
@@ -983,7 +1026,7 @@ class ConfigManager:
         Returns:
             Complete configuration dictionary
         """
-        return self.config.copy()
+        return copy.deepcopy(self._config)
     
     def validate(self) -> tuple[bool, list[str]]:
         """
@@ -1008,19 +1051,19 @@ class ConfigManager:
             errors.append(f"Invalid security.level: {security_level}. Must be one of {valid_levels}")
 
         # Fail-closed invariants (military zero-trust): any violation is fatal.
-        if self.get("networking.tls.allow_plaintext_fallback", False) is True:
+        if self.get("networking.tls.allow_plaintext_fallback", False) is not False:
             errors.append("networking.tls.allow_plaintext_fallback must be false")
-        if self.get("networking.tls.allow_unauthenticated_fallback", False) is True:
+        if self.get("networking.tls.allow_unauthenticated_fallback", False) is not False:
             errors.append("networking.tls.allow_unauthenticated_fallback must be false")
-        if self.get("security.double_ratchet.fallback_to_basic", False) is True:
+        if self.get("security.double_ratchet.fallback_to_basic", False) is not False:
             errors.append("security.double_ratchet.fallback_to_basic must be false")
-        if self.get("security.hybrid_kex.fallback_to_x25519", False) is True:
+        if self.get("security.hybrid_kex.fallback_to_x25519", False) is not False:
             errors.append("security.hybrid_kex.fallback_to_x25519 must be false")
-        if self.get("security.audit_logging.fallback_to_file", False) is True:
+        if self.get("security.audit_logging.fallback_to_file", False) is not False:
             errors.append("security.audit_logging.fallback_to_file must be false")
         if self.get("authentication.required", True) is not True:
             errors.append("authentication.required must be true")
-        if self.get("authentication.anonymous_mode", False) is True:
+        if self.get("authentication.anonymous_mode", False) is not False:
             errors.append("authentication.anonymous_mode must be false")
 
         return (len(errors) == 0, errors)
@@ -1028,6 +1071,7 @@ class ConfigManager:
 
 # Global configuration instance
 _config_instance: Optional[ConfigManager] = None
+_config_lock = threading.RLock()
 
 
 def get_config(config_path: str = "config.json") -> ConfigManager:
@@ -1042,10 +1086,12 @@ def get_config(config_path: str = "config.json") -> ConfigManager:
     """
     global _config_instance
     
-    if _config_instance is None:
-        _config_instance = ConfigManager(config_path)
-    
-    return _config_instance
+    with _config_lock:
+        if (_config_instance is None or _config_instance._source_path != os.path.abspath(config_path)
+                or (_is_production() and not _config_instance._signed)):
+            return reload_config(config_path)
+
+        return _config_instance
 
 
 def reload_config(config_path: str = "config.json") -> ConfigManager:
@@ -1059,6 +1105,9 @@ def reload_config(config_path: str = "config.json") -> ConfigManager:
         New ConfigManager instance
     """
     global _config_instance
-    _config_instance = ConfigManager(config_path)
-    return _config_instance
+    with _config_lock:
+        # Never serve stale settings after a rejected reload.
+        _config_instance = None
+        _config_instance = ConfigManager(config_path)
+        return _config_instance
 

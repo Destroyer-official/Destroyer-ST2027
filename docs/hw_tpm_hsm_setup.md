@@ -1,8 +1,35 @@
 # TPM / HSM hardware setup (Linux + Windows)
 
-Goal: configure and enforce hardware TPM 2.0, FIPS provider, and PKCS#11 custody rather than passive detection fallback.
-Default posture is software-only (all native probes gated off); each
-section below shows how to opt a host in and how to verify it.
+## Native production signing
+
+**Release status remains blocked.** This procedure applies to the standalone Rust messaging binary. The Python provider probes below cover a different interface. A driver discovery result cannot establish a working signer.
+
+### Provisioning for an isolated target evaluation
+
+Use an approved evaluation station, a separate test identity, and an administrator-controlled installation directory. Keep the binary, driver, dependencies, public key, configuration, and launch environment outside the operator's write access. Pinning assumes that these settings come from an independently authenticated release or enrollment record. A hash calculated from the received file alone cannot authenticate that file.
+
+| Setting | Required input |
+| --- | --- |
+| `P2P_PRODUCTION=1` | Enables production enforcement. `SECURE_P2P_PRODUCTION` and `P2P_TS_MODE` also enable it. Only empty values, `0`, `false`, `no` or `off` disable an individual switch. Python latches strict mode until process exit. |
+| `P2P_PKCS11_MODULE`, `P2P_PKCS11_SHA384` | Absolute path to the protected vendor module and its approved SHA-384 digest in 96 hex characters. All production sessions use the same digest. Two different driver builds cannot share it. |
+| `P2P_HSM_SLOT`, `P2P_HSM_TOKEN_LABEL` | Optional zero-based index among token-bearing slots and optional token label. Both constraints apply when set. Exactly one token must match. |
+| `P2P_HSM_KEY_LABEL`, `P2P_HSM_KEY_ID` | Use the intended private key label or even-length hex ID. A search must identify exactly one private key. CLI selectors are `--auth-pkcs11-label` and `--auth-pkcs11-id`. |
+| `P2P_HSM_PIN_FILE` | If a PIN is required, supply an access-controlled owner-only file up to 256 bytes. The reader trims surrounding whitespace. Provision it through the site's credential manager. Production rejects `P2P_HSM_PIN`. |
+| `P2P_HSM_PUBLIC_KEY_FILE` | Absolute path to independently enrolled local ML-DSA-87 public key, 2592 bytes encoded in hex. Native commands also accept `--auth-pk-file`. This is separate from the remote peer pin. |
+| `P2P_NATIVE_SHA384`, `P2P_TOR_BRIDGE_SHA384` | Approved SHA-384 values for the exact release executables. The deployer checks both before launching the native checker. |
+| `P2P_DLL_SIGNER_SHA384`, `P2P_CONFIG_SIGNER_SHA384` | The Python deployer uses the existing **SHA3-384** fingerprints of the trusted Ed25519 public PEM files for these two legacy variable names. Do not substitute SHA-384. |
+
+The production PKCS#11 path uses [OASIS PKCS #11 v3.2](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/pkcs11-spec-v3.2.pdf#page=449) through [cryptoki 0.12.1](https://docs.rs/cryptoki/0.12.1/cryptoki/object/enum.Attribute.html). It requires a hardware slot, an initialized token with serial number, and hardware signing support for `CKM_ML_DSA`. The private key must report ML-DSA-87, token residency, private visibility, signing permission, local generation, current and historical sensitivity, and current and historical non-extractability. Devices that omit these properties or expose only a prehash mechanism will be refused. Validate the exact model, firmware, driver, and configuration on the intended host.
+
+### Acceptance procedure
+
+1. Use the locked release build with default features disabled. Run `secure-transmit hsm-probe --production` to check the module path and pin. It does not test the token. Keep the PIN out of command arguments, logs and reports.
+2. Only on the designated test station, run `secure-transmit production-check --production --strict-hardware --tor-bridge-bin PATH` with the settings above. This can consume a PIN attempt and perform a real signature. Require exit zero and JSON with `pkcs11_signing_verified` and `tor_bridge_verified` both true. The checker verifies a fresh challenge using the enrolled public key. The default diagnostic can open a session but does not sign a challenge.
+3. On the same isolated target, repeat with the test token absent, a mismatched public key, and an incorrect driver pin, one change at a time. Each must fail. An incorrect driver pin must stop module loading. A mismatched key must prevent release of a signature. Confirm no protected message or session output and no software fallback. Do not deliberately submit incorrect PINs.
+4. Complete two-station authenticated messaging and verify restart, checkpoint loss and recovery on the designated TPM. The native checker tests TPM availability only. It cannot distinguish discrete TPM hardware from firmware or prove that a checkpoint survives reboot.
+5. Run `python -B -m scripts.verify_stage9_current --require-all` and `python -B scripts/deploy_production.py --check-only`. The latter stops before hardware probes if acceptance evidence is missing. When eligible, it invokes the strict signing check. It never grants deployment authority.
+
+The [retained register](stage9/current.csv) leaves V04 and V05 open for provider behavior, V08 for two provisioned stations, V11 for a signed and independently verified delivery, and V13 and V15 for interrupted operation and physical restart. Recollect evidence against the current build. Preserve historical receipts separately. Review applicable module certificates and operating environments through the [NIST CMVP](https://csrc.nist.gov/projects/cryptographic-module-validation-program/validated-modules) and obtain the responsible authority's approval before operational use.
 
 ## Environment matrix (both OSes)
 
@@ -90,8 +117,10 @@ Provider labels never claim hardware on fallback paths
   `read_ek_evidence_windows` (`Get-TpmEndorsementKeyInfo`, evidence only).
 - Linux: `_read_linux_pcr_sysfs` (no exec; before `tpm2_pcrread`),
   `read_ek_certificate_linux` (`tpm2_nvread 0x01c00002`, offline only),
-  `store/retrieve_key_kernel_keyring` (TPM-sealed trusted keys; fails
-  honest when root/TPM/`CONFIG_TRUSTED_KEYS` missing — never mislabeled).
+  and a diagnostic keyring probe. The plaintext trusted-key helpers refuse
+  storage and retrieval. [Linux trusted keys](https://docs.kernel.org/security/keys/trusted-encrypted.html)
+  expose sealed blobs to applications. A session keyring listing alone cannot
+  establish TPM custody.
 - Sealing honesty: `seal_secret_to_pcrs` = `software-pcr-bound`
   envelope; `seal_secret_tpm2_tools` = `tpm2-tools-sealed` (real PCR
   policy object; secret ≤128 bytes, i.e. seal DEKs).
@@ -175,3 +204,9 @@ In production (`P2P_PRODUCTION=1`), software simulation is refused fail-closed (
   ```bash
   python scripts/verify_physical_isolation.py
   ```
+
+## Native TPM seed import for laboratory use
+
+Keep this separate from non-exportable PKCS#11 signing. For `auth-tpm-seal`, supply exactly one source. Prefer `--seed-stdin` from a protected pipe containing 64 hexadecimal digits and an optional newline. Never put the seed on the command line. The native process passes the decoded seed to [tpm2_create](https://tpm2-tools.readthedocs.io/en/latest/man/tpm2_create.1/) through standard input.
+
+Use two new paths in a protected directory. Require a successful locked-memory readback before relying on the output. Quarantine any partial or failed outputs. A non-strict laboratory import from `--seed-file` preserves the source even after success. Secure it according to the credential retention policy. File import is blocked in strict mode. These checks were exercised with simulated tools only.

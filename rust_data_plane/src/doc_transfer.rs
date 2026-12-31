@@ -129,7 +129,15 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
     Ok(out)
 }
 
-fn is_safe_doc_filename(filename: &str) -> bool {
+/// Require a portable leaf name, even when the sender runs on Unix.
+pub fn is_safe_doc_filename(filename: &str) -> bool {
+    let stem = filename.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    if filename.starts_with('.') || filename.ends_with('.')
+        || matches!(stem.as_str(), "AUX" | "CON" | "NUL" | "PRN")
+        || matches!(stem.as_bytes(), [b'C', b'O', b'M', b'0'..=b'9'] | [b'L', b'P', b'T', b'0'..=b'9'])
+    {
+        return false;
+    }
     if filename.is_empty() || filename.len() > 128 || filename == "." || filename == ".." {
         return false;
     }
@@ -256,7 +264,7 @@ pub fn open_document_authenticated(
     if parts.len() != 4 || parts[0] != "DOCV2" {
         return Err(CoreError::Malformed);
     }
-    let raw_name = parts[1].trim();
+    let raw_name = parts[1];
     if !is_safe_doc_filename(raw_name) {
         return Err(CoreError::Malformed);
     }
@@ -301,8 +309,8 @@ pub fn open_document_authenticated(
 pub fn package_document(filename: &str, content: &[u8]) -> (DocTransferMeta, Vec<u8>) {
     let safe_filename = sanitize_doc_filename(filename);
     let sha384_hex = compute_sha384_hex(content);
-    let b64_content = base64_encode(content);
-    let payload = format!("DOC:{}:{}:{}", safe_filename, sha384_hex, b64_content).into_bytes();
+    let b64_content = Zeroizing::new(base64_encode(content));
+    let payload = format!("DOC:{}:{}:{}", safe_filename, sha384_hex, *b64_content).into_bytes();
 
     let meta = DocTransferMeta {
         filename: safe_filename,
@@ -325,7 +333,7 @@ pub fn unpack_and_verify_document(payload: &[u8]) -> Result<(DocTransferMeta, Ve
         return Err(CoreError::Malformed);
     }
 
-    let raw_name = parts[1].trim();
+    let raw_name = parts[1];
     if !is_safe_doc_filename(raw_name) {
         return Err(CoreError::Malformed);
     }
@@ -333,7 +341,7 @@ pub fn unpack_and_verify_document(payload: &[u8]) -> Result<(DocTransferMeta, Ve
     let expected_sha384 = parts[2].trim().to_lowercase();
     let b64_data = parts[3];
 
-    let content = base64_decode(b64_data).map_err(|_| CoreError::Malformed)?;
+    let mut content = Zeroizing::new(base64_decode(b64_data).map_err(|_| CoreError::Malformed)?);
     let actual_sha384 = compute_sha384_hex(&content);
 
     // Constant-time check on SHA-384 hash hex string
@@ -347,12 +355,24 @@ pub fn unpack_and_verify_document(payload: &[u8]) -> Result<(DocTransferMeta, Ve
         sha384_hex: actual_sha384,
     };
 
-    Ok((meta, content))
+    Ok((meta, std::mem::take(&mut *content)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reserved_names_are_not_portable_document_targets() {
+        for name in ["CON", "prn.bin", "Com3.log", "lpt1", "AUX", "nul.txt", "file.", ".hidden", " data"] {
+            assert!(!is_safe_doc_filename(name));
+            let wire = format!("DOC:{name}:{}:", compute_sha384_hex(&[]));
+            assert!(unpack_and_verify_document(wire.as_bytes()).is_err());
+        }
+        for name in ["contact.txt", "ledger-2027.pdf", "com10.txt"] {
+            assert!(is_safe_doc_filename(name));
+        }
+    }
 
     #[test]
     fn package_and_unpack_roundtrip() {

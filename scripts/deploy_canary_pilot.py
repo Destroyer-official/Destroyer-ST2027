@@ -239,7 +239,7 @@ class CanaryPilotDeployer:
 def main():
     deployer = CanaryPilotDeployer()
     telemetry = deployer.run_pilot_evaluation()
-    out_path = PROJECT_ROOT / "compliance_reports" / "canary_pilot_telemetry.json"
+    out_path = PROJECT_ROOT / "target" / "canary" / "canary_pilot_telemetry.json"
     deployer.export_telemetry_report(out_path)
 
     print("=" * 80)

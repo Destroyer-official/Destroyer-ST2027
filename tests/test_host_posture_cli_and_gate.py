@@ -109,10 +109,10 @@ def test_session_manager_host_posture_gate_passes_when_compliant(monkeypatch):
         hybrid_kex = MagicMock()
         hybrid_kex.get_public_bundle.return_value = {"bundle": "test"}
         hybrid_kex.verify_public_bundle.return_value = True
-        hybrid_kex.initiate_handshake.return_value = ("handshake_msg", b"\x00" * 32)
+        hybrid_kex.initiate_handshake.return_value = ("handshake_msg", b"\x01" * 32)
 
         reader_recv = AsyncMock(side_effect=[
-            {"type": "BUNDLE_OFFER", "bundle": {"bundle": "peer"}},
+            {"type": "BUNDLE_RESPONSE", "bundle": {"bundle": "peer"}},
             {"type": "HANDSHAKE_CONFIRM", "success": True}
         ])
 
@@ -128,7 +128,7 @@ def test_session_manager_host_posture_gate_passes_when_compliant(monkeypatch):
             mock_cls.return_value = mock_inst
 
             secret = await sm._perform_handshake(hybrid_kex, "node_b", reader, writer, is_initiator=True)
-            assert secret == b"\x00" * 32  # nosec: B101
+            assert secret == b"\x01" * 32  # nosec: B101
 
     asyncio.run(_run())
 

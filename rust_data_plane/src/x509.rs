@@ -113,6 +113,7 @@ pub fn encode_integer_u64(val: u64) -> Vec<u8> {
 }
 
 pub fn encode_integer_bytes(bytes: &[u8]) -> Vec<u8> {
+    let bytes = &bytes[bytes.iter().take_while(|&&byte| byte == 0).count()..];
     if bytes.is_empty() {
         return encode_tlv(TAG_INTEGER, &[0x00]);
     }
@@ -362,10 +363,25 @@ pub fn parse_integer_bytes(el: &DerElement<'_>) -> Result<Vec<u8>, CoreError> {
     }
     let mut slice = el.value;
     // Strip leading 0x00 added for positive integer representation if present
-    if slice.len() > 1 && slice[0] == 0x00 && (slice[1] & 0x80) != 0 {
+    if slice.len() > 1 && slice[0] == 0x00 {
+        if slice[1] & 0x80 == 0 {
+            return Err(CoreError::Malformed);
+        }
         slice = &slice[1..];
     }
     Ok(slice.to_vec())
+}
+
+// DER encodes the positive integer minimally. Signatures and revocation
+// lookups use the same fixed-width identifier on both sides of the FFI.
+fn parse_serial(el: &DerElement<'_>) -> Result<[u8; 16], CoreError> {
+    let magnitude = parse_integer_bytes(el)?;
+    if magnitude.len() > 16 || magnitude == [0] {
+        return Err(CoreError::Malformed);
+    }
+    let mut serial = [0u8; 16];
+    serial[16 - magnitude.len()..].copy_from_slice(&magnitude);
+    Ok(serial)
 }
 
 pub fn parse_bit_string<'a>(el: &DerElement<'a>) -> Result<&'a [u8], CoreError> {
@@ -580,12 +596,7 @@ impl PqX509Certificate {
         }
 
         // Serial Number (RFC 5280: positive integer up to 20 octets, normalized to 16 bytes via right-alignment)
-        let serial_raw = parse_integer_bytes(&tbs_items[idx])?;
-        if serial_raw.is_empty() || serial_raw.len() > 16 {
-            return Err(CoreError::Malformed);
-        }
-        let mut serial = [0u8; 16];
-        serial[16 - serial_raw.len()..].copy_from_slice(&serial_raw);
+        let serial = parse_serial(&tbs_items[idx])?;
         idx += 1;
 
         // TBS Signature Alg (must match outer Certificate.signatureAlgorithm, params absent per RFC 9881)
@@ -961,13 +972,7 @@ impl PqX509Crl {
                 if fields.len() < 2 {
                     return Err(CoreError::Malformed);
                 }
-                let s_raw = parse_integer_bytes(&fields[0])?;
-                if s_raw.is_empty() || s_raw.len() > 16 {
-                    return Err(CoreError::Malformed);
-                }
-                let mut arr = [0u8; 16];
-                arr[16 - s_raw.len()..].copy_from_slice(&s_raw);
-                revoked_serials.push(arr);
+                revoked_serials.push(parse_serial(&fields[0])?);
             }
             idx += 1;
         }
@@ -1198,6 +1203,9 @@ pub fn issue_x509_certificate(
     if signers.len() < QUORUM {
         return Err(CoreError::AuthRequired);
     }
+    if serial == [0; 16] {
+        return Err(CoreError::Malformed);
+    }
     let oid = sig_alg_oid.unwrap_or(OID_ML_DSA_87_IBM).to_string();
     let norm_subj = norm_ident(subject)?;
 
@@ -1244,6 +1252,9 @@ pub fn issue_x509_crl(
         return Err(CoreError::AuthRequired);
     }
 
+    if revoked_serials.contains(&[0; 16]) {
+        return Err(CoreError::Malformed);
+    }
     let body_to_sign = crl_tbs_bytes(crl_number, this_update, next_update, revoked_serials);
 
     let mut custodian_sigs = Vec::new();
@@ -1303,13 +1314,27 @@ mod tests {
     }
 
     #[test]
+    fn serial_der_uses_minimal_positive_integers() {
+        for (value, der) in [(1u128, &[2, 1, 1][..]), (128, &[2, 2, 0, 128][..])] {
+            let serial = value.to_be_bytes();
+            assert_eq!(encode_integer_bytes(&serial), der);
+            assert_eq!(parse_serial(&parse_tlv(der).unwrap().0).unwrap(), serial);
+        }
+        for bad in [&[2, 1, 0][..], &[2, 1, 128], &[2, 2, 0, 1], &[4, 1, 1]] {
+            assert!(parse_serial(&parse_tlv(bad).unwrap().0).is_err());
+        }
+        let oversized = encode_integer_bytes(&[1; 17]);
+        assert!(parse_serial(&parse_tlv(&oversized).unwrap().0).is_err());
+    }
+
+    #[test]
     fn test_x509_certificate_der_roundtrip_and_threshold_verification() {
         let ca = init_test_ca();
         let (_subj_sk, subj_vk) = Mldsa87SigningKey::generate().unwrap();
         let mut subj_pk = [0u8; MLDSA87_PK];
         subj_pk.copy_from_slice(&subj_vk.to_bytes());
 
-        let serial = [0x5Au8; 16];
+        let serial = 128u128.to_be_bytes();
         let signers_refs: Vec<(&str, &Mldsa87SigningKey)> = vec![
             (&ca.labels[0], &ca.signers[0]),
             (&ca.labels[1], &ca.signers[1]),
@@ -1362,8 +1387,8 @@ mod tests {
     #[test]
     fn test_x509_crl_der_roundtrip_and_threshold_verification() {
         let ca = init_test_ca();
-        let serial1 = [0x11u8; 16];
-        let serial2 = [0x22u8; 16];
+        let serial1 = 1u128.to_be_bytes();
+        let serial2 = [0xffu8; 16];
 
         let signers_refs: Vec<(&str, &Mldsa87SigningKey)> = vec![
             (&ca.labels[0], &ca.signers[0]),

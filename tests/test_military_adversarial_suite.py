@@ -71,8 +71,6 @@ def trial_1_mitm_rogue_cert_defense():
     print("Scenario: A hostile attacker crafts an unauthorized X.509 certificate and")
     print("attempts to connect directly to the military base's mutual TLS 1.3 socket.")
 
-    TEST_PORT = 9410
-    TEST_EXCHANGE_PORT = 9411
 
     # Legitimate Base Server
     server_ca = CAExchange(exchange_port_offset=1, secure_exchange=True)
@@ -91,24 +89,24 @@ def trial_1_mitm_rogue_cert_defense():
     server_ctx = server_ca.create_server_ctx()
 
     server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    # Bounded waits only (pytest hygiene): a stale holder on the fixed
-    # port must fail fast, never hang the suite.
     server_sock.settimeout(10.0)
-    server_sock.bind(("127.0.0.1", TEST_PORT))
+    server_sock.bind(("127.0.0.1", 0))
+    endpoint = server_sock.getsockname()
     server_sock.listen(1)
 
     server_rejected = threading.Event()
+    client_closed = False
     server_error_logged = []
 
     def server_thread():
         try:
-            raw_conn, addr = server_sock.accept()
+            raw_conn, _ = server_sock.accept()
+            raw_conn.settimeout(10.0)
             try:
                 # Wrap socket - must fail when attacker connects with untrusted cert
                 tls_conn = server_ctx.wrap_socket(raw_conn, server_side=True)
                 tls_conn.close()
-            except ssl.SSLError as se:
+            except ssl.SSLCertVerificationError as se:
                 server_error_logged.append(str(se))
                 server_rejected.set()
             finally:
@@ -148,25 +146,23 @@ def trial_1_mitm_rogue_cert_defense():
     # Attacker attempts connection
     rogue_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     rogue_sock.settimeout(10.0)
-    rogue_handshake_failed = False
     try:
-        rogue_sock.connect(("127.0.0.1", TEST_PORT))
-        tls_rogue = rogue_ctx.wrap_socket(rogue_sock, server_side=False)
-        tls_rogue.sendall(b"HOSTILE_INTRUSION_PAYLOAD")
-        tls_rogue.recv(1024)
-    except (ssl.SSLError, ConnectionResetError, BrokenPipeError, OSError) as e:
-        rogue_handshake_failed = True
-    finally:
+        rogue_sock.connect(endpoint)
         try:
-            rogue_sock.close()
-        except Exception:  # nosec: B110
-            pass
+            with rogue_ctx.wrap_socket(rogue_sock, server_side=False) as connection:
+                # TLS 1.3 can return from client wrap before server verification.
+                # Require EOF or an alert, and separately require the server's
+                # certificate verification exception. Never accept a timeout.
+                client_closed = connection.recv(1) == b""
+        except (ssl.SSLError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            client_closed = True
+    finally:
+        rogue_sock.close()
+        t.join(timeout=12)
 
-    server_rejected.wait(timeout=5)
-    t.join(timeout=5)
-
-    assert rogue_handshake_failed, "FAIL: Rogue attacker was able to complete TLS handshake!"  # nosec: B101
-    assert server_rejected.is_set(), "FAIL: Server did not reject the rogue client!"  # nosec: B101
+    assert client_closed, "Unexpected application data from server"
+    assert not t.is_alive(), "Server did not finish peer verification"
+    assert server_rejected.is_set(), f"Expected server certificate rejection, got {server_error_logged}"
     print(f"  {GREEN}[PASS] Rogue connection REJECTED with strict SSL peer certificate verification failure.{RESET}")
     print(f"  {GREEN}[PASS] Zero unauthorized plaintext transmitted. Security posture: FAIL-CLOSED.{RESET}")
     return True

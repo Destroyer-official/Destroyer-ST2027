@@ -2,13 +2,13 @@
 """
 Signed Reproducible Build Verification Script
 =============================================
-Validates binary provenance, Ed25519 cryptographic signatures, SHA3-512
-cryptographic hashes, and SBOM synchronization for 2027+ Defense Authorization (ATO).
-Conforms to SLSA Level 3+ and NIST SP 800-161 (Cybersecurity Supply Chain Risk Management).
+Checks local DLL signatures, source digests, advisories and signed inventories.
+This does not independently rebuild binaries or establish accreditation.
 """
 
 import os
 import sys
+import tempfile
 import json
 import hashlib
 from datetime import datetime, timezone
@@ -19,9 +19,6 @@ from typing import Optional
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-
-from cryptography.hazmat.primitives.asymmetric import ed25519
-from cryptography.hazmat.primitives import serialization
 
 
 def hash_file(filepath: Path) -> dict:
@@ -36,30 +33,47 @@ def hash_file(filepath: Path) -> dict:
     }
 
 
-def verify_ed25519_signature(binary_path: Path, sig_path: Path, pub_path: Path) -> bool:
-    """Verifies Ed25519 digital signature of native binary."""
-    if not (binary_path.exists() and sig_path.exists() and pub_path.exists()):
-        return False
-
-    with open(binary_path, "rb") as f:
-        data = f.read()
-    with open(sig_path, "rb") as f:
-        sig = f.read()
-    with open(pub_path, "rb") as f:
-        pub_bytes = f.read()
-
+def _publish(path, payload):
+    """Replace one complete file without truncating an existing file in place."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        staged = Path(handle.name)
+        try:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        except BaseException:
+            handle.close()
+            staged.unlink(missing_ok=True)
+            raise
     try:
-        public_key = serialization.load_pem_public_key(pub_bytes)
-        if isinstance(public_key, ed25519.Ed25519PublicKey):
-            public_key.verify(sig, data)
-            return True
-        return False
-    except Exception as e:
-        print(f"  [!] Signature verification failed for {binary_path.name}: {e}")
-        return False
+        os.replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
-def run_reproducible_build_verification(output_dir: Optional[Path] = None):
+def _verify_ci_inventory(directory, verifier):
+    """Check the exact archived bytes without trusting the CI key for release."""
+    names = ("cyclonedx_sbom.json", "spdx_sbom.json", "cbom.json")
+    expected = {name + suffix for name in names
+                for suffix in ("", ".mldsa87.pub", ".mldsa87.sig")}
+    if directory.is_symlink() or {p.name for p in directory.iterdir()} != expected:
+        raise ValueError("Unexpected inventory bundle")
+    blobs = {}
+    for name in sorted(expected):
+        path = directory / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Invalid inventory file")
+        blobs[name] = path.read_bytes()
+    public = blobs[names[0] + ".mldsa87.pub"]
+    for name in names:
+        if (not blobs[name] or not public or blobs[name + ".mldsa87.pub"] != public
+                or verifier.verify(public, blobs[name], blobs[name + ".mldsa87.sig"]) is not True):
+            raise ValueError("CI inventory signature mismatch")
+    return {"key_scope": "ephemeral_ci", "release_authorized": False,
+            "sha256": {k: hashlib.sha256(v).hexdigest() for k, v in blobs.items()}}
+
+
+def run_reproducible_build_verification(output_dir: Optional[Path] = None, *, ci_inventory=None):
     print("=" * 78)
     print("REPRODUCIBLE BUILD & SUPPLY CHAIN INTEGRITY VERIFICATION (SLSA-ALIGNED)")
     print("=" * 78)
@@ -70,7 +84,9 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
 
     results = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "verification_standard": "Reproducible Build / NIST SP 800-161 / FIPS 140-3 (SLSA L3 CI target per R28)",
+        "verification_standard": "Local artifact and inventory consistency checks",
+        "release_authorized": False,
+        "independent_rebuild_verified": False,
         "binaries": {},
         "core_modules": {},
         "sbom_status": {},
@@ -78,48 +94,27 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
     }
 
     all_passed = True
+    # Invalidate a previous run before any verifier or provider can fail.
+    receipt = reports_dir / "signed_reproducible_build_receipt.json"
+    detached = receipt.with_suffix(".json.sig")
+    if receipt.is_symlink() or detached.is_symlink():
+        return 1
+    _publish(receipt, json.dumps(results, indent=2).encode("utf-8"))
+    detached.unlink(missing_ok=True)
 
     # 1. Verify Native DLL Cryptographic Boundaries
     dll_targets = ["oqs.dll", "libsodium.dll"]
     print("\n[*] Validating Native Cryptographic Binaries (oqs.dll, libsodium.dll)...")
+    from production_gate import is_production
+    from scripts.native_inventory import verify_dll
     for dll_name in dll_targets:
-        dll_path = PROJECT_ROOT / dll_name
-        sig_path = PROJECT_ROOT / f"{dll_name}.sig"
-        pub_path = PROJECT_ROOT / f"{dll_name}.pub"
-        hashes_path = PROJECT_ROOT / f"{dll_name}.hashes"
-
-        if not dll_path.exists():
-            print(f"  [-] FAIL: Missing binary {dll_name}")
+        try:
+            entry = verify_dll(PROJECT_ROOT, dll_name, require_pin=is_production())
+        except (OSError, ValueError, TypeError, ImportError):
             all_passed = False
-            continue
-
-        hashes = hash_file(dll_path)
-        sig_valid = verify_ed25519_signature(dll_path, sig_path, pub_path)
-
-        manifest_match = False
-        if hashes_path.exists():
-            try:
-                with open(hashes_path, "r", encoding="utf-8") as f:
-                    stored_hashes = json.load(f)
-                manifest_match = (
-                    stored_hashes.get("sha512") == hashes["sha512"] and
-                    stored_hashes.get("sha3_512") == hashes["sha3_512"]
-                )
-            except Exception:
-                manifest_match = False
-
-        status = "PASS" if (sig_valid and manifest_match) else "FAIL"
-        if status != "PASS":
-            all_passed = False
-
-        results["binaries"][dll_name] = {
-            "hashes": hashes,
-            "signature_verified": sig_valid,
-            "manifest_matched": manifest_match,
-            "status": status
-        }
-        print(f"  [+] {dll_name}: Ed25519 Sig: {'VERIFIED' if sig_valid else 'INVALID'} | "
-              f"SHA3-512: {hashes['sha3_512'][:16]}... | Status: {status}")
+            entry = {"status": "FAIL", "signer_pin_verified": False}
+        results["binaries"][dll_name] = entry
+        print(f"  {dll_name}: {entry['status']}")
 
     # 2. Verify Core Python Source Modules
     print("\n[*] Auditing Core Defense Python Module Integrity...")
@@ -151,39 +146,16 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
     results["source_tree_merkle_root"] = source_tree_merkle_root
     print(f"\n  [=] Core Modules Merkle Root: {source_tree_merkle_root[:24]}...")
 
-    # 2c. Full Source Merkle Tree Coverage (Rust Data Plane + Python Core + Production Configs)
-    print("\n[*] Auditing Complete Source Merkle Coverage (Rust Core + Python Subsystems)...")
-    full_merkle_hasher = hashlib.sha3_512()
-    rust_src_dir = PROJECT_ROOT / "rust_data_plane" / "src"
-    rust_files = sorted([str(p.relative_to(PROJECT_ROOT)).replace("\\", "/") for p in rust_src_dir.glob("*.rs")]) if rust_src_dir.exists() else []
-    all_source_files = sorted(critical_modules + rust_files + ["config/production.toml"])
-    for rel_path in all_source_files:
-        src_path = PROJECT_ROOT / rel_path
-        if src_path.exists():
-            h = hash_file(src_path)
-            full_merkle_hasher.update(f"{rel_path}:{h['sha3_512']}".encode('utf-8'))
-    full_source_merkle_root = full_merkle_hasher.hexdigest()
-    results["full_source_merkle_root"] = full_source_merkle_root
-    results["full_source_file_count"] = len(all_source_files)
-    results["full_source_scope_description"] = (
-        f"Authoritative Sovereign Data Plane ({len(rust_files)} pure Rust modules) + Python Core Security Engine + Production Configuration"
-    )
-    print(f"  [+] Audited {len(all_source_files)} source modules across Rust data plane and Python runtime.")
-    print(f"  [=] Comprehensive Merkle Root (SHA3-512): {full_source_merkle_root[:24]}...")
-
-    # 2b. Hash-Manifest CI Gate: Critical Concurrent-Edit Files
-    # These 4 files are actively edited by multiple parties; any drift from
-    # the recorded manifest fails the build (detects unauthorized or
-    # uncoordinated changes in CI).
-    print("\n[*] Hash-Manifest CI Gate: Critical Concurrent-Edit Files...")
+    # Use the same native inventory as the deployment preflight.
+    print("\n[*] Checking release source inventory and digests...")
     manifest_path = PROJECT_ROOT / "critical_modules.hashes"
     if not manifest_path.exists():
         print(f"  [-] FAIL: Missing hash manifest {manifest_path.name}")
         all_passed = False
     else:
         try:
-            with open(manifest_path, "r", encoding="utf-8") as f:
-                expected = json.load(f)
+            from scripts.native_inventory import read_inventory
+            expected = read_inventory(PROJECT_ROOT)
             gate_passed = True
             results["critical_modules_manifest"] = {}
             for name, exp in expected.items():
@@ -199,7 +171,7 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
                     actual["sha3_512"] == exp["sha3_512"] and
                     actual["size_bytes"] == exp["size_bytes"]
                 )
-                if not match and fpath.suffix in (".rs", ".py", ".md", ".json", ".txt"):
+                if not match and fpath.suffix in (".rs", ".py", ".md", ".json", ".txt", ".bat", ".ps1", ".toml", ".lock", ".csv"):
                     raw = fpath.read_bytes()
                     raw_lf = raw.replace(b"\r\n", b"\n")
                     raw_crlf = raw_lf.replace(b"\n", b"\r\n")
@@ -226,9 +198,35 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
                 print(f"  [{'+' if match else '-'}] {name}: {status} (sha3_512={actual['sha3_512'][:16]}...)")
             if gate_passed:
                 print("  [+] All critical modules match manifest")
+                # Version 2 covers nested binaries, vendor sources and the
+                # same canonical source bytes as the manifest checks.
+                names = sorted(set(expected) | set(critical_modules) | {"config/production.toml"})
+                digest = hashlib.sha3_512()
+                for name in names:
+                    if name in expected:
+                        value = results["critical_modules_manifest"][name]["actual_sha3_512"]
+                    else:
+                        value = hash_file(PROJECT_ROOT / name)["sha3_512"]
+                    digest.update(f"{name}:{value}".encode("utf-8"))
+                results["full_source_merkle_root"] = digest.hexdigest()
+                results["full_source_file_count"] = len(names)
+                results["full_source_inventory_version"] = 2
+                results["full_source_scope_description"] = (
+                    "Critical manifest, core Python modules and production configuration"
+                )
         except Exception as e:
             print(f"  [-] FAIL: Manifest verification error: {e}")
             all_passed = False
+
+    try:
+        if not all_passed:
+            raise ValueError("provider or inventory checks failed")
+        from scripts.audit_pins import require_clean_mirror
+        results["offline_advisory_pins_checked"] = require_clean_mirror()
+    except Exception:
+        results["offline_advisory_pins_checked"] = 0
+        print("  [-] FAIL: signed offline advisory check failed")
+        all_passed = False
 
     # 3. Verify SBOM Artifacts and Signatures
     print("\n[*] Verifying Software Bill of Materials (SBOM) Artifacts & Signatures...")
@@ -241,7 +239,7 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
     cdx_sig_valid = False
     spdx_sig_valid = False
 
-    if cdx_valid and spdx_valid and anchor_pub_path.exists():
+    if all_passed and cdx_valid and spdx_valid and anchor_pub_path.exists():
         try:
             from liboqs_wrapper import LibOQS_MLDSA_87
             verifier = LibOQS_MLDSA_87()
@@ -278,7 +276,8 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
         "spdx_v2_3_present": spdx_valid,
         "spdx_path": str(spdx_path.relative_to(PROJECT_ROOT)) if spdx_valid else None,
         "spdx_mldsa87_signature_verified": spdx_sig_valid,
-        "trusted_anchor_verified": anchor_pub_path.exists(),
+        "anchor_public_key_present": anchor_pub_path.is_file(),
+        "trusted_anchor_verified": cdx_sig_valid is True and spdx_sig_valid is True,
     }
     print(f"  [+] CycloneDX v1.5 SBOM: {'PRESENT' if cdx_valid else 'MISSING'} (Sig: {'VALID' if cdx_sig_valid else 'FAIL'})")
     print(f"  [+] SPDX v2.3 SBOM:      {'PRESENT' if spdx_valid else 'MISSING'} (Sig: {'VALID' if spdx_sig_valid else 'FAIL'})")
@@ -286,66 +285,56 @@ def run_reproducible_build_verification(output_dir: Optional[Path] = None):
     if not (cdx_valid and spdx_valid and cdx_sig_valid and spdx_sig_valid):
         all_passed = False
 
-    # 4. Final Receipt Output & Cryptographic Signature
-    receipt_file = reports_dir / "signed_reproducible_build_receipt.json"
-    receipt_sig_file = reports_dir / "signed_reproducible_build_receipt.json.sig"
-
-    # P1-07: Unlink stale signature before generating new receipt
-    if receipt_sig_file.exists():
+    if ci_inventory is not None and all_passed:
         try:
-            receipt_sig_file.unlink()
+            if is_production():
+                raise ValueError("Evaluation inventory refused in production")
+            results["ci_inventory"] = _verify_ci_inventory(Path(ci_inventory), verifier)
         except Exception:
-            pass
+            print("CI inventory validation failed")
+            all_passed = False
+    return _write_receipt(reports_dir, results, all_passed, anchor_pub_path)
 
-    results["overall_status"] = "PASS" if all_passed else "FAIL"
-    receipt_bytes = json.dumps(results, indent=2).encode('utf-8')
-    with open(receipt_file, "wb") as f:
-        f.write(receipt_bytes)
 
-    # Sign the receipt with ML-DSA-87 anchor
-    try:
-        from production_gate import is_production
-        is_prod = is_production()
-    except ImportError:
-        is_prod = False
-    sk_path = PROJECT_ROOT / "certs" / "sbom_mldsa87_signer.sk"
-    if sk_path.exists():
-        try:
-            from liboqs_wrapper import LibOQS_MLDSA_87
-            signer = LibOQS_MLDSA_87()
-            receipt_sig = signer.sign(sk_path.read_bytes(), receipt_bytes)
-            receipt_sig_file.write_bytes(receipt_sig)
-            print(f"  [+] Signed receipt with ML-DSA-87 -> {receipt_sig_file.name}")
-
-            # P1-08: Cryptographically verify generated signature against anchor public key
-            if anchor_pub_path.exists():
-                verifier = LibOQS_MLDSA_87()
-                anchor_pk = anchor_pub_path.read_bytes()
-                if not verifier.verify(anchor_pk, receipt_bytes, receipt_sig):
-                    print("  [-] FAIL: Receipt signature verification against anchor public key failed!")
-                    if receipt_sig_file.exists():
-                        receipt_sig_file.unlink()
-                    all_passed = False
-                else:
-                    print("  [+] Cryptographically verified receipt signature with anchor public key.")
-            elif is_prod:
-                print("  [-] FAIL: Missing anchor public key for receipt signature verification in production.")
-                all_passed = False
-        except Exception as e:
-            print(f"  [-] Receipt signing error: {e}")
-            if receipt_sig_file.exists():
-                receipt_sig_file.unlink()
-    else:
-        print("  [*] Note: sbom_mldsa87_signer.sk offline in hardware custody; verified via anchor public key.")
-
-    print("\n" + "=" * 78)
-    if all_passed:
-        print(f"[SUCCESS] Signed reproducible build verification PASSED (100% Verified)")
-        print(f"          Receipt: {receipt_file}")
-        return 0
-    else:
-        print(f"[FAILED] Build verification failed. Check errors above.")
+def _write_receipt(reports_dir, results, passed, anchor):
+    """Report signature status independently of the source and SBOM checks."""
+    receipt = reports_dir / "signed_reproducible_build_receipt.json"
+    detached = receipt.with_suffix(".json.sig")
+    key = PROJECT_ROOT / "certs" / "sbom_mldsa87_signer.sk"
+    if receipt.is_symlink() or detached.is_symlink():
+        print("Receipt output cannot be a symbolic link")
         return 1
+    detached.unlink(missing_ok=True)
+    results["overall_status"] = "FAIL"
+    results["receipt_signature_status"] = "not_attempted"
+    if passed:
+        try:
+            from production_gate import is_production
+            if is_production():
+                # This local utility cannot establish hardware signer custody.
+                results["receipt_signature_status"] = "external_signing_required"
+            elif not key.exists():
+                results["receipt_signature_status"] = "unsigned"
+                results["overall_status"] = "PASS"
+            else:
+                from liboqs_wrapper import LibOQS_MLDSA_87
+                if key.is_symlink() or not key.is_file() or not anchor.is_file():
+                    raise ValueError("invalid local signing inputs")
+                signer = LibOQS_MLDSA_87()
+                candidate = dict(results, overall_status="PASS", receipt_signature_status="verified")
+                payload = json.dumps(candidate, indent=2).encode("utf-8")
+                signature = signer.sign(key.read_bytes(), payload)
+                if signer.verify(anchor.read_bytes(), payload, signature) is not True:
+                    raise ValueError("signature rejected")
+                _publish(detached, signature)
+                results.update(candidate)
+        except Exception:
+            detached.unlink(missing_ok=True)
+            results["receipt_signature_status"] = "failed"
+            results["overall_status"] = "FAIL"
+    _publish(receipt, json.dumps(results, indent=2).encode("utf-8"))
+    print("Build checks", results["overall_status"], "receipt signature", results["receipt_signature_status"])
+    return 0 if results["overall_status"] == "PASS" else 1
 
 
 if __name__ == "__main__":

@@ -1347,41 +1347,6 @@ def get_platform_config():
         return config.get("platform", {}).get("darwin", {})
     else:
         return {}
-    # Note: The following code is unreachable due to the early returns above
-    # Keeping it for reference but it will never execute
-    # platform_key = "windows" if IS_WINDOWS else "linux" if IS_LINUX else "darwin" if IS_DARWIN else "default"
-    # platform_config = config.get("platform", {}).get(platform_key, {})
-    # hardware_config = config.get("platform", {}).get("hardware_security", {})
-
-    # Merge platform-specific and general hardware security settings
-    result = {**hardware_config, **platform_config}
-
-    # If empty, set some reasonable defaults
-    if not result:
-        if IS_WINDOWS:
-            result = {
-                "tpm_enabled": True,
-                "pkcs11_enabled": False,
-                "keyring_enabled": True,
-                "tpm_provider": "MS_PLATFORM_CRYPTO_PROVIDER",
-                "libsodium_paths": ["./libsodium.dll", "libsodium.dll"]
-            }
-        elif IS_LINUX:
-            result = {
-                "tpm_enabled": True,
-                "pkcs11_enabled": True,
-                "keyring_enabled": True,
-                "tpm_paths": ["/dev/tpm0", "/dev/tpmrm0"],
-                "libsodium_paths": ["libsodium.so", "libsodium.so.23"]
-            }
-        elif IS_DARWIN:
-            result = {
-                "secure_enclave_enabled": True,
-                "keyring_enabled": True,
-                "libsodium_paths": ["libsodium.dylib"]
-            }
-
-    return result
 
 
 # Load configuration on module import
@@ -3912,13 +3877,7 @@ def _validate_keyring_label(label: str) -> str:
 
 
 def kernel_keyring_trusted_probe(timeout: int = 15) -> dict:
-    """Probe Linux kernel keyring trusted-key support (TPM-backed).
-
-    Runs `keyctl show` + a dry-run capability check. Never raises; returns
-    {"supported": bool, "detail": str}. Trusted keys seal to the TPM inside
-    the kernel -- strictly stronger than the Secret Service keyring -- but
-    need root + CONFIG_TRUSTED_KEYS + a TPM. Honest detection only.
-    """
+    """Report keyctl availability without crediting unverified TPM custody."""
     result = {"supported": False, "detail": ""}
     if not IS_LINUX:
         result["detail"] = "non-Linux host"
@@ -3939,96 +3898,34 @@ def kernel_keyring_trusted_probe(timeout: int = 15) -> dict:
     if proc.returncode != 0:
         result["detail"] = (proc.stderr or "keyctl show failed")[:160]
         return result
-    # Session keyring visible; trusted-type support is attempted per-call
-    # (kernel answers at add time). Report the plumbing as present.
-    result["supported"] = True
-    result["detail"] = "session keyring reachable; trusted type tried per store"
+    result["detail"] = "session keyring reachable, trusted secret storage unverified"
     return result
+
+
+# https://docs.kernel.org/security/keys/trusted-encrypted.html
+# Kernel trusted keys expose sealed blobs to user space. They do not offer
+# a round trip for an arbitrary caller-supplied plaintext secret.
+_TRUSTED_KEY_UNSUPPORTED = "Linux trusted keys do not support plaintext secret import or export"
 
 
 def store_key_kernel_keyring(label: str, secret: bytes,
                              timeout: int = 20) -> dict:
-    """Store bytes in a kernel TRUSTED key (TPM-sealed in-kernel).
-
-    Attempts `keyctl add trusted <label> "new <len>" @u` then padds the
-    secret. Trusted payloads are capped at 128 bytes by the kernel --
-    larger inputs fail closed (seal a DEK instead). NEVER falls back to
-    `user` type under a TPM name (that would mislabel software storage).
-    Returns {"ok", "backend": "kernel-trusted", "id"} or
-    {"ok": False, "reason"} -- callers keep existing Secret Service /
-    file fallbacks explicitly. Never raises.
-    """
+    """Refuse the legacy plaintext interface before constructing a command."""
     try:
-        lab = _validate_keyring_label(label)
-        data = bytes(secret or b"")
-        if not data:
-            return {"ok": False, "reason": "empty secret refused"}
-        if len(data) > 128:
-            return {"ok": False,
-                    "reason": f"trusted payload cap 128 bytes, got {len(data)}"}
-        if not IS_LINUX:
-            return {"ok": False, "reason": "non-Linux host"}
-        kc = _keyctl_path()
-        if not kc:
-            return {"ok": False, "reason": "keyctl not installed"}
-        # AUDITED (B404): subprocess use verified list-form argv, zero shell=True repo-wide
-        import subprocess as _sp  # nosec: B404
-        add = _sp.run([kc, "add", "trusted", lab, f"new {len(data)}", "@u"],  # nosec: B603
-                      stdout=_sp.PIPE, stderr=_sp.PIPE,
-                      timeout=timeout, text=True)
-        if add.returncode != 0:
-            return {"ok": False, "reason": ("trusted add refused "
-                                            f"(need root/TPM/CONFIG_TRUSTED_KEYS): "
-                                            f"{(add.stderr or '')[:120]}")}
-        key_id = (add.stdout or "").strip()
-        if not key_id:
-            return {"ok": False, "reason": "keyctl returned no key id"}
-        # AUDITED (B603): list-form argv (shell=False by default); secret sent via stdin, never argv
-        pad = _sp.run([kc, "pupdate", key_id],  # nosec: B603
-                      input=data.hex(),
-                      stdout=_sp.PIPE, stderr=_sp.PIPE,
-                      timeout=timeout, text=True)
-        if pad.returncode != 0:
-            # AUDITED (B603): list-form argv (shell=False by default), zero shell=True repo-wide (verified)
-            _sp.run([kc, "revoke", key_id], stdout=_sp.PIPE,  # nosec: B603
-                    stderr=_sp.PIPE, timeout=timeout)
-            return {"ok": False, "reason": f"keyctl padd failed: {(pad.stderr or '')[:120]}"}
-        logger.info(f"Secret sealed in kernel trusted key '{lab}' (id {key_id})")
-        return {"ok": True, "backend": "kernel-trusted", "id": key_id}
-    except Exception as e:
-        return {"ok": False, "reason": f"{type(e).__name__}: {e}"[:160]}
+        _validate_keyring_label(label)
+    except (TypeError, ValueError):
+        return {"ok": False, "reason": "bad label"}
+    if not isinstance(secret, (bytes, bytearray)) or not 1 <= len(secret) <= 128:
+        return {"ok": False, "reason": "secret must be 1..128 bytes"}
+    if not IS_LINUX:
+        return {"ok": False, "reason": "non-Linux host"}
+    return {"ok": False, "reason": _TRUSTED_KEY_UNSUPPORTED}
 
 
 def retrieve_key_kernel_keyring(label_or_id: str, timeout: int = 20) -> dict:
-    """Read back a kernel trusted key via `keyctl pipe`. Never raises.
+    """Never interpret a sealed kernel blob as a plaintext secret."""
+    return {"ok": False, "reason": _TRUSTED_KEY_UNSUPPORTED if IS_LINUX else "non-Linux host"}
 
-    Returns {"ok": True, "secret": bytes} or {"ok": False, "reason"}.
-    """
-    try:
-        if not IS_LINUX:
-            return {"ok": False, "reason": "non-Linux host"}
-        kc = _keyctl_path()
-        if not kc:
-            return {"ok": False, "reason": "keyctl not installed"}
-        # AUDITED (B404): subprocess use verified list-form argv, zero shell=True repo-wide
-        import subprocess as _sp  # nosec: B404
-        target = str(label_or_id or "")
-        if not target:
-            return {"ok": False, "reason": "empty key reference refused"}
-        # AUDITED (B603): list-form argv (shell=False by default), zero shell=True repo-wide (verified)
-        proc = _sp.run([kc, "pipe", target], stdout=_sp.PIPE,  # nosec: B603
-                       stderr=_sp.PIPE, timeout=timeout)
-        if proc.returncode != 0 or not proc.stdout:
-            return {"ok": False, "reason": (proc.stderr.decode(
-                "utf-8", "replace") if isinstance(proc.stderr, bytes)
-                else str(proc.stderr or ""))[:120] or "keyctl pipe failed"}
-        raw = (proc.stdout.decode("utf-8", "replace") if isinstance(proc.stdout, bytes) else str(proc.stdout or "")).strip()
-        try:
-            return {"ok": True, "secret": bytes.fromhex(raw)}
-        except Exception:
-            return {"ok": False, "reason": "key payload not hex"}
-    except Exception as e:
-        return {"ok": False, "reason": f"{type(e).__name__}: {e}"[:160]}
 
 # Cross-platform encrypted key file storage using AES-GCM
 #
@@ -7494,62 +7391,12 @@ def _get_linux_tpm_pcr_values() -> typing.Dict[str, str]:
 
 def kernel_keyring_trusted_store(label: str, secret: bytes,
                                  timeout: int = 15) -> dict:
-    """Attempt a TPM-backed kernel `trusted` key (Linux keyutils); honest report.
-
-    Uses `keyctl add trusted <label> "new <len>"` (key material sealed by
-    the kernel against the TPM) then `keyctl padd` the payload. Requires
-    root (or CAP_SYS_ADMIN), a TPM, and kernel trusted-keys support.
-    Returns {"ok": True, "backend": "kernel-trusted", "id": keyid} or
-    {"ok": False, "backend": "unavailable", "reason": ...}. NEVER falls
-    back to `user` keys under a TPM name (that would lie about provenance).
-    Secrets are limited to 128 bytes (kernel trusted-blob ceiling).
-    Never raises.
-    """
-    import re as _re
-    import shutil as _sh
-    # AUDITED (B404): subprocess use verified list-form argv, zero shell=True repo-wide
-    import subprocess as _sp  # nosec: B404
-    if not IS_LINUX:
-        return {"ok": False, "backend": "unavailable", "reason": "non-Linux host"}
-    if not isinstance(label, str) or not _re.fullmatch(r"[A-Za-z0-9:_-]{1,64}", label):
-        return {"ok": False, "backend": "unavailable", "reason": "bad label"}
-    if not isinstance(secret, (bytes, bytearray)) or not (1 <= len(secret) <= 128):
-        return {"ok": False, "backend": "unavailable",
-                "reason": "secret must be 1..128 bytes for trusted blobs"}
-    keyctl = _sh.which("keyctl")
-    if not keyctl:
-        return {"ok": False, "backend": "unavailable", "reason": "keyctl not installed"}
-    try:
-        r = _sp.run([keyctl, "add", "trusted", label, f"new {len(secret)}", "@u"],  # nosec: B603
-                    stdout=_sp.PIPE, stderr=_sp.PIPE, timeout=timeout, text=True)
-        if r.returncode != 0:
-            return {"ok": False, "backend": "unavailable",
-                    "reason": f"trusted add refused: {(r.stderr or '').strip()[:160]} "
-                              f"(needs TPM + privilege)"}
-        keyid = (r.stdout or "").strip().split()[0]
-        # AUDITED (B603): list-form argv (shell=False by default), zero shell=True repo-wide (verified)
-        r2 = _sp.run([keyctl, "padd", secret.hex(), keyid],  # nosec: B603
-                     input=None, stdout=_sp.PIPE, stderr=_sp.PIPE,
-                     timeout=timeout, text=True)
-        # padd takes the payload as an argument (hex avoids shell entirely:
-        # argv list, no shell=True anywhere in this module).
-        if r2.returncode != 0:
-            try:
-                # AUDITED (B603): list-form argv (shell=False by default), zero shell=True repo-wide (verified)
-                _sp.run([keyctl, "unlink", keyid], stdout=_sp.PIPE,  # nosec: B603
-                        stderr=_sp.PIPE, timeout=timeout)
-            # AUDITED (B110): intentional best-effort cleanup/probe fallback; no security decision swallowed (triaged 2026-09 waves)
-            except Exception:  # nosec: B110
-                pass
-            return {"ok": False, "backend": "unavailable",
-                    "reason": f"payload store refused: {(r2.stderr or '').strip()[:160]}"}
-        return {"ok": True, "backend": "kernel-trusted", "id": keyid}
-    except Exception as e:
-        return {"ok": False, "backend": "unavailable", "reason": str(e)[:160]}
+    """Compatibility wrapper for the retired plaintext store API."""
+    return {"backend": "unavailable", **store_key_kernel_keyring(label, secret, timeout)}
 
 
 def kernel_keyring_read(keyid: str, timeout: int = 15) -> typing.Optional[bytes]:
-    """Read a kernel keyring payload by id (hex-decoded); None on any failure."""
+    """Read a hex-encoded payload. For trusted keys this is only a sealed blob."""
     import re as _re
     import shutil as _sh
     # AUDITED (B404): subprocess use verified list-form argv, zero shell=True repo-wide

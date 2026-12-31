@@ -200,3 +200,25 @@ class TestCMTLaboratorySubmittalPacket:
         res = subprocess.run([sys.executable, str(script_path), "--verify"], capture_output=True, text=True)
         assert res.returncode == 0, f"CLI verification failed: {res.stderr}"
         assert "[SUCCESS] All 14 submittal artifacts" in res.stdout
+
+
+@pytest.mark.parametrize("fault", ["missing", "omitted", "changed", "duplicate", "extra", "link", "corrupt"])
+def test_packet_rejects_incomplete_or_changed_archive(tmp_path, fault):
+    import io
+
+    path = tmp_path / "packet.tar.gz"
+    checked = {"report": b"expected"}
+    if fault != "missing":
+        with tarfile.open(path, "w:gz") as archive:
+            if fault != "omitted":
+                member = tarfile.TarInfo("report")
+                member.size = 8
+                if fault == "link":
+                    member.type = tarfile.SYMTYPE
+                    member.linkname = "other"
+                archive.addfile(member, io.BytesIO(b"modified" if fault == "changed" else b"expected"))
+                if fault in ("duplicate", "extra"):
+                    archive.addfile(tarfile.TarInfo("report" if fault == "duplicate" else "extra"))
+        if fault == "corrupt":
+            path.write_bytes(b"invalid archive")
+    assert not CMTLaboratorySubmittalPackager._archive_matches(path, checked)

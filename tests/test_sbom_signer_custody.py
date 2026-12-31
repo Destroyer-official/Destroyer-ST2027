@@ -61,6 +61,23 @@ def test_explicit_key_missing_fails_closed(tmp_path):
         resolve_sbom_signing_material(explicit_sk=str(tmp_path / "nope.sk"), certs_dir=certs)
 
 
+def test_missing_explicit_public_key_never_uses_sibling(tmp_path):
+    key = tmp_path / "signer.sk"
+    key.write_bytes(b"fixture")
+    key.with_suffix(".pub").write_bytes(b"unselected")
+    with pytest.raises(RuntimeError, match="pubkey not found"):
+        resolve_sbom_signing_material(key, tmp_path / "absent.pub", _tmp_certs(tmp_path))
+
+
+def test_ephemeral_mode_refuses_production(tmp_path, monkeypatch):
+    from generate_production_sbom import main
+    monkeypatch.setattr("production_gate.is_production", lambda: True)
+    output = tmp_path / "ci"
+    with pytest.raises(RuntimeError, match="Disposable"):
+        main(["--ci-ephemeral", "--output-dir", str(output)])
+    assert not output.exists()
+
+
 def test_explicit_key_with_sibling_pub(tmp_path):
     certs = _tmp_certs(tmp_path)
     sk_path = tmp_path / "signer.sk"

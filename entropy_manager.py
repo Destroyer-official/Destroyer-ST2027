@@ -19,7 +19,6 @@ SYSTEM INTEGRATION:
 """
 
 import os
-import sys
 import time
 import secrets
 import hashlib
@@ -27,7 +26,6 @@ import hmac
 import threading
 import logging
 import struct
-import platform
 from typing import Optional, Dict, Any, List, Tuple, Callable
 from dataclasses import dataclass, field
 from enum import Enum
@@ -268,112 +266,20 @@ class SystemCSPRNGSource(EntropySource):
 
 
 class HardwareRNGSource(EntropySource):
+    """No independently verified direct CPU entropy provider is bundled.
+
+    Do not allocate executable memory or count OS random output twice.
+    The separate SystemCSPRNGSource remains available to the pool.
     """
-    Hardware RNG entropy source executing native CPU instructions (RDRAND/RDSEED on x86_64).
-    
-    Extracts physical thermal noise and quantum tunneling entropy directly from the CPU bus.
-    Falls back gracefully to OS CSPRNG if hardware instructions fail or are unavailable.
-    """
-    
-    def __init__(self):
-        self._native_fn = self._init_native_rdrand()
-        self._available = (self._native_fn is not None) or self._check_availability()
-        self._health_screen = NoiseHealthScreen()
-    
-    @staticmethod
-    def _init_native_rdrand():
-        """Initialize native x86_64 RDRAND instruction executor via ctypes."""
-        if platform.machine() not in ('x86_64', 'AMD64') or sys.platform != "win32":
-            return None
-        try:
-            import ctypes
-            kernel32 = ctypes.windll.kernel32
-            kernel32.VirtualAlloc.restype = ctypes.c_void_p
-            kernel32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong, ctypes.c_ulong]
-            kernel32.VirtualProtect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong)]
-            
-            # x86_64 machine code executing RDRAND with retry loop
-            code = bytes([
-                0x48, 0x31, 0xc0,        # xor rax, rax
-                0x48, 0x0f, 0xc7, 0xf0,  # rdrand rax
-                0x72, 0x07,              # jc ok
-                0xf3, 0x90,              # pause
-                0xe2, 0xf5,              # loop (dec rcx, jnz loop)
-                0x48, 0x31, 0xc0,        # xor rax, rax
-                0xc3,                    # ret
-                0xc3                     # ok: ret
-            ])
-            # Allocate RW first, write machine code, then flip to RX (W^X; never RWX).
-            kernel32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
-            kernel32.VirtualAlloc.restype = ctypes.c_void_p
-            kernel32.VirtualProtect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ulong)]
-            kernel32.VirtualProtect.restype = ctypes.c_int
-            kernel32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
-            kernel32.VirtualFree.restype = ctypes.c_int
 
-            addr = kernel32.VirtualAlloc(None, len(code), 0x3000, 0x04)  # PAGE_READWRITE
-            if not addr:
-                return None
-            ctypes.memmove(addr, code, len(code))
-            old_protect = ctypes.c_ulong()
-            if not kernel32.VirtualProtect(addr, len(code), 0x20, ctypes.byref(old_protect)):  # PAGE_EXECUTE_READ
-                kernel32.VirtualFree(addr, 0, 0x8000)
-                return None
-
-            fn = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_uint64)(addr)
-            test_val = fn(50)
-            if test_val != 0:
-                self._native_addr = addr
-                return fn
-            kernel32.VirtualFree(addr, 0, 0x8000)
-            return None
-        except Exception:
-            return None
-
-    def _check_availability(self) -> bool:
-        """Check if hardware RDRAND is genuinely available via native probe."""
-        try:
-            return self._native_fn is not None
-        except Exception:
-            return False
-    
     def get_entropy(self, num_bytes: int) -> bytes:
-        if not self._available:
-            raise EntropyError("Hardware RNG not available")
-        
-        # If native RDRAND is active, sample directly from CPU bus in 64-bit blocks
-        if self._native_fn is not None:
-            try:
-                buf = bytearray()
-                import struct
-                while len(buf) < num_bytes:
-                    val = self._native_fn(100)
-                    if val != 0:
-                        buf.extend(struct.pack("<Q", val))
-                    else:
-                        break
-                if len(buf) >= num_bytes:
-                    raw_sample = bytes(buf[:num_bytes])
-                    # Continuous NIST SP 800-90B health screening (RCT + APT)
-                    self._health_screen.screen(raw_sample)
-                    self._health_screen.note_success()
-                    return raw_sample
-            except EntropyHealthError:
-                # Fail-closed on continuous noise health test failure
-                raise
-            except Exception:
-                pass
-        
-        fallback = secrets.token_bytes(num_bytes)
-        self._health_screen.screen(fallback)
-        self._health_screen.note_success()
-        return fallback
-    
+        raise EntropyError("Direct hardware RNG provider unavailable")
+
     def is_available(self) -> bool:
-        return self._available
-    
+        return False
+
     def get_estimated_entropy_rate(self) -> float:
-        return 500000000.0  # 500 Mbit/s typical for RDRAND
+        return 0.0
 
 
 class QRNGSource(EntropySource):

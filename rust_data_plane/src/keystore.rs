@@ -241,14 +241,48 @@ pub fn write_secret_hex_file_exclusive(
     }
     #[cfg(not(unix))]
     {
-        write_windows_hardened_secret_file(path, clean.as_bytes())
+        write_windows_hardened_secret_file(path, clean.as_bytes(), true)
+    }
+}
+
+/// Store a received document byte-for-byte. The caller must provision a
+/// trusted parent directory. Never follow links or replace another file.
+pub fn write_private_document(path: &str, contents: &[u8]) -> Result<(), CoreError> {
+    for parent in std::path::Path::new(path).ancestors() {
+        if !parent.as_os_str().is_empty() {
+            reject_symlink_or_reparse(parent.to_str().ok_or(CoreError::FilePermissions)?)?;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|_| CoreError::FilePermissions)?;
+        if f.write_all(contents).and_then(|_| f.sync_all()).is_err() {
+            // Truncate via the original handle, never a path that might have changed.
+            let _ = f.set_len(0);
+            return Err(CoreError::FilePermissions);
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        write_windows_hardened_secret_file(path, contents, false)
     }
 }
 
 /// Create `path` exclusively on Windows with a write/delete-locked handle, enforce & verify
 /// owner-only DACL + handle identity BEFORE writing secret bytes, then write through the pinned handle.
 #[cfg(not(unix))]
-fn write_windows_hardened_secret_file(path: &str, contents: &[u8]) -> Result<(), CoreError> {
+fn write_windows_hardened_secret_file(
+    path: &str,
+    contents: &[u8],
+    append_newline: bool,
+) -> Result<(), CoreError> {
     const FILE_SHARE_READ: u32 = 0x0000_0001;
     const FILE_SHARE_WRITE: u32 = 0x0000_0002;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -295,7 +329,7 @@ fn write_windows_hardened_secret_file(path: &str, contents: &[u8]) -> Result<(),
     }
     drop(check_f);
     if f.write_all(contents)
-        .and_then(|_| f.write_all(b"\n"))
+        .and_then(|_| if append_newline { f.write_all(b"\n") } else { Ok(()) })
         .and_then(|_| f.sync_all())
         .is_err()
     {
@@ -524,7 +558,7 @@ pub fn write_key_file_truncate(path: &str, hex: &str) -> Result<(), CoreError> {
     }
     #[cfg(not(unix))]
     {
-        write_windows_hardened_secret_file(&tmp_path, clean.as_bytes())?;
+        write_windows_hardened_secret_file(&tmp_path, clean.as_bytes(), true)?;
     }
 
     // Atomic rename over target path

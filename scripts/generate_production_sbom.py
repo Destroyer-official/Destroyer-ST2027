@@ -47,7 +47,10 @@ def resolve_sbom_signing_material(explicit_sk=None, explicit_pk=None, certs_dir=
             )
         candidates = []
         if explicit_pk:
-            candidates.append(Path(explicit_pk))
+            selected = Path(explicit_pk)
+            if not selected.is_file() or selected.is_symlink():
+                raise RuntimeError("FAIL-CLOSED: SBOM pubkey not found or redirected")
+            return sk, selected.read_bytes(), sk_path, selected, False
         # Sibling .pub next to the signing key (foo.sk -> foo.pub).
         try:
             candidates.append(sk_path.with_suffix(".pub"))
@@ -61,17 +64,14 @@ def resolve_sbom_signing_material(explicit_sk=None, explicit_pk=None, certs_dir=
             # AUDITED (B112): intentional best-effort loop guard; no security decision swallowed (triaged 2026-09 waves)
             except Exception:  # nosec: B112
                 continue
-        if explicit_pk:
-            raise RuntimeError(
-                f"FAIL-CLOSED: SBOM pubkey not found: {explicit_pk} "
-                f"(from --pubkey/SBOM_PUBKEY)"
-            )
         raise RuntimeError(
             "FAIL-CLOSED: SBOM pubkey missing for explicit --signing-key; "
             "provide --pubkey/SBOM_PUBKEY or place a sibling .pub next to "
             f"the signing key (tried: {[str(c) for c in candidates]})"
         )
 
+    if explicit_pk:
+        raise RuntimeError("Explicit SBOM public key requires an explicit signing key")
     sk_exists = default_sk_path.is_file()
     pk_exists = default_pk_path.is_file()
     if sk_exists and pk_exists:
@@ -136,6 +136,8 @@ def _parse_args(argv=None):
         help="Optional explicit path for the provenance stub "
              "(default: <output-dir>/provenance.intoto.jsonl).",
     )
+    p.add_argument("--ci-ephemeral", action="store_true",
+                   help="Use a disposable evaluation key in a new output directory.")
     return p.parse_args(argv)
 
 
@@ -515,8 +517,20 @@ def main(argv=None):
         reports_dir = _od if _od.is_absolute() else (repo_root / _od)
     else:
         reports_dir = repo_root / "compliance_reports"
-    reports_dir.mkdir(parents=True, exist_ok=True)
-    
+    from production_gate import is_production
+    explicit_sk = _cli.signing_key or os.environ.get("SBOM_SIGNING_KEY")
+    explicit_pk = _cli.pubkey or os.environ.get("SBOM_PUBKEY")
+    if _cli.ci_ephemeral:
+        if is_production() or explicit_sk or explicit_pk or not _cli.output_dir:
+            raise RuntimeError("Disposable signing requires isolated non-production output and no key settings")
+        reports_dir.mkdir(parents=True, exist_ok=False)
+    else:
+        sk, pk, _, _, bootstrap = resolve_sbom_signing_material(
+            explicit_sk, explicit_pk, repo_root / "certs")
+        if bootstrap:
+            raise RuntimeError("Provision an SBOM signer before generating release inventories")
+        reports_dir.mkdir(parents=True, exist_ok=True)
+
     sbom = SBOMGenerator(project_name="secure_p2p", project_version="2.0.0-CNSA2-2027")
     
     # Add native cryptographic boundaries
@@ -619,56 +633,13 @@ def main(argv=None):
     print(f"[OK] Generated SPDX SBOM at {spdx_path}")
     print(f"[OK] Generated CycloneDX SBOM at {cdx_path}")
 
-    # Sign generated SBOMs with ML-DSA-87 and persistent trust anchor (Item 49)
-    # Key resolution: --signing-key/--pubkey args or SBOM_SIGNING_KEY/SBOM_PUBKEY
-    # env take precedence when provided (fail-closed on missing). Otherwise
-    # fall back to the local certs/ anchor (WARN: lab-grade if freshly generated).
     try:
-        args = _parse_args(argv)
-        certs_dir = repo_root / "certs"
-        certs_dir.mkdir(exist_ok=True)
-        default_sk_path = certs_dir / "sbom_mldsa87_signer.sk"
-        default_pk_path = certs_dir / "sbom_mldsa87_signer.pub"
-
-        explicit_sk = args.signing_key or os.environ.get("SBOM_SIGNING_KEY")
-        explicit_pk = args.pubkey or os.environ.get("SBOM_PUBKEY")
-
+        args = _cli
         from liboqs_wrapper import LibOQS_MLDSA_87
         signer = LibOQS_MLDSA_87()
-
-        try:
-            sk, pk, sk_source, pk_source, bootstrap = resolve_sbom_signing_material(
-                explicit_sk, explicit_pk, certs_dir)
-        except RuntimeError as e:
-            if "never silently replaced" in str(e):
-                print(f"[WARN] Persistent anchor present without private key (offline custody): {e}")
-                print("[INFO] Generating ephemeral build-time ML-DSA-87 keypair for artifact signatures.")
-                pk, sk = signer.keygen()
-                sk_source = "ephemeral_build_key"
-                pk_source = "ephemeral_build_pub"
-                bootstrap = False
-            else:
-                raise
-        if bootstrap:
-            import warnings
-            warnings.warn(
-                "No --signing-key/SBOM_SIGNING_KEY provided; generating lab-grade "
-                f"ephemeral-persistent anchor at {default_pk_path}. For production, supply "
-                "--signing-key/--pubkey (or SBOM_SIGNING_KEY/SBOM_PUBKEY).",
-                UserWarning,
-            )
-            print(
-                f"[WARN] No --signing-key/SBOM_SIGNING_KEY provided; using lab-grade "
-                f"local anchor at {default_pk_path}. Supply persistent keys for production."
-            )
+        if args.ci_ephemeral:
+            print("[INFO] Disposable CI signatures only. No release authority.")
             pk, sk = signer.keygen()
-            fd = os.open(default_sk_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(sk)
-            default_pk_path.write_bytes(pk)
-            print(f"[OK] Initialized persistent SBOM ML-DSA-87 root anchor at {default_pk_path}")
-        else:
-            print(f"[OK] Using SBOM signing key {sk_source} (pub: {pk_source})")
 
         # CBOM (cryptography inventory for the Jan-2027 gate evidence pack).
         cbom_path = write_cbom(reports_dir)
@@ -681,13 +652,13 @@ def main(argv=None):
             sig_path.write_bytes(sig)
             target_pk_path = path.with_suffix(path.suffix + ".mldsa87.pub")
             target_pk_path.write_bytes(pk)
-            print(f"[OK] Signed SBOM {path.name} with ML-DSA-87 (verified trust anchor) -> {sig_path.name}")
+            print(f"[OK] Signed SBOM {path.name} with ML-DSA-87 (signature checked) -> {sig_path.name}")
         # Verify note: offline ML-DSA-87 verification with the colocated .pub.
         print(
             "[INFO] Verify offline (air-gap safe, no network): "
             "LibOQS_MLDSA_87().verify(pub=path.with_suffix('.json.mldsa87.pub').read_bytes(), "
             "msg=path.read_bytes(), sig=path.with_suffix('.json.mldsa87.sig').read_bytes()) "
-            "must return True for each SBOM; keep the .pub trust anchor with the release manifest."
+            "must return True for each SBOM; authenticate the public key separately before trusting the signer."
         )
         # Optional SLSA provenance stub (additive; default off).
         if args.provenance:

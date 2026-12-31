@@ -51,6 +51,80 @@ def _free_udp_port() -> int:
         return s.getsockname()[1]
 
 
+class TestSerialEncoding(unittest.TestCase):
+    def test_07_native_pyo3_x509_pki_interop(self):
+        """RFC 9881 X.509 threshold certificates & CRLs are fully interoperable between Rust and Python."""
+        import destroyer_core._native as native_m
+
+        signers = [(f"custodian-{i}", native_m.CoreMldsaSigner()) for i in range(1, 6)]
+        cust_json = json.dumps([{"label": label, "mldsa_pk": bytes(s.verifying_bytes()).hex()} for label, s in signers])
+        cust_objs = [ta.Custodian(label=label, mldsa_pk=bytes(s.verifying_bytes())) for label, s in signers]
+
+        subj = native_m.CoreMldsaSigner()
+        subj_pk = bytes(subj.verifying_bytes())
+        # Exercise both a required sign byte and restored leading zeros.
+        serial = (128).to_bytes(16, "big")
+        revoked = [serial, (1).to_bytes(16, "big"), bytes([255]) * 16]
+        now = int(time.time())
+
+        # 1. Rust engine issues RFC 9881 X.509 certificate with 3-of-5 threshold signatures
+        cert_der = native_m.x509_issue_certificate(
+            serial, "enclave-rust-node", subj_pk, now - 60, now + 3600, signers[:3], None
+        )
+        self.assertGreater(len(cert_der), 10000)
+
+        # 2. Rust engine verifies certificate against 5-custodian Root CA
+        v_serial, v_subj, v_pk = native_m.x509_verify_certificate(cert_der, cust_json, float(now))
+        self.assertEqual(bytes(v_serial), serial)
+        self.assertEqual(v_subj, "enclave-rust-node")
+        self.assertEqual(bytes(v_pk), subj_pk)
+
+        # 3. Python trust_anchor decodes and verifies the Rust X.509 certificate
+        py_cert = ta.cert_from_x509_der(bytes(cert_der))
+        self.assertEqual(py_cert.tbs.serial, serial)
+        self.assertEqual(py_cert.tbs.subject, "enclave-rust-node")
+        self.assertEqual(len(py_cert.sigs), 3)
+        self.assertEqual(ta.verify_certificate(py_cert, cust_objs, float(now)).serial, serial)
+        reissued = ta.cert_to_x509_der(py_cert)
+        self.assertEqual(reissued, bytes(cert_der))
+        with self.assertRaises(ta.TrustError):
+            ta.cert_from_x509_der(reissued[:-1] + bytes([reissued[-1] ^ 1]))
+        self.assertEqual(bytes(native_m.x509_verify_certificate(reissued, cust_json, float(now))[0]), serial)
+        self.assertEqual(bytes(py_cert.tbs.subject_pk), subj_pk)
+
+        # 4. Rust engine issues RFC 5280 / RFC 9881 threshold CRL
+        crl_der = native_m.x509_issue_crl(42, now - 60, now + 3600, revoked, signers[:3])
+        self.assertGreater(len(crl_der), 10000)
+
+        # 5. Rust engine verifies CRL against 5-custodian Root CA
+        crl_num, revs = native_m.x509_verify_crl(crl_der, cust_json)
+        self.assertEqual(crl_num, 42)
+        self.assertEqual(revs, revoked)
+
+        # 6. Python trust_anchor verifies the Rust threshold CRL
+        py_crl_num, py_revs = ta.verify_x509_crl(bytes(crl_der), cust_objs)
+        self.assertEqual(py_crl_num, 42)
+        self.assertEqual(py_revs, revoked)
+
+    def test_minimal_positive_serial(self):
+        for number, expected in [(1, "01"), (127, "7f"), (128, "0080"),
+                                 (256, "0100"), (2**128 - 1, "00" + "ff" * 16)]:
+            serial = number.to_bytes(16, "big")
+            content = bytes.fromhex(expected)
+            self.assertEqual(ta._der_serial(serial), bytes([2, len(content)]) + content)
+            self.assertEqual(ta._parse_serial((2, content)), serial)
+
+    def test_invalid_serial_is_rejected(self):
+        for data in ("", "00", "0001", "80", "ff", "01" * 17):
+            with self.assertRaises(ta.TrustError):
+                ta._parse_serial((2, bytes.fromhex(data)))
+        with self.assertRaises(ta.TrustError):
+            ta._parse_serial((4, bytes([1])))
+        for data in (bytes(16), bytes([1]), bytes([1]) * 17):
+            with self.assertRaises(ta.TrustError):
+                ta._der_serial(data)
+
+
 class TestAutomatedPostQuantumPki(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -451,51 +525,6 @@ class TestAutomatedPostQuantumPki(unittest.TestCase):
             native_m.tpm_guard_crl_sequence(sidecar_state, 10)
         self.assertIn("rollback refused", str(ctx.exception))
 
-    def test_07_native_pyo3_x509_pki_interop(self):
-        """RFC 9881 X.509 threshold certificates & CRLs are fully interoperable between Rust and Python."""
-        sys.path.insert(0, str(REPO_ROOT / "rust_data_plane" / "python"))
-        import destroyer_core._native as native_m
-
-        signers = [(f"custodian-{i}", native_m.CoreMldsaSigner()) for i in range(1, 6)]
-        cust_json = json.dumps([{"label": label, "mldsa_pk": bytes(s.verifying_bytes()).hex()} for label, s in signers])
-        cust_objs = [ta.Custodian(label=label, mldsa_pk=bytes(s.verifying_bytes())) for label, s in signers]
-
-        subj = native_m.CoreMldsaSigner()
-        subj_pk = bytes(subj.verifying_bytes())
-        serial = secrets.token_bytes(16)
-        now = int(time.time())
-
-        # 1. Rust engine issues RFC 9881 X.509 certificate with 3-of-5 threshold signatures
-        cert_der = native_m.x509_issue_certificate(
-            serial, "enclave-rust-node", subj_pk, now - 60, now + 3600, signers[:3], None
-        )
-        self.assertGreater(len(cert_der), 10000)
-
-        # 2. Rust engine verifies certificate against 5-custodian Root CA
-        v_serial, v_subj, v_pk = native_m.x509_verify_certificate(cert_der, cust_json, float(now))
-        self.assertEqual(bytes(v_serial), serial)
-        self.assertEqual(v_subj, "enclave-rust-node")
-        self.assertEqual(bytes(v_pk), subj_pk)
-
-        # 3. Python trust_anchor decodes and verifies the Rust X.509 certificate
-        py_cert = ta.cert_from_x509_der(bytes(cert_der))
-        self.assertEqual(py_cert.tbs.subject, "enclave-rust-node")
-        self.assertEqual(bytes(py_cert.tbs.subject_pk), subj_pk)
-
-        # 4. Rust engine issues RFC 5280 / RFC 9881 threshold CRL
-        crl_der = native_m.x509_issue_crl(42, now - 60, now + 3600, [serial], signers[:3])
-        self.assertGreater(len(crl_der), 10000)
-
-        # 5. Rust engine verifies CRL against 5-custodian Root CA
-        crl_num, revs = native_m.x509_verify_crl(crl_der, cust_json)
-        self.assertEqual(crl_num, 42)
-        self.assertEqual(revs, [serial])
-
-        # 6. Python trust_anchor verifies the Rust threshold CRL
-        py_crl_num, py_revs = ta.verify_x509_crl(bytes(crl_der), cust_objs)
-        self.assertEqual(py_crl_num, 42)
-        self.assertEqual(py_revs, [serial])
-
     def test_07_kex_partial_ca_fails_closed_and_single_crl_seq_suffix(self):
         """Phase 1 regressions:
         1) Passing `--ca-file` without `--cert-file` refuses fail-closed instead of bypassing PKI.
@@ -661,7 +690,10 @@ class TestAutomatedPostQuantumPki(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=str(REPO_ROOT),
         )
         try:
-            term_out, _ = term_proc.communicate(timeout=12)
+            # communicate() closes stdin, which requests an orderly exit.
+            # Keep the operator pipe open until revocation ends the session.
+            term_proc.wait(timeout=10)
+            term_out, _ = term_proc.communicate(timeout=2)
             elapsed = time.monotonic() - t_start
             self.assertEqual(term_proc.returncode, 0, term_out)
             self.assertIn("ATTESTATION_EVIDENCE_VALID", term_out)

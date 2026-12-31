@@ -13,14 +13,13 @@ Requirements: 2.1, 2.2, 2.3, 2.4, 2.5
 import asyncio
 import logging
 import traceback
-import json
-import os
+from session_shutdown import SessionShutdown
 from datetime import datetime
-from typing import Callable, Dict, Any, Optional, List
+from typing import Callable, Dict, Any, Optional
 from dataclasses import dataclass, asdict
 
 try:
-    from audit_logging_system import AuditLogger, AuditEventType, AuditSeverity
+    from audit_logging_system import AuditEventType, AuditSeverity
     AUDIT_AVAILABLE = True
 except ImportError:
     AUDIT_AVAILABLE = False
@@ -48,7 +47,7 @@ class ErrorContext:
         return data
 
 
-class SecurityErrorHandler:
+class SecurityErrorHandler(SessionShutdown):
     """
     Comprehensive error handler for security-critical operations.
     
@@ -75,16 +74,8 @@ class SecurityErrorHandler:
             'max_delay': 4.0    # Maximum delay in seconds
         }
         self.unsent_messages_dir = "unsent_messages"
-        self._ensure_unsent_messages_dir()
         
         logger.info("SecurityErrorHandler initialized")
-    
-    def _ensure_unsent_messages_dir(self):
-        """Ensure the unsent messages directory exists."""
-        try:
-            os.makedirs(self.unsent_messages_dir, exist_ok=True)
-        except Exception as e:
-            logger.error(f"Failed to create unsent messages directory: {e}")
     
     async def with_retry(self, operation: Callable, context: Dict[str, Any]) -> Any:
         """
@@ -247,256 +238,40 @@ class SecurityErrorHandler:
         
         print(f"   Check logs for detailed information")
     
-    async def handle_connection_loss(self, peer_id: str, session_context: Optional[Dict[str, Any]] = None) -> None:
-        """
-        Handle unexpected connection loss with cleanup and state preservation.
-        
-        This method:
-        - Detects connection loss in message handlers
-        - Preserves unsent messages to disk
-        - Cleans up session resources
-        - Updates UI with connection status
-        
-        Args:
-            peer_id: ID of the peer whose connection was lost
-            session_context: Optional session context dictionary
-            
-        Requirements: 2.3
-        """
-        logger.warning(f"Handling connection loss for peer {peer_id}")
-        
+    async def handle_connection_loss(self, peer_id: str, session_context=None) -> None:
+        """Audit the disconnect without making cleanup depend on the audit sink."""
         try:
-            # Log connection loss event
             if self.audit_logger and AUDIT_AVAILABLE:
-                details = {'peer_id': peer_id}
-                if session_context:
-                    details['last_activity'] = session_context.get('last_activity', datetime.now()).isoformat()
-                    details['message_count'] = session_context.get('message_count', 0)
-                
                 self.audit_logger.log_event(
-                    AuditEventType.CONNECTION_CLOSED,
-                    f"Connection lost with {peer_id}",
-                    AuditSeverity.MEDIUM,
-                    details
+                    AuditEventType.CONNECTION_CLOSED, "Connection lost",
+                    AuditSeverity.MEDIUM, {"peer_id": peer_id},
                 )
-            
-            # Preserve unsent messages if any
-            if session_context:
-                unsent_messages = session_context.get('unsent_messages', [])
-                if unsent_messages:
-                    await self._save_unsent_messages(peer_id, unsent_messages)
-                    logger.info(f"Preserved {len(unsent_messages)} unsent messages for {peer_id}")
-            
-            # Clean up session resources
-            await self._cleanup_session_resources(peer_id, session_context)
-            
-            # Update UI
-            print(f"\n[WARNING]  Connection lost with {peer_id}")
-            print(f"   Session has been terminated and resources cleaned up")
-            if session_context and session_context.get('unsent_messages'):
-                print(f"   {len(session_context['unsent_messages'])} unsent messages have been preserved")
-            
-        except Exception as e:
-            logger.error(f"Error handling connection loss for {peer_id}: {e}", exc_info=True)
-            self.log_and_notify(
-                e,
-                {
-                    'error_type': type(e).__name__,
-                    'error_message': str(e),
-                    'operation': 'handle_connection_loss',
-                    'peer_id': peer_id,
-                    'stack_trace': traceback.format_exc()
-                }
-            )
-    
-    async def _save_unsent_messages(self, peer_id: str, messages: List[Dict[str, Any]]) -> None:
-        """
-        Save unsent messages for later recovery.
-        
-        Default: In-memory only (P2P_PERSIST_QUEUE=false) to prevent forensic peer-graph
-        and message content leaks on disk.
-        When P2P_PERSIST_QUEUE=true, payload is AES-256-GCM encrypted before writing.
-        
-        Args:
-            peer_id: ID of the peer
-            messages: List of unsent message dictionaries
-        """
-        try:
-            # Sovereign / nuclear default: zero plaintext disk persistence of unsent queues
-            if os.environ.get('P2P_PERSIST_QUEUE', 'false').lower() != 'true':
-                logger.info(
-                    f"Unsent message disk persistence disabled by default (P2P_PERSIST_QUEUE=false) "
-                    f"for anti-forensic protection. {len(messages)} unsent messages retained in volatile memory only."
-                )
-                return
+        except Exception:
+            logger.error("Connection loss audit failed")
+        finally:
+            await self._finish_sessions([(peer_id, session_context)])
 
-            # When explicitly enabled, seal with AES-256-GCM authenticated encryption
-            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-            
-            queue_key = os.environ.get('P2P_QUEUE_KEY')
-            salt = secrets.token_bytes(32)
-            if queue_key:
-                # NIST SP 800-132 / CNSA 2.0 / OWASP: PBKDF2-HMAC-SHA512 with >=220,000 iterations + per-file random salt
-                iters = max(220000, int(os.environ.get('P2P_QUEUE_PBKDF2_ITERATIONS', '220000')))
-                key_bytes = hashlib.pbkdf2_hmac(
-                    'sha512',
-                    queue_key.encode('utf-8'),
-                    salt,
-                    iters,
-                    dklen=32
-                )
-            else:
-                if not hasattr(self, '_queue_seal_key'):
-                    self._queue_seal_key = secrets.token_bytes(32)
-                key_bytes = self._queue_seal_key
-
-            payload = json.dumps({
-                'peer_id': peer_id,
-                'timestamp': datetime.now().isoformat(),
-                'messages': messages
-            }).encode('utf-8')
-
-            aesgcm = AESGCM(key_bytes)
-            nonce = secrets.token_bytes(12)
-            ciphertext = aesgcm.encrypt(nonce, payload, b"SecureP2P::UnsentQueue::v2.0")
-
-            peer_hash = hashlib.sha384(peer_id.encode('utf-8')).hexdigest()[:32]
-            filename = os.path.join(
-                self.unsent_messages_dir,
-                f"{peer_hash}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.enc"
-            )
-
-            fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                os.write(fd, b"ENC_QUEUE_V2" + salt + nonce + ciphertext)
-            finally:
-                os.close(fd)
-            
-            logger.info(f"Saved {len(messages)} AES-256-GCM encrypted unsent messages to {filename}")
-            
-        except Exception as e:
-            logger.error(f"Failed to save unsent messages for {peer_id}: {e}")
-    
-    async def _cleanup_session_resources(self, peer_id: str, session_context: Optional[Dict[str, Any]]) -> None:
-        """
-        Clean up session resources including network connections and crypto state.
-        
-        Args:
-            peer_id: ID of the peer
-            session_context: Optional session context dictionary
-        """
-        try:
-            if not session_context:
-                logger.debug(f"No session context to clean up for {peer_id}")
-                return
-            
-            # Close network writer if present
-            writer = session_context.get('writer')
-            if writer:
-                try:
-                    writer.close()
-                    await writer.wait_closed()
-                    logger.debug(f"Closed network writer for {peer_id}")
-                except Exception as e:
-                    logger.warning(f"Error closing writer for {peer_id}: {e}")
-            
-            # Securely wipe DoubleRatchet state if present
-            double_ratchet = session_context.get('double_ratchet')
-            if double_ratchet and hasattr(double_ratchet, 'wipe'):
-                try:
-                    double_ratchet.wipe()
-                    logger.debug(f"Wiped DoubleRatchet state for {peer_id}")
-                except Exception as e:
-                    logger.warning(f"Error wiping DoubleRatchet for {peer_id}: {e}")
-            
-            logger.info(f"Cleaned up session resources for {peer_id}")
-            
-        except Exception as e:
-            logger.error(f"Error cleaning up session resources for {peer_id}: {e}")
-    
     async def graceful_shutdown(self, active_sessions: Dict[str, Dict[str, Any]]) -> None:
-        """
-        Perform graceful shutdown with state preservation.
-        
-        This method:
-        - Saves all unsent messages for all sessions
-        - Terminates all sessions securely
-        - Closes AuditLogger and flushes logs
-        - Displays shutdown completion message
-        
-        Args:
-            active_sessions: Dictionary of active session contexts keyed by peer_id
-            
-        Requirements: 2.4
-        """
-        logger.info("Initiating graceful shutdown...")
-        
+        """Report failures separately from attempted cleanup."""
         try:
-            # Log shutdown initiation
             if self.audit_logger and AUDIT_AVAILABLE:
                 self.audit_logger.log_event(
-                    AuditEventType.SYSTEM_SHUTDOWN,
-                    "Graceful shutdown initiated",
-                    AuditSeverity.INFO,
-                    {'active_sessions': len(active_sessions)}
+                    AuditEventType.SYSTEM_SHUTDOWN, "Graceful shutdown initiated",
+                    AuditSeverity.INFO, {"active_sessions": len(active_sessions)},
                 )
-            
-            print("\n[SHUTDOWN] Initiating graceful shutdown...")
-            print(f"   Active sessions: {len(active_sessions)}")
-            
-            # Save all unsent messages
-            total_unsent = 0
-            for peer_id, session_context in active_sessions.items():
-                unsent_messages = session_context.get('unsent_messages', [])
-                if unsent_messages:
-                    await self._save_unsent_messages(peer_id, unsent_messages)
-                    total_unsent += len(unsent_messages)
-            
-            if total_unsent > 0:
-                print(f"   [SAVED] Preserved {total_unsent} unsent messages")
-            
-            # Terminate all sessions securely
-            print(f"    Terminating {len(active_sessions)} sessions...")
-            for peer_id, session_context in list(active_sessions.items()):
-                try:
-                    await self._cleanup_session_resources(peer_id, session_context)
-                except Exception as e:
-                    logger.error(f"Error terminating session for {peer_id}: {e}")
-            
-            # Close AuditLogger and flush logs
-            if self.audit_logger and AUDIT_AVAILABLE:
-                try:
-                    if hasattr(self.audit_logger, 'flush_buffer'):
-                        self.audit_logger.flush_buffer()
-                    if hasattr(self.audit_logger, 'close'):
-                        self.audit_logger.close()
-                    print(f"   [AUDIT] Audit logs flushed and closed")
-                except Exception as e:
-                    logger.error(f"Error closing audit logger: {e}")
-            
-            # Log shutdown completion
-            logger.info("Graceful shutdown completed successfully")
-            
-            # Display completion message
-            print(f"\n Graceful shutdown complete")
-            print(f"   All sessions terminated securely")
-            print(f"   All logs flushed to disk")
-            if total_unsent > 0:
-                print(f"   Unsent messages preserved in: {self.unsent_messages_dir}/")
-            
-        except Exception as e:
-            logger.error(f"Error during graceful shutdown: {e}", exc_info=True)
-            self.log_and_notify(
-                e,
-                {
-                    'error_type': type(e).__name__,
-                    'error_message': str(e),
-                    'operation': 'graceful_shutdown',
-                    'peer_id': None,
-                    'stack_trace': traceback.format_exc()
-                }
-            )
-            print(f"\n[WARNING]  Shutdown completed with errors - check logs")
+        except Exception:
+            logger.error("Shutdown audit failed")
+        finally:
+            try:
+                await self._finish_sessions(list(active_sessions.items()))
+            finally:
+                for operation in ("flush_buffer", "close"):
+                    try:
+                        action = getattr(self.audit_logger, operation, None)
+                        if action is not None:
+                            action()
+                    except Exception:
+                        logger.error("Audit %s failed", operation)
 
 
 # Convenience function for creating error handler

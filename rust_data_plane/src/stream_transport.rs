@@ -214,13 +214,11 @@ pub async fn read_stream_frame<R: AsyncRead + Unpin>(
     max_len: usize,
 ) -> io::Result<Option<Vec<u8>>> {
     let mut hdr = [0u8; 2];
-    match reader.read_exact(&mut hdr).await {
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
-            return Ok(None);
-        }
-        Err(e) => return Err(e),
+    if reader.read(&mut hdr[..1]).await? == 0 {
+        return Ok(None);
     }
+    // EOF after the first header byte is truncation, not a clean close.
+    reader.read_exact(&mut hdr[1..]).await?;
     let len = u16::from_be_bytes(hdr) as usize;
     if len == 0 || len > max_len {
         return Err(io::Error::new(
@@ -697,6 +695,16 @@ pub async fn in_stream_kex_paced_responder_ref<S: AsyncRead + AsyncWrite + Unpin
 mod tests {
     use super::*;
     use crate::auth::Mldsa87SigningKey;
+
+    #[tokio::test]
+    async fn stream_eof_distinguishes_boundary_from_partial_frame() {
+        let mut empty: &[u8] = &[];
+        assert!(read_stream_frame(&mut empty, 8).await.unwrap().is_none());
+        for mut partial in [&[0u8][..], &[0u8, 2, 1][..]] {
+            let err = read_stream_frame(&mut partial, 8).await.unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        }
+    }
 
     #[tokio::test]
     async fn stream_framing_rejects_zero_and_oversize_fail_closed() {

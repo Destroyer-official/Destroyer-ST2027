@@ -446,9 +446,20 @@ class TestFormalVerificationAndLauncherHardening:
             "start_native_terminal_bravo.bat",
         ):
             content = (REPO_ROOT / bat_name).read_text(encoding="utf-8")
-            assert "--auth-sk-file" in content  # nosec: B101
-            assert "--peer-auth-pk-file" in content  # nosec: B101
-            assert "--require-mutual-auth" in content  # nosec: B101
+            assert "start_station.ps1" in content
+            assert "-DeveloperSoftware" not in content
+            assert "--auth-sk-file" not in content
+            assert "keygen" not in content and "cargo" not in content
+        launcher = (REPO_ROOT / "scripts/start_station.ps1").read_text(encoding="utf-8")
+        for flag in ("--production", "--zero-footprint", "--require-mutual-auth", "--auth-pkcs11-label",
+                     "--peer-auth-pk-file", "--auth-pk-file", "P2P_NATIVE_SHA384"):
+            assert flag in launcher
+        assert "debug" not in launcher
+        assert launcher.count("--auth-sk-file") == 1
+        developer, hardware = launcher.split("    if ($DeveloperSoftware) {", 1)[1].split("    } else {", 1)
+        assert "@('--developer-session','--auth-sk-file',$seed)" in developer
+        assert "--auth-sk-file" not in hardware
+        assert "@('--production','--auth-pkcs11-label',$label)" in hardware
 
     def test_witnessed_key_ceremony_output_dir_isolates_compliance_reports(self, tmp_path):
         import json
@@ -482,8 +493,13 @@ class TestFormalVerificationAndLauncherHardening:
         assert rc == 0  # nosec: B101
         assert receipt_path.exists()  # nosec: B101
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-        expected_rust = len(list((REPO_ROOT / "rust_data_plane" / "src").glob("*.rs")))
-        assert f"({expected_rust} pure Rust modules)" in receipt["full_source_scope_description"]  # nosec: B101
+        inventory = receipt["critical_modules_manifest"]
+        assert receipt["full_source_inventory_version"] == 2
+        assert receipt["full_source_file_count"] >= len(inventory)
+        for crate in ("rust_data_plane", "tor_transport"):
+            for path in (REPO_ROOT / crate / "src").rglob("*.rs"):
+                assert inventory[path.relative_to(REPO_ROOT).as_posix()]["matched"] is True
+        assert receipt["receipt_signature_status"] in ("unsigned", "verified")
         assert receipt["sbom_status"]["cyclonedx_mldsa87_signature_verified"] is True  # nosec: B101
         assert receipt["sbom_status"]["spdx_mldsa87_signature_verified"] is True  # nosec: B101
         after = {p.name: p.stat().st_mtime_ns for p in comp_dir.iterdir()} if comp_dir.exists() else {}

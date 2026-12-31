@@ -11,6 +11,7 @@ software emulation from physical hardware attestation.
 Binds strictly to localhost (127.0.0.1).
 """
 
+import logging
 import sys
 import os
 import json
@@ -737,14 +738,14 @@ class TacticalWebHandler(SimpleHTTPRequestHandler):
                 der = self.connection.getpeercert(binary_form=True)
                 if der:
                     return parse_and_validate_cac_piv_cert(der, trusted_ca_cert=trusted_ca)
-        except Exception as exc:
-            log.error(f"Client CAC/PIV peer certificate inspection failed: {exc}")
+        except Exception:
+            logging.getLogger(__name__).error("Client certificate inspection failed")
             return {
                 "valid": False,
                 "edipi": "CERT_VALIDATION_ERROR",
                 "piv_auth": False,
                 "has_digital_signature": False,
-                "error": str(exc),
+                "error": "Client certificate inspection failed",
             }
         return {
             "valid": True if not _is_production() else False,

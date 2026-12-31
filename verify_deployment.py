@@ -17,6 +17,7 @@ SYSTEM INTEGRATION:
             non-zero exit status and halts deployment sequencing.
 """
 
+import argparse
 import os
 import sys
 import importlib
@@ -1086,12 +1087,17 @@ class DeploymentVerifier:
         check_results = {}
         for check_name, check_func in checks:
             try:
-                check_results[check_name] = check_func()
-            except Exception as e:
+                start = len(self.results)
+                check_results[check_name] = check_func() is True
+                if not check_results[check_name] and not any(
+                    r.status == VerificationStatus.FAIL for r in self.results[start:]
+                ):
+                    self._add_result(check_name, VerificationStatus.FAIL, "Required check did not pass")
+            except Exception:
                 self._add_result(
                     check_name,
                     VerificationStatus.FAIL,
-                    f"Check failed with error: {str(e)[:100]}"
+                    "Required check could not complete"
                 )
                 check_results[check_name] = False
         
@@ -1106,7 +1112,7 @@ class DeploymentVerifier:
             "SKIP": sum(1 for r in self.results if r.status == VerificationStatus.SKIP),
         }
         
-        all_passed = summary["FAIL"] == 0
+        all_passed = summary["FAIL"] == 0 and all(check_results.values())
         
         # Generate recommendations
         recommendations = []
@@ -1120,7 +1126,7 @@ class DeploymentVerifier:
         elif summary["WARN"] > 0:
             overall_text = "LAB / EVALUATION ADVISORY ONLY (WARNINGS PRESENT - NOT PRODUCTION READY)"
         else:
-            overall_text = "READY FOR DEPLOYMENT"
+            overall_text = "LOCAL VERIFICATION COMPLETE. RELEASE AUTHORIZATION IS SEPARATE."
 
         # Print summary
         print("\n" + "=" * 60)
@@ -1152,10 +1158,24 @@ class DeploymentVerifier:
         )
 
 
-def main():
+def main(argv=None):
     """Main entry point for verification script"""
+    parser = argparse.ArgumentParser(description="Verify the local deployment prerequisites")
+    parser.add_argument("--production", action="store_true", help="require production acceptance evidence")
+    args = parser.parse_args(argv)
+    if args.production:
+        os.environ.update(P2P_PRODUCTION="1")
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    from production_gate import is_ts_mode
+    strict = is_ts_mode()
+    if strict:
+        from scripts.deploy_production import ProductionDeployer
+        if not ProductionDeployer(check_only=True).check_acceptance():
+            return 1
     verifier = DeploymentVerifier()
     report = verifier.run_all_verifications()
+    passed = report.all_passed and not (strict and report.summary["SKIP"])
     
     # Save baseline to file
     import json
@@ -1165,7 +1185,8 @@ def main():
     with open(baseline_file, 'w', encoding='utf-8') as f:
         json.dump({
             "timestamp": report.timestamp.isoformat(),
-            "all_passed": report.all_passed,
+            "all_passed": passed,
+            "release_authorized": False,
             "summary": report.summary,
             "baseline": verifier.baseline_data,
             "recommendations": report.recommendations
@@ -1173,7 +1194,7 @@ def main():
     
     print(f"\nBaseline saved to: {baseline_file}")
     
-    return 0 if report.all_passed else 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

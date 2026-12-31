@@ -302,7 +302,7 @@ class DependencySecurityVerifier:
             
             # Check cache first
             cache_key = f"{name}:{path}:{verification_level.value}"
-            if cache_key in self.verification_cache:
+            if verification_level != VerificationLevel.CRITICAL and cache_key in self.verification_cache:
                 cached_result, cached_time = self.verification_cache[cache_key]
                 if time.time() - cached_time < self.cache_timeout:
                     logger.debug(f"Using cached verification result for {name}")
@@ -322,7 +322,7 @@ class DependencySecurityVerifier:
                 verification_passed = False
             
             # Cache result
-            if self.security_policies.get("cache_verification_results", True):
+            if verification_level != VerificationLevel.CRITICAL and self.security_policies.get("cache_verification_results", True):
                 self.verification_cache[cache_key] = (verification_passed, time.time())
             
             # Update dependency info

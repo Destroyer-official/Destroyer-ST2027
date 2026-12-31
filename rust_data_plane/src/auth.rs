@@ -1,9 +1,8 @@
 //! Native ML-DSA-87 authentication (FIPS 204, CNSA 2.0) and PKCS#11 Hardware Key Custody.
 //!
-//! Zero-Disk Key Containment:
-//! Private keys never touch disk files in operational environments. Hardware
-//! custody supports physical YubiKey 5 FIPS, Thales Luna PCIe HSM, and Nitrokey HSM
-//! tokens natively via PKCS#11 (cryptoki) without Python wrappers or disk caches.
+//! Native production signing requires a pinned driver, hardware ML-DSA
+//! capabilities and positive key custody attributes. Driver names alone
+//! do not establish support or device validation.
 //! Upstream pure-Rust `ml-dsa` crate (FIPS 204 final) is used for in-memory
 //! operations with verified zeroizing Drop.
 
@@ -12,10 +11,12 @@ use std::path::PathBuf;
 use cryptoki::context::{CInitializeArgs, CInitializeFlags, Pkcs11};
 use cryptoki::mechanism::dsa::{HedgeType, SignAdditionalContext};
 use cryptoki::mechanism::eddsa::{EddsaParams, EddsaSignatureScheme};
-use cryptoki::mechanism::Mechanism;
+use cryptoki::mechanism::{Mechanism, MechanismType};
+use cryptoki::object::MlDsaParameterSetType;
 use cryptoki::object::{Attribute, AttributeType, KeyType, ObjectClass, ObjectHandle};
 use cryptoki::session::{Session, UserType};
 use cryptoki::types::AuthPin;
+use zeroize::Zeroizing;
 
 use ml_dsa::{
     EncodedSignature, EncodedVerifyingKey, Generate, KeyExport, Keypair, MlDsa87, Signature,
@@ -235,7 +236,8 @@ impl HsmDeviceType {
                             paths.push(PathBuf::from(lib_env));
                         }
                         if let Some(root_env) = std::env::var_os("SOFTHSM2_ROOT") {
-                            paths.push(PathBuf::from(root_env).join("lib").join("softhsm2-x64.dll"));
+                            paths
+                                .push(PathBuf::from(root_env).join("lib").join("softhsm2-x64.dll"));
                         }
                         push_under_program_dirs(&mut paths, r"SoftHSM2\lib\softhsm2-x64.dll");
                         if let Some(sys_drive) = std::env::var_os("SystemDrive") {
@@ -270,13 +272,12 @@ impl HsmDeviceType {
 }
 
 /// Configuration for establishing a hardware silicon custody session.
-#[derive(Debug, Clone)]
 pub struct HsmConfig {
     pub device_type: HsmDeviceType,
     pub module_path: Option<PathBuf>,
     pub slot_index: Option<usize>,
     pub token_label: Option<String>,
-    pub pin: Option<String>,
+    pub pin: Option<Zeroizing<String>>,
     pub key_label: Option<String>,
     pub key_id: Option<Vec<u8>>,
 }
@@ -295,39 +296,70 @@ impl Default for HsmConfig {
     }
 }
 
+fn parse_key_id(hex: &str) -> Result<Vec<u8>, HsmError> {
+    let hex = hex.trim();
+    if hex.is_empty() || !hex.len().is_multiple_of(2) || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(HsmError::HardwareRefusal("Invalid P2P_HSM_KEY_ID".into()));
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| {
+            u8::from_str_radix(&hex[i..i + 2], 16)
+                .map_err(|_| HsmError::HardwareRefusal("Invalid P2P_HSM_KEY_ID".into()))
+        })
+        .collect()
+}
+
 impl HsmConfig {
-    /// Load HSM configuration from environment variables.
-    pub fn from_env() -> Self {
-        let module_path = std::env::var("P2P_PKCS11_MODULE").ok().map(PathBuf::from);
-        let device_type = match std::env::var("P2P_HSM_TYPE")
+    /// Invalid selectors must never turn into first-slot or first-key selection.
+    pub fn from_env() -> Result<Self, HsmError> {
+        fn setting(name: &str) -> Result<Option<String>, HsmError> {
+            match std::env::var(name) {
+                Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+                Err(std::env::VarError::NotPresent) => Ok(None),
+                _ => Err(HsmError::HardwareRefusal(format!("Invalid {name}"))),
+            }
+        }
+        let module_path = setting("P2P_PKCS11_MODULE")?.map(PathBuf::from);
+        let device_type = match setting("P2P_HSM_TYPE")?
             .unwrap_or_default()
-            .to_lowercase()
+            .to_ascii_lowercase()
             .as_str()
         {
             "luna" | "thales" => HsmDeviceType::ThalesLunaPcie,
             "nitrokey" | "smartcard-hsm" => HsmDeviceType::NitrokeyHsm,
-            "generic" | "softhsm" => HsmDeviceType::GenericPkcs11,
-            _ => HsmDeviceType::YubiKey5Fips,
+            "generic" => HsmDeviceType::GenericPkcs11,
+            "softhsm" if !crate::policy::is_production_env() => HsmDeviceType::GenericPkcs11,
+            "" | "yubikey" | "yubikey5" | "yubikey5fips" => HsmDeviceType::YubiKey5Fips,
+            _ => return Err(HsmError::HardwareRefusal("Unsupported P2P_HSM_TYPE".into())),
         };
-        let slot_index = std::env::var("P2P_HSM_SLOT")
-            .ok()
-            .and_then(|s| s.parse().ok());
-        let token_label = std::env::var("P2P_HSM_TOKEN_LABEL").ok();
-        let pin = std::env::var("P2P_HSM_PIN").ok();
-        let key_label = std::env::var("P2P_HSM_KEY_LABEL").ok();
-        let key_id = std::env::var("P2P_HSM_KEY_ID").ok().and_then(|h| {
-            let h = h.trim();
-            if h.len() % 2 == 0 {
-                (0..h.len())
-                    .step_by(2)
-                    .map(|i| u8::from_str_radix(&h[i..i + 2], 16).ok())
-                    .collect()
-            } else {
-                None
-            }
-        });
-
-        Self {
+        let slot_index = setting("P2P_HSM_SLOT")?
+            .map(|s| s.parse())
+            .transpose()
+            .map_err(|_| HsmError::HardwareRefusal("Invalid P2P_HSM_SLOT".into()))?;
+        let token_label = setting("P2P_HSM_TOKEN_LABEL")?;
+        let key_label = setting("P2P_HSM_KEY_LABEL")?;
+        let key_id = setting("P2P_HSM_KEY_ID")?
+            .as_deref()
+            .map(parse_key_id)
+            .transpose()?;
+        let pin_file = setting("P2P_HSM_PIN_FILE")?;
+        if std::env::var_os("P2P_HSM_PIN").is_some()
+            && (crate::policy::is_production_env() || pin_file.is_some())
+        {
+            return Err(HsmError::HardwareRefusal(
+                "Remove P2P_HSM_PIN and use P2P_HSM_PIN_FILE".into(),
+            ));
+        }
+        let pin =
+            match pin_file {
+                Some(path) => Some(crate::keystore::read_secret_text_file(&path, 256).map_err(
+                    |_| HsmError::HardwareRefusal("PIN file custody check failed".into()),
+                )?),
+                None => setting("P2P_HSM_PIN")?.map(Zeroizing::new),
+            };
+        Ok(Self {
             device_type,
             module_path,
             slot_index,
@@ -335,7 +367,7 @@ impl HsmConfig {
             pin,
             key_label,
             key_id,
-        }
+        })
     }
 
     /// Resolve effective driver library path.
@@ -350,15 +382,12 @@ impl HsmConfig {
             p.clone()
         } else {
             let candidates = self.device_type.default_driver_paths();
-            candidates
-                .into_iter()
-                .find(|p| p.exists())
-                .ok_or_else(|| {
-                    HsmError::DeviceNotFound(format!(
-                        "No PKCS#11 driver found for device type {:?}. Set P2P_PKCS11_MODULE.",
-                        self.device_type
-                    ))
-                })?
+            candidates.into_iter().find(|p| p.exists()).ok_or_else(|| {
+                HsmError::DeviceNotFound(format!(
+                    "No PKCS#11 driver found for device type {:?}. Set P2P_PKCS11_MODULE.",
+                    self.device_type
+                ))
+            })?
         };
 
         validate_pkcs11_module_path(&candidate)?;
@@ -368,7 +397,10 @@ impl HsmConfig {
 
 fn validate_pkcs11_module_path(path: &std::path::Path) -> Result<(), HsmError> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| {
-        HsmError::DeviceNotFound(format!("Cannot stat PKCS#11 module {}: {e}", path.display()))
+        HsmError::DeviceNotFound(format!(
+            "Cannot stat PKCS#11 module {}: {e}",
+            path.display()
+        ))
     })?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(HsmError::HardwareRefusal(format!(
@@ -413,7 +445,16 @@ fn validate_pkcs11_module_path(path: &std::path::Path) -> Result<(), HsmError> {
             }
         }
     }
-    if let Ok(pin_raw) = std::env::var("P2P_PKCS11_SHA384") {
+    let pin_raw = match std::env::var("P2P_PKCS11_SHA384") {
+        Ok(pin) => pin,
+        Err(std::env::VarError::NotPresent) if !crate::policy::is_production_env() => return Ok(()),
+        _ => {
+            return Err(HsmError::HardwareRefusal(
+                "P2P_PKCS11_SHA384 pin required".into(),
+            ))
+        }
+    };
+    {
         let pin = pin_raw.trim();
         if pin.len() != 96 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(HsmError::HardwareRefusal(
@@ -425,11 +466,19 @@ fn validate_pkcs11_module_path(path: &std::path::Path) -> Result<(), HsmError> {
             *dst = u8::from_str_radix(&pin[i * 2..i * 2 + 2], 16)
                 .map_err(|_| HsmError::HardwareRefusal("Invalid P2P_PKCS11_SHA384 hex".into()))?;
         }
-        let bytes = std::fs::read(path).map_err(|e| {
-            HsmError::DeviceNotFound(format!("Cannot read PKCS#11 module {}: {e}", path.display()))
-        })?;
         use sha2::{Digest, Sha384};
-        let actual = Sha384::digest(&bytes);
+        let mut module = std::fs::File::open(path)?;
+        let mut hasher = Sha384::new();
+        use std::io::Read;
+        let mut buf = [0u8; 16384];
+        loop {
+            let n = module.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        let actual = hasher.finalize();
         if !ct_eq(actual.as_slice(), &expected) {
             return Err(HsmError::HardwareRefusal(format!(
                 "PKCS#11 module {} failed P2P_PKCS11_SHA384 integrity pin",
@@ -438,6 +487,15 @@ fn validate_pkcs11_module_path(path: &std::path::Path) -> Result<(), HsmError> {
         }
     }
     Ok(())
+}
+
+fn select_key<T>(mut matches: Vec<T>, strict: bool) -> Result<T, HsmError> {
+    if matches.is_empty() || (strict && matches.len() != 1) {
+        return Err(HsmError::KeyNotFound(
+            "Missing or ambiguous token key".into(),
+        ));
+    }
+    Ok(matches.swap_remove(0))
 }
 
 /// An authenticated session bound to a physical hardware security token.
@@ -463,51 +521,60 @@ impl HsmSession {
             ));
         }
 
-        let (target_slot, actual_slot_index) = if let Some(idx) = config.slot_index {
-            let s = *slots
-                .get(idx)
-                .ok_or_else(|| HsmError::SlotNotFound(format!("Slot index {idx} out of range")))?;
-            (s, idx)
-        } else if let Some(ref label) = config.token_label {
-            let mut found = None;
-            for (idx, &s) in slots.iter().enumerate() {
-                if let Ok(info) = pkcs11.get_token_info(s) {
-                    if info.label().trim() == label.trim() {
-                        found = Some((s, idx));
-                        break;
-                    }
-                }
+        let strict = crate::policy::is_production_env();
+        let mut candidates = Vec::new();
+        for (index, slot) in slots.into_iter().enumerate() {
+            if config.slot_index.is_some_and(|wanted| wanted != index) {
+                continue;
             }
-            found.ok_or_else(|| {
-                HsmError::SlotNotFound(format!("Token with label '{label}' not found"))
-            })?
-        } else {
-            (slots[0], 0)
+            let info = pkcs11.get_token_info(slot)?;
+            if config
+                .token_label
+                .as_ref()
+                .is_some_and(|label| info.label().trim() != label.trim())
+            {
+                continue;
+            }
+            candidates.push((slot, index, info));
+            if !strict {
+                break;
+            }
+        }
+        let [(target_slot, actual_slot_index, ti)] = candidates.as_slice() else {
+            return Err(HsmError::SlotNotFound(
+                "Expected exactly one matching token".into(),
+            ));
         };
-
+        let (target_slot, actual_slot_index) = (*target_slot, *actual_slot_index);
+        // Complete device checks before handing a credential to the driver.
+        reject_software_token_when(strict, ti.manufacturer_id(), ti.model(), ti.label())?;
+        if strict {
+            let slot = pkcs11.get_slot_info(target_slot)?;
+            let mech = pkcs11.get_mechanism_info(target_slot, MechanismType::ML_DSA)?;
+            if !slot.hardware_slot()
+                || !mech.hardware()
+                || !mech.sign()
+                || !ti.token_initialized()
+                || ti.error_state()
+                || ti.serial_number().trim().is_empty()
+                || ti.user_pin_locked()
+                || ti.user_pin_final_try()
+                || ti.user_pin_to_be_changed()
+            {
+                return Err(HsmError::HardwareRefusal(
+                    "Hardware ML-DSA signing or token status unconfirmed".into(),
+                ));
+            }
+        }
+        let detected_type =
+            HsmDeviceType::from_token_info(ti.manufacturer_id(), ti.model(), ti.label());
+        let token_serial = Some(ti.serial_number().trim().to_string());
         let session = pkcs11.open_ro_session(target_slot)?;
         if let Some(ref pin) = config.pin {
             session
-                .login(UserType::User, Some(&AuthPin::from(pin.clone())))
+                .login(UserType::User, Some(&AuthPin::from(pin.to_string())))
                 .map_err(|_| HsmError::InvalidPin)?;
         }
-
-        let token_info = pkcs11.get_token_info(target_slot).ok();
-        if let Some(ref ti) = token_info {
-            reject_software_token_when(
-                crate::policy::is_production_env(),
-                ti.manufacturer_id(),
-                ti.model(),
-                ti.label(),
-            )?;
-        }
-        let detected_type = token_info
-            .as_ref()
-            .map(|ti| HsmDeviceType::from_token_info(ti.manufacturer_id(), ti.model(), ti.label()))
-            .unwrap_or(config.device_type);
-        let token_serial = token_info
-            .as_ref()
-            .map(|ti| ti.serial_number().trim().to_string());
 
         Ok(Self {
             _pkcs11: pkcs11,
@@ -552,12 +619,10 @@ impl HsmSession {
             template.push(Attribute::Id(i.to_vec()));
         }
 
-        let objects = self.session.find_objects(&template)?;
-        objects.into_iter().next().ok_or_else(|| {
-            HsmError::KeyNotFound(format!(
-                "Private key object not found on token (label={label:?}, id={id:?})"
-            ))
-        })
+        select_key(
+            self.session.find_objects(&template)?,
+            crate::policy::is_production_env(),
+        )
     }
 
     /// Locate public key object handle by optional label or ID.
@@ -574,12 +639,10 @@ impl HsmSession {
             template.push(Attribute::Id(i.to_vec()));
         }
 
-        let objects = self.session.find_objects(&template)?;
-        objects.into_iter().next().ok_or_else(|| {
-            HsmError::KeyNotFound(format!(
-                "Public key object not found on token (label={label:?}, id={id:?})"
-            ))
-        })
+        select_key(
+            self.session.find_objects(&template)?,
+            crate::policy::is_production_env(),
+        )
     }
 
     /// Read public key raw bytes from hardware object handle.
@@ -646,6 +709,37 @@ fn reject_software_token_when(
     Ok(())
 }
 
+fn required_signing_attributes() -> [Attribute; 10] {
+    [
+        Attribute::KeyType(KeyType::ML_DSA),
+        Attribute::ParameterSet(MlDsaParameterSetType::ML_DSA_87.into()),
+        Attribute::Token(true),
+        Attribute::Private(true),
+        Attribute::Sign(true),
+        Attribute::Local(true),
+        Attribute::Sensitive(true),
+        Attribute::AlwaysSensitive(true),
+        Attribute::Extractable(false),
+        Attribute::NeverExtractable(true),
+    ]
+}
+
+fn validate_signing_attributes(attrs: &[Attribute]) -> Result<(), HsmError> {
+    let required = required_signing_attributes();
+    if attrs.len() != required.len() || !required.iter().all(|attr| attrs.contains(attr)) {
+        return Err(HsmError::HardwareRefusal(
+            "ML-DSA-87 key origin, signing permission or non-extractable custody unconfirmed"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_signing_key(session: &Session, key: ObjectHandle) -> Result<(), HsmError> {
+    let types = required_signing_attributes().map(|attr| attr.attribute_type());
+    validate_signing_attributes(&session.get_attributes(key, &types)?)
+}
+
 /// Native PKCS#11 hardware signature generation inside HSM / secure element silicon.
 ///
 /// Private key material never leaves hardware containment. Enforces CNSA 2.0
@@ -656,6 +750,19 @@ pub fn sign_with_hsm(
     key_handle: ObjectHandle,
     digest: &[u8],
 ) -> Result<Vec<u8>, HsmError> {
+    if crate::policy::is_production_env() {
+        // Enforce custody at use, including direct callers outside AuthSigner.
+        check_signing_key(session, key_handle)?;
+        let mechanism = Mechanism::MlDsa(SignAdditionalContext::new(HedgeType::Preferred, None));
+        let sig = session.sign(&mechanism, key_handle, digest)?;
+        if sig.len() != MLDSA87_SIG {
+            return Err(HsmError::HardwareRefusal(
+                "Invalid ML-DSA-87 signature size".into(),
+            ));
+        }
+        return Ok(sig);
+    }
+    // Lab-only compatibility probes.
     // 1. Check KeyType attribute if obtainable from token
     let attrs = session.get_attributes(key_handle, &[AttributeType::KeyType]);
     let mut key_type = None;
@@ -762,7 +869,7 @@ impl Mldsa87SigningKey {
     /// Sign `domain || message`. Domain MUST be a role-separated constant
     /// from `crate::policy` (prevents cross-role reflection).
     pub fn sign(&self, domain: &[u8], message: &[u8]) -> Vec<u8> {
-        let mut m = Vec::with_capacity(domain.len() + message.len());
+        let mut m = Zeroizing::new(Vec::with_capacity(domain.len() + message.len()));
         m.extend_from_slice(domain);
         m.extend_from_slice(message);
         let sig: Signature<MlDsa87> = self.inner.sign(&m);
@@ -786,6 +893,18 @@ pub enum AuthSigner {
     },
 }
 
+// Release a signature only after verification against the selected public key
+// and the exact wire transcript. A faulty provider never triggers a retry.
+fn verified_signature(
+    public: &[u8],
+    domain: &[u8],
+    message: &[u8],
+    signature: Vec<u8>,
+) -> Result<Vec<u8>, CoreError> {
+    Mldsa87VerifyingKey::from_bytes(public)?.verify(domain, message, &signature)?;
+    Ok(signature)
+}
+
 impl AuthSigner {
     /// Open a hardware-resident signing key inside a PKCS#11 token / HSM.
     /// Rejects extractable private keys (`CKA_EXTRACTABLE = true`) in production.
@@ -794,54 +913,37 @@ impl AuthSigner {
         id_bytes: Option<&[u8]>,
         pub_override: Option<Vec<u8>>,
     ) -> Result<Self, HsmError> {
-        let mut cfg = HsmConfig::from_env();
+        if crate::policy::is_production_env()
+            && pub_override
+                .as_ref()
+                .is_none_or(|key| key.len() != MLDSA87_PK)
+        {
+            return Err(HsmError::HardwareRefusal(
+                "Production requires an enrolled ML-DSA-87 public key".into(),
+            ));
+        }
+        let mut cfg = HsmConfig::from_env()?;
         if let Some(l) = label {
             cfg.key_label = Some(l.to_string());
         }
         if let Some(i) = id_bytes {
             cfg.key_id = Some(i.to_vec());
         }
-        let eff_label = cfg.key_label.clone();
-        let eff_id = cfg.key_id.clone();
-
+        let eff_label = cfg.key_label.as_deref();
+        let eff_id = cfg.key_id.as_deref();
+        if eff_label.is_some_and(|l| l.trim().is_empty()) || eff_id.is_some_and(<[u8]>::is_empty) {
+            return Err(HsmError::KeyNotFound("Empty key selector".into()));
+        }
         let session = HsmSession::open(&cfg)?;
-        let priv_handle = session.find_private_key(eff_label.as_deref(), eff_id.as_deref())?;
-
-        // FIPS 140-3 IG enforcement: verify CKA_EXTRACTABLE == false on production tokens (fail closed)
+        let priv_handle = session.find_private_key(eff_label, eff_id)?;
         if crate::policy::is_production_env() {
-            let attrs = session
-                .session()
-                .get_attributes(priv_handle, &[AttributeType::Extractable])
-                .map_err(|e| {
-                    HsmError::HardwareRefusal(format!(
-                        "Cannot query CKA_EXTRACTABLE attribute in production mode: {e}"
-                    ))
-                })?;
-            let mut non_extractable_confirmed = false;
-            for attr in attrs {
-                match attr {
-                    Attribute::Extractable(true) => {
-                        return Err(HsmError::HardwareRefusal(
-                            "Token key has CKA_EXTRACTABLE=true; production requires non-extractable silicon custody".into(),
-                        ));
-                    }
-                    Attribute::Extractable(false) => {
-                        non_extractable_confirmed = true;
-                    }
-                    _ => {}
-                }
-            }
-            if !non_extractable_confirmed {
-                return Err(HsmError::HardwareRefusal(
-                    "Token did not confirm CKA_EXTRACTABLE=false; production refuses unverified key custody".into(),
-                ));
-            }
+            check_signing_key(session.session(), priv_handle)?;
         }
 
         let pub_bytes = if let Some(pb) = pub_override {
             pb
         } else {
-            let pub_handle = session.find_public_key(eff_label.as_deref(), eff_id.as_deref())?;
+            let pub_handle = session.find_public_key(eff_label, eff_id)?;
             session.get_public_key_bytes(pub_handle)?
         };
         if pub_bytes.len() != MLDSA87_PK {
@@ -860,21 +962,22 @@ impl AuthSigner {
     }
 
     pub fn sign(&self, domain: &[u8], message: &[u8]) -> Result<Vec<u8>, CoreError> {
-        match self {
-            Self::SoftwareOrTpmUnsealed(sk) => Ok(sk.sign(domain, message)),
+        let signature = match self {
+            Self::SoftwareOrTpmUnsealed(sk) => sk.sign(domain, message),
             Self::Pkcs11 {
                 session,
                 priv_handle,
                 ..
             } => {
-                let mut m = Vec::with_capacity(domain.len() + message.len());
+                let mut m = Zeroizing::new(Vec::with_capacity(domain.len() + message.len()));
                 m.extend_from_slice(domain);
                 m.extend_from_slice(message);
                 session
                     .sign(*priv_handle, &m)
-                    .map_err(|_| CoreError::BadSignature)
+                    .map_err(|_| CoreError::BadSignature)?
             }
-        }
+        };
+        verified_signature(&self.verifying_bytes(), domain, message, signature)
     }
 
     pub fn verifying_bytes(&self) -> Vec<u8> {
@@ -932,7 +1035,7 @@ impl Mldsa87VerifyingKey {
         let arr: [u8; MLDSA87_SIG] = sig_bytes.try_into().map_err(|_| CoreError::Malformed)?;
         let enc: EncodedSignature<MlDsa87> = arr.into();
         let sig = Signature::<MlDsa87>::decode(&enc).ok_or(CoreError::Malformed)?;
-        let mut m = Vec::with_capacity(domain.len() + message.len());
+        let mut m = Zeroizing::new(Vec::with_capacity(domain.len() + message.len()));
         m.extend_from_slice(domain);
         m.extend_from_slice(message);
         self.inner
@@ -1029,7 +1132,7 @@ impl SlhDsa256sSigningKey {
     pub fn sign(&self, domain: &[u8], message: &[u8]) -> Result<Vec<u8>, CoreError> {
         let mut opt_rand = [0u8; 32];
         getrandom::fill(&mut opt_rand).map_err(|_| CoreError::OsRandom)?;
-        let mut m = Vec::with_capacity(domain.len() + message.len());
+        let mut m = Zeroizing::new(Vec::with_capacity(domain.len() + message.len()));
         m.extend_from_slice(domain);
         m.extend_from_slice(message);
         let sig = self
@@ -1072,7 +1175,7 @@ impl SlhDsa256sVerifyingKey {
         }
         let sig = slh_dsa::Signature::<slh_dsa::Sha2_256s>::try_from(sig_bytes)
             .map_err(|_| CoreError::Malformed)?;
-        let mut m = Vec::with_capacity(domain.len() + message.len());
+        let mut m = Zeroizing::new(Vec::with_capacity(domain.len() + message.len()));
         m.extend_from_slice(domain);
         m.extend_from_slice(message);
         self.inner
@@ -1127,6 +1230,75 @@ mod tests {
         other[0] = other[0].wrapping_add(1);
         // NOTE: re-parsed key still compares against the ORIGINAL pin only.
         assert!(!vk2.ct_pin_eq(&other));
+    }
+
+    #[test]
+    fn require_positive_key_custody_evidence() {
+        let mut attrs = required_signing_attributes().to_vec();
+        attrs.reverse();
+        validate_signing_attributes(&attrs).unwrap();
+        for i in 0..attrs.len() {
+            let mut partial = attrs.clone();
+            partial.remove(i);
+            assert!(validate_signing_attributes(&partial).is_err());
+        }
+        for invalid in [
+            Attribute::KeyType(KeyType::RSA),
+            Attribute::ParameterSet(MlDsaParameterSetType::ML_DSA_65.into()),
+            Attribute::Sensitive(false),
+            Attribute::AlwaysSensitive(false),
+            Attribute::Extractable(true),
+            Attribute::NeverExtractable(false),
+            Attribute::Private(false),
+            Attribute::Sign(false),
+            Attribute::Local(false),
+            Attribute::Token(false),
+        ] {
+            let mut altered = attrs.clone();
+            let index = altered
+                .iter()
+                .position(|a| a.attribute_type() == invalid.attribute_type())
+                .unwrap();
+            altered[index] = invalid;
+            assert!(validate_signing_attributes(&altered).is_err());
+        }
+        attrs.push(Attribute::Extractable(true));
+        assert!(validate_signing_attributes(&attrs).is_err());
+    }
+
+    #[test]
+    fn invalid_or_ambiguous_key_selection_is_refused() {
+        for bad in ["", " ", "a", "gg", "aé1"] {
+            assert!(parse_key_id(bad).is_err());
+        }
+        assert_eq!(parse_key_id("00aF").unwrap(), [0, 175]);
+        assert!(select_key(Vec::<u8>::new(), true).is_err());
+        assert!(select_key(vec![1, 2], true).is_err());
+        assert_eq!(select_key(vec![1], true).unwrap(), 1);
+        assert_eq!(select_key(vec![1, 2], false).unwrap(), 1);
+    }
+
+    #[test]
+    fn release_only_verified_signatures() {
+        let (sk, vk) = Mldsa87SigningKey::from_seed(&[7; 32]);
+        let (_, other) = Mldsa87SigningKey::from_seed(&[8; 32]);
+        let signer = AuthSigner::SoftwareOrTpmUnsealed(sk);
+        let sig = signer.sign(b"test", b"challenge").unwrap();
+        vk.verify(b"test", b"challenge", &sig).unwrap();
+        for (pk, domain, message) in [
+            (other.to_bytes(), "test", "challenge"),
+            (vk.to_bytes(), "other", "challenge"),
+            (vk.to_bytes(), "test", "changed"),
+        ] {
+            assert!(
+                verified_signature(&pk, domain.as_bytes(), message.as_bytes(), sig.clone())
+                    .is_err()
+            );
+        }
+        let mut damaged = sig;
+        damaged[1] ^= 1;
+        assert!(verified_signature(&vk.to_bytes(), b"test", b"challenge", damaged).is_err());
+        assert!(verified_signature(&vk.to_bytes(), b"test", b"challenge", vec![]).is_err());
     }
 
     #[test]
@@ -1227,8 +1399,14 @@ mod tests {
         vk.verify(domain, msg, &sig).expect("SLH-DSA verify");
 
         // Wrong domain or tampered msg rejected
-        assert_eq!(vk.verify(b"WRONG", msg, &sig).unwrap_err(), CoreError::BadSignature);
-        assert_eq!(vk.verify(domain, b"tampered", &sig).unwrap_err(), CoreError::BadSignature);
+        assert_eq!(
+            vk.verify(b"WRONG", msg, &sig).unwrap_err(),
+            CoreError::BadSignature
+        );
+        assert_eq!(
+            vk.verify(domain, b"tampered", &sig).unwrap_err(),
+            CoreError::BadSignature
+        );
 
         // Reload key from raw bytes
         let sk2 = SlhDsa256sSigningKey::from_bytes(&sk.to_bytes()).expect("reparse");

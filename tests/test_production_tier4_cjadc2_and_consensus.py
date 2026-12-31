@@ -355,6 +355,7 @@ class TestProductionTier4AndConsensus(unittest.TestCase):
             legacy_key_file = Path(self.tmpdir) / "legacy_secret_key.key"
             # Write unencrypted plaintext key
             legacy_key_file.write_bytes(b"SUPER_SECRET_PLAINTEXT_KEY_MATERIAL")
+            legacy_key_file.chmod(0o600)
 
             with self.assertRaises(SecurityPolicyViolationError) as ctx:
                 km.retrieve_key("legacy_secret_key")

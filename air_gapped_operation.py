@@ -345,7 +345,7 @@ def _derive_storage_key(salt: bytes) -> bytes:
             os.chmod(sealed_key_path, 0o600)
             raw_key = new_secret
         except Exception as e:
-            raise SecurityError(
+            raise AirGappedOperationError(
                 "P2P_STORAGE_PASSPHRASE is required when hardware DPAPI sealing is unavailable. "
                 "Predictable username/hostname fallbacks are prohibited under NIST Level 5+ / zero-trust policy."
             ) from e

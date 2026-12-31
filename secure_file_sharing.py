@@ -723,6 +723,14 @@ class SecureFileHandler:
             if chunk.chunk_number != i:
                 raise ValueError(f"Missing chunk {i}")
         
+        # Verify the immutable payload before creating a peer-visible filename.
+        parts = tuple(bytes(chunk.chunk_data) for chunk in chunks)
+        digest = hashlib.sha3_256()
+        for part in parts:
+            digest.update(part)
+        if not hmac.compare_digest(digest.hexdigest(), expected_checksum):
+            raise ValueError("File integrity verification failed")
+
         # Write chunks to file. CWE-59 fix 2026-09-24: exclusive creation
         # (O_CREAT|O_EXCL) refuses a pre-planted symlink, directory, or
         # raced regular file at the target instead of following /
@@ -730,20 +738,25 @@ class SecureFileHandler:
         # names, so EEXIST here means race or plant -> fail closed.
         # Mode 0o600: peer-supplied content is never group/world-readable.
         try:
-            fd = os.open(output_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            fd = os.open(output_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
         except FileExistsError as e:
             raise ValueError(f"Refusing to open pre-existing path: {output_path}") from e
-        with os.fdopen(fd, 'wb') as f:
-            for chunk in chunks:
-                f.write(chunk.chunk_data)
-        
-        # Verify file integrity
-        actual_checksum = self.calculate_file_checksum(output_path)
-        if actual_checksum != expected_checksum:
-            # Remove corrupted file
+        try:
+            with os.fdopen(fd, "w+b") as output:
+                for part in parts:
+                    output.write(part)
+                output.flush()
+                os.fsync(output.fileno())
+                output.seek(0)
+                readback = hashlib.sha3_256()
+                while block := output.read(8192):
+                    readback.update(block)
+                if not hmac.compare_digest(readback.hexdigest(), expected_checksum):
+                    raise ValueError("File integrity verification failed")
+        except Exception:
             output_path.unlink(missing_ok=True)
-            raise ValueError("File integrity verification failed")
-        
+            raise
+
         logger.info(f"File reassembled successfully: {output_path}")
         return True
 

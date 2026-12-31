@@ -144,7 +144,7 @@ def test_session_manager_tpm_production_gate_fail_closed():
         mock_writer = MagicMock()
 
         with patch.dict(os.environ, {"P2P_PRODUCTION": "1", "P2P_TPM_QUOTE": "1"}):
-            with patch("tpm_quote.attach_quote_to_handshake", side_effect=RuntimeError("Hardware TPM absent")):
+            with patch("tpm_quote.attach_quote_to_handshake", side_effect=RuntimeError("Hardware TPM absent")) as quote:
                 with pytest.raises(SecurityError, match="MILITARY FATAL: TPM attestation quote generation failed"):
                     await sm._perform_handshake(
                         hybrid_kex=mock_kex,
@@ -153,6 +153,9 @@ def test_session_manager_tpm_production_gate_fail_closed():
                         writer=mock_writer,
                         is_initiator=True
                     )
+                quote.assert_not_called()
+                mock_kex.get_public_bundle.assert_not_called()
+                mock_writer.write.assert_not_called()
 
     asyncio.run(_run())
 

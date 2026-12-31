@@ -3,6 +3,7 @@ Configuration management for the P2P system.
 Handles loading, validation, and management of system configuration.
 """
 import os
+import copy
 import json
 import logging
 from typing import Dict, Any, Optional
@@ -167,9 +168,9 @@ def _load_counter_state() -> Dict[str, Any]:
         with open(_COUNTER_PATH, 'r', encoding='utf-8') as f:
             data = json.load(f)
         signer_id = str(data.get("signer_id", "unknown"))
-        last_counter = int(data.get("last_counter", 0))
-        if last_counter < 0:
-            last_counter = 0
+        last_counter = data["last_counter"]
+        if type(last_counter) is not int or not 0 <= last_counter < 2**64:
+            raise ValueError("Invalid configuration counter")
         return {"signer_id": signer_id, "last_counter": last_counter}
     except Exception as e:
         raise ConfigurationError(
@@ -380,6 +381,19 @@ class ConfigManager:
         'anti_debugging': True,
     }
 
+    _signed = False
+
+    @property
+    def config(self):
+        """Expose snapshots of production settings, preserving lab editability."""
+        return copy.deepcopy(self._config) if self._signed else self._config
+
+    @config.setter
+    def config(self, value):
+        if self._signed:
+            raise ConfigurationError("Cannot replace a signed configuration")
+        self._config = value
+
     def __init__(self, config_file: Optional[str] = None):
         """
         Initialize configuration manager.
@@ -389,11 +403,16 @@ class ConfigManager:
         self.logger = logging.getLogger(__name__)
         self.config = self.DEFAULTS.copy()
         self._is_prod_config = False
+        self._signed = False
         
-        if config_file and os.path.exists(config_file):
+        production = _is_production(self.logger)
+        if production:
+            self._load_from_file(config_file or "config.json")
+        elif config_file and os.path.exists(config_file):
             self._load_from_file(config_file)
             
         self._load_from_environment()
+        self._signed = production
 
     def _load_from_file(self, config_file: str) -> None:
         """Load configuration from JSON file (fail-closed model, Item 45 / Finding 7.2)."""
@@ -430,7 +449,18 @@ class ConfigManager:
             else:
                 self.logger.warning(_leak_msg)
 
-        if os.path.exists(config_file) and (production_mode or is_prod_config):
+        signed = None
+        if production_mode:
+            try:
+                from boot_config_trust import check_counter, verify_boot_config
+                signed = verify_boot_config(config_file)
+                check_counter(signed, _COUNTER_PATH, advance=True)
+            except Exception as exc:
+                raise ConfigurationError(
+                    "Production boot configuration rejected. Pinned ML-DSA-87 and a fresh counter "
+                    "are required (legacy Ed25519 refused)."
+                ) from exc
+        elif os.path.exists(config_file) and is_prod_config:
             # Prefer ML-DSA-87 / DSSE (CNSA 2.0); legacy Ed25519 .sig lab-shim.
             mldsa_sig = config_file + ".mldsa87.sig"
             mldsa_pub = config_file + ".mldsa87.pub"
@@ -528,41 +558,47 @@ class ConfigManager:
                     raise ConfigurationError(
                         f"FAIL-CLOSED: Configuration '{config_file}' lacks a valid cryptographic signature (.sig)."
                     )
-                if os.path.exists(pub_file):
-                    try:
-                        from cryptography.hazmat.primitives.asymmetric import ed25519
-                        from cryptography.hazmat.primitives import serialization
-                        with open(config_file, 'rb') as f:
-                            cfg_bytes = f.read()
-                        with open(sig_file, 'rb') as f:
-                            sig_bytes = f.read()
-                        with open(pub_file, 'rb') as f:
-                            pub_bytes = f.read()
-                        pub_key = serialization.load_pem_public_key(pub_bytes)
-                        if isinstance(pub_key, ed25519.Ed25519PublicKey):
-                            pub_key.verify(sig_bytes, cfg_bytes)
-                            self.logger.info(f"Verified cryptographic signature for {config_file}")
-                            if not _check_and_update_config_counter(config_file, True, self.logger):
-                                raise ConfigurationError(
-                                    f"FAIL-CLOSED: monotonic counter regress blocks '{config_file}'."
-                                )
-                    except ConfigurationError:
-                        raise
-                    except Exception as e:
-                        self.logger.critical(f"TAMPER DETECTED: Invalid signature on {config_file}: {e}")
-                        raise ConfigurationError(f"Configuration signature verification failed for '{config_file}': {e}") from e
+                if not os.path.isfile(pub_file):
+                    raise ConfigurationError("Missing laboratory configuration signer")
+                try:
+                    from cryptography.hazmat.primitives.asymmetric import ed25519
+                    from cryptography.hazmat.primitives import serialization
+                    with open(config_file, 'rb') as f:
+                        cfg_bytes = f.read()
+                    with open(sig_file, 'rb') as f:
+                        sig_bytes = f.read()
+                    with open(pub_file, 'rb') as f:
+                        pub_bytes = f.read()
+                    pub_key = serialization.load_pem_public_key(pub_bytes)
+                    if not isinstance(pub_key, ed25519.Ed25519PublicKey):
+                        raise ConfigurationError("Unexpected laboratory signer type")
+                    pub_key.verify(sig_bytes, cfg_bytes)
+                    self.logger.info(f"Verified cryptographic signature for {config_file}")
+                    if not _check_and_update_config_counter(config_file, True, self.logger):
+                        raise ConfigurationError(
+                            f"FAIL-CLOSED: monotonic counter regress blocks '{config_file}'."
+                        )
+                except ConfigurationError:
+                    raise
+                except Exception as e:
+                    self.logger.critical(f"TAMPER DETECTED: Invalid signature on {config_file}: {e}")
+                    raise ConfigurationError(f"Configuration signature verification failed for '{config_file}': {e}") from e
 
         try:
-            with open(config_file, 'r', encoding='utf-8') as f:
-                file_config = json.load(f)
-                self.config.update(file_config)
-                self.logger.info(f"Loaded configuration from {config_file}")
-
-                air_gapped = file_config.get("air_gapped_mode") or file_config.get("network", {}).get("air_gapped_mode")
-                if air_gapped:
-                    os.environ["P2P_AIR_GAPPED_MODE"] = "1"
-                    os.environ["P2P_OFFLINE_MODE"] = "1"
-                    self.logger.info("Enforcing strict P2P_AIR_GAPPED_MODE=1 and P2P_OFFLINE_MODE=1 from config")
+            if signed is not None:
+                file_config = json.loads(signed.raw.decode("utf-8"))
+            elif is_prod_config:
+                file_config = json.loads(cfg_bytes.decode("utf-8"))
+            else:
+                with open(config_file, 'r', encoding='utf-8') as f:
+                    file_config = json.load(f)
+            self.config.update(file_config)
+            self.logger.info(f"Loaded configuration from {config_file}")
+            air_gapped = file_config.get("air_gapped_mode") or file_config.get("network", {}).get("air_gapped_mode")
+            if air_gapped:
+                os.environ["P2P_AIR_GAPPED_MODE"] = "1"
+                os.environ["P2P_OFFLINE_MODE"] = "1"
+                self.logger.info("Enforcing strict P2P_AIR_GAPPED_MODE=1 and P2P_OFFLINE_MODE=1 from config")
         except ConfigurationError:
             raise
         except Exception as e:
@@ -646,14 +682,14 @@ class ConfigManager:
                         except Exception:
                             _emit_config_audit(
                                 self.logger,
-                                f"Ignoring invalid P2P_LISTEN_PORT={value!r} in production "
+                                f"Ignoring invalid P2P_LISTEN_PORT in production "
                                 "(must be integer 1024-65535)",
                             )
                             continue
                         if not 1024 <= port <= 65535:
                             _emit_config_audit(
                                 self.logger,
-                                f"Ignoring out-of-range P2P_LISTEN_PORT={port} in production "
+                                f"Ignoring out-of-range P2P_LISTEN_PORT in production "
                                 "(must be 1024-65535)",
                             )
                             continue
@@ -664,13 +700,13 @@ class ConfigManager:
                         if not _is_log_dir_allowed(value):
                             _emit_config_audit(
                                 self.logger,
-                                f"Ignoring disallowed P2P_LOG_DIR={value!r} in production "
+                                f"Ignoring disallowed P2P_LOG_DIR in production "
                                 "(must be under ./logs)",
                             )
                             continue
                         norm = os.path.normpath(str(value).strip())
                         self.config[config_key] = norm
-                        self.logger.info(f"Applied production allowlisted env {env_var}->{config_key}={norm}")
+                        self.logger.info(f"Applied production allowlisted env {env_var}->{config_key}")
                         continue
                     # P2P_LOG_LEVEL: allow as-is.
                     self.config[config_key] = value
@@ -736,17 +772,16 @@ class ConfigManager:
             key: Configuration key
             value: Configuration value
         """
+        if self._signed:
+            raise ConfigurationError("Signed configuration cannot be changed at runtime")
         self.config[key] = value
-        # A4-19 (2026-10-17): never log raw values for secret-looking keys —
-        # the previous debug line wrote passphrases/tokens to log files.
-        if self._is_sensitive_key(key):
-            self.logger.debug(f"Set configuration {key}=[REDACTED]")
-        else:
-            self.logger.debug(f"Set configuration {key}={value}")
+        self.logger.debug("Updated configuration setting")
 
     @staticmethod
     def _is_sensitive_key(key: Any) -> bool:
         k_upper = str(key).upper()
+        if k_upper == "PIN" or k_upper.endswith("_PIN"):
+            return True
         return any(
             pat in k_upper
             for pat in ('KEY', 'SECRET', 'PASSWORD', 'PASSPHRASE', 'TOKEN', 'CREDENTIAL')
@@ -754,10 +789,11 @@ class ConfigManager:
 
     def to_dict(self) -> Dict[str, Any]:
         """Get configuration as dictionary with sensitive variables redacted (Item 53 / Finding 7.3)."""
-        redacted = {}
-        for k, v in self.config.items():
-            if self._is_sensitive_key(k):
-                redacted[k] = "[REDACTED]"
-            else:
-                redacted[k] = v
-        return redacted
+        def redact(value):
+            if isinstance(value, dict):
+                return {k: "[REDACTED]" if self._is_sensitive_key(k) else redact(v)
+                        for k, v in value.items()}
+            if isinstance(value, list):
+                return [redact(item) for item in value]
+            return value
+        return redact(self.config)

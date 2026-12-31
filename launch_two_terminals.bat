@@ -1,17 +1,9 @@
 @echo off
-title Secure P2P Dual Terminal Launcher
-cd /d "%~dp0"
-echo ===============================================================================
-echo   SPAWNING 2 SOVEREIGN MILITARY P2P TERMINALS (ST2027 DEFCON-1)
-echo   Post-Quantum ML-KEM-1024 + Continuous 20ms Paced Wire Camouflage
-echo   Canonical Entry Point: secure_p2p.py
-echo ===============================================================================
-echo.
-echo Terminal 1: NORAD Base Alpha    (Responder)
-echo Terminal 2: Pentagon Base Bravo (Initiator)
-echo.
-start "TERMINAL 1: NORAD ALPHA" cmd /k "cd /d "%~dp0" && start_tactical_alpha.bat"
-timeout /t 2 /nobreak >nul
-start "TERMINAL 2: PENTAGON BRAVO" cmd /k "cd /d "%~dp0" && start_tactical_bravo.bat"
-echo Terminals launched successfully in two separate windows.
-pause
+setlocal
+cd /d "%~dp0" || exit /b 2
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "scripts\start_station.ps1" -Pair -Station alpha -Preflight || exit /b 2
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "scripts\start_station.ps1" -Pair -Station bravo -Preflight || exit /b 2
+start "Station alpha" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "scripts\start_station.ps1" -Pair -Station alpha || exit /b 2
+"%SystemRoot%\System32\timeout.exe" /t 3 /nobreak >nul
+start "Station bravo" "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "scripts\start_station.ps1" -Pair -Station bravo || exit /b 2
+echo Station processes requested. Check both windows for session status.

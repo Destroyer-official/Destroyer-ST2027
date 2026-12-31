@@ -85,7 +85,16 @@ def main():
         out_priv = get_arg("-r")
         policy_file = get_arg("-L")
         if seed_in and out_priv and out_pub:
-            raw_seed = Path(seed_in).read_bytes()
+            assert seed_in == "-"
+            raw_seed = sys.stdin.buffer.read()
+            assert len(raw_seed) == 32
+            assert not (Path(policy_file).parent / "seed.dat").exists()
+            if os.environ.get("MOCK_CREATE_FAIL"):
+                sys.exit(1)
+            if os.environ.get("MOCK_READBACK_MISMATCH"):
+                raw_seed = bytes(x ^ 1 for x in raw_seed)
+            if os.environ.get("MOCK_READBACK_LONG"):
+                raw_seed += b"x"
             policy = Path(policy_file).read_bytes() if policy_file else b""
             blob = {
                 "seed_hex": raw_seed.hex(),
@@ -204,8 +213,8 @@ def test_auth_tpm_seal_and_unseal(native_bin, mock_tpm_env):
     assert "auth-tpm-seal SUCCESS" in res_seal.stdout
     assert priv_path.exists()
     assert pub_path.exists()
-    # Plaintext seed file should be shredded
-    assert not seed_file.exists() or Path(seed_file).read_bytes() != raw_seed
+    # The caller retains control of the original until recovery is confirmed.
+    assert seed_file.read_text().strip() == raw_seed.hex()
 
     # 2. Unseal seed from silicon
     cmd_unseal = [
@@ -272,7 +281,7 @@ def test_kex_loopback_with_auth_tpm_sealed(native_bin, mock_tpm_env):
     resp_priv = tmp_path / "resp.priv"
     resp_pub = tmp_path / "resp.pub"
 
-    # Seal responder seed into TPM silicon (seed file is zeroized/shredded)
+    # Seal responder seed into TPM silicon (caller retains source custody)
     subprocess.run([
         native_bin, "auth-tpm-seal",
         "--seed-file", str(resp_seed_file),
@@ -400,3 +409,33 @@ def test_tpi_split_knowledge_doctrine_enforcement():
             os.environ.pop("PRODUCTION_GATE_ARMED", None)
         else:
             os.environ["PRODUCTION_GATE_ARMED"] = old_env
+
+@pytest.mark.parametrize("fault", ["MOCK_CREATE_FAIL", "MOCK_READBACK_MISMATCH", "MOCK_READBACK_LONG"])
+def test_sealing_fault_preserves_source_and_refuses_success(native_bin, mock_tpm_env, fault):
+    env, root = mock_tpm_env
+    seed = root / "source.key"
+    generated = subprocess.run([native_bin, "keygen", "--out", seed], env=env,
+                               capture_output=True, timeout=10, check=True)
+    original = seed.read_bytes()
+    result = subprocess.run([native_bin, "auth-tpm-seal", "--seed-file", seed,
+                             "--out-priv", root / "sealed.priv", "--out-pub", root / "sealed.pub"],
+                            env={**env, fault: "1"}, capture_output=True, timeout=30)
+    assert generated.returncode == 0 and result.returncode != 0
+    assert seed.read_bytes() == original
+    assert b"SUCCESS" not in result.stdout
+    assert original.strip() not in result.stdout + result.stderr
+
+
+def test_tpm_input_selection_and_pipe(native_bin, mock_tpm_env):
+    env, root = mock_tpm_env
+    args = [native_bin, "auth-tpm-seal", "--out-priv", root / "p", "--out-pub", root / "q"]
+    seed = os.urandom(32).hex().encode()
+    for flags, payload in [(["--seed-hex", "dummy"], b""), (["--seed-stdin"] * 2, seed),
+                           (["--seed-stdin"], seed + b"bad")]:
+        r = subprocess.run(args + flags, input=payload, capture_output=True, env=env, timeout=15)
+        assert r.returncode != 0 and not (root / "p").exists()
+    r = subprocess.run(args + ["--seed-stdin"], input=seed, env=env, capture_output=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert seed not in r.stdout + r.stderr
+    assert subprocess.run(args + ["--seed-stdin"], input=seed, env=env, capture_output=True,
+                          timeout=15).returncode != 0

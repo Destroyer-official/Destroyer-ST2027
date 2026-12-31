@@ -5,7 +5,7 @@ import time
 import pytest
 from unittest.mock import MagicMock, patch
 
-from secure_p2p import SecureP2PChat
+from secure_p2p import SecureP2PChat, SecurityError
 
 
 def _make_dummy_chat(username="TestNode"):
@@ -100,8 +100,8 @@ def test_f09_inner_ratchet_seal_failure_refuses_cleartext_downgrade(monkeypatch,
     # Make seal fail
     node._zero_gap_pipeline.seal.side_effect = RuntimeError("Ratchet state corrupted")
 
-    # Starting enclave channel with auto_reply must raise rather than downgrade to cleartext
-    with pytest.raises(RuntimeError, match="Multi-Layer seal failure"):
+    # Production must refuse even before sealing, command construction or process creation.
+    with patch("subprocess.Popen") as child, pytest.raises(SecurityError, match="Production refuses disk-based"):
         node.start_enclave_channel(
             peer_addr="127.0.0.1",
             channel_port=9000,
@@ -109,6 +109,8 @@ def test_f09_inner_ratchet_seal_failure_refuses_cleartext_downgrade(monkeypatch,
             role="initiator",
             auto_reply="SECRET_AUTO_REPLY"
         )
+    child.assert_not_called()
+    node._zero_gap_pipeline.seal.assert_not_called()
 
 
 def test_f09_production_requires_zero_gap_enabled(monkeypatch, tmp_path):
@@ -120,8 +122,9 @@ def test_f09_production_requires_zero_gap_enabled(monkeypatch, tmp_path):
     node.state_path = str(tmp_path / "state.json")
     node.zero_gap_enabled = False
 
-    # In production, the inner multi-layer pipeline is mandatory
-    with pytest.raises(RuntimeError, match="zero_gap inner pipeline mandatory in production"):
+    # Missing keys must never trigger legacy random-key provisioning in production.
+    dummy_key.unlink()
+    with patch("subprocess.Popen") as child, pytest.raises(SecurityError, match="Production refuses disk-based"):
         node.start_enclave_channel(
             peer_addr="127.0.0.1",
             channel_port=9000,
@@ -129,3 +132,8 @@ def test_f09_production_requires_zero_gap_enabled(monkeypatch, tmp_path):
             role="initiator",
             auto_reply="HELLO"
         )
+    child.assert_not_called()
+    assert not dummy_key.exists()
+    with pytest.raises(SecurityError, match="Production refuses disk-based"):
+        node.negotiate_hybrid_kex()
+    assert not dummy_key.exists()

@@ -442,6 +442,9 @@ class EphemeralIdentityManager:
             # Force garbage collection to release memory
             gc.collect()
 
+            # Record disposal even when optional independent proof is unavailable.
+            self._disposed_key_hashes.update(key_hashes)
+
             # Verification is best-effort: a real memory scan is platform
             # specific.  Fail closed when the operator requires proof.
             if verify_disposal:
@@ -454,14 +457,7 @@ class EphemeralIdentityManager:
                 logger.warning(
                     "Identity disposed with DoD wipe; memory-scan verification "
                     "is not implemented and is not claimed.")
-                
-                if elapsed_ms > MEMORY_SCAN_TIMEOUT_MS:
-                    logger.warning(f"Memory scan exceeded timeout: {elapsed_ms:.1f}ms > {MEMORY_SCAN_TIMEOUT_MS}ms")
-            
-            # Track disposed key hashes
-            for h in key_hashes:
-                self._disposed_key_hashes.add(h)
-            
+
             logger.info(f"Securely disposed ephemeral identity: {identity_id[:16]}... (DoD 5220.22-M)")
             return True
     
