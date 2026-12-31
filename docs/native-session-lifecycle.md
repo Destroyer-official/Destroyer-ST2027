@@ -30,6 +30,8 @@ The worker timer stops on connection, including the first accepted stream handed
 
 ## Native worker isolation
 
+To exercise the actual connection retry loop without contacting Tor, run `cargo test --release --locked --offline --manifest-path tor_transport/Cargo.toml --bin secure-transmit-tor -- transient_failure_recovers_once permanent_failure_does_not_retry startup_deadline_cancels_backoff rendezvous_retries_are_bounded` with the dependencies cached. These tests substitute controlled dial outcomes and use the worker's own retry and deadline code. They do not diagnose the earlier live timeout.
+
 For a bounded startup, the initiator retries only transient rendezvous errors before a stream opens. Retry delays grow from three to twenty seconds, with a maximum of 32 attempts within the original deadline. No retry occurs after stream acceptance. A standalone worker without a startup budget retains the twelve-attempt limit.
 
 The initiator uses a generic peer label in the active banner and omits the target from its rendezvous progress messages. The responder still emits the service address for pairing. The target may still be present in process arguments. Treat local process access and terminal history as sensitive. The two-console exercise checks the initiator output for the service address and records startup phases and retry counts without copying arbitrary worker text.

@@ -1412,6 +1412,27 @@ fn rendezvous_retry(kind: ErrorKind, attempt: usize, bounded: bool) -> Option<st
     Some(std::time::Duration::from_secs(seconds as u64))
 }
 
+async fn connect_with_retry<T, F, Fut>(bounded: bool, mut dial: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, ErrorKind>>,
+{
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match dial().await {
+            Ok(stream) => return Ok(stream),
+            Err(kind) => {
+                let Some(delay) = rendezvous_retry(kind, attempt, bounded) else {
+                    return Err(format!("Tor rendezvous failed: {kind}"));
+                };
+                eprintln!("[TOR-BRIDGE] Rendezvous retry {attempt}: {kind}");
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+}
+
 async fn run_initiator(
     args: &[String],
     work: &VolatileWorkDir,
@@ -1474,21 +1495,9 @@ async fn run_initiator(
 
     eprintln!("[TOR-BRIDGE] Starting Tor rendezvous");
     let bounded = startup_budget(args)?.is_some();
-    let mut attempt = 0;
-    let data_stream = loop {
-        attempt += 1;
-        match client.connect((host.as_str(), port)).await {
-            Ok(ds) => break ds,
-            Err(e) => {
-                let kind = e.kind();
-                let Some(delay) = rendezvous_retry(kind, attempt, bounded) else {
-                    return Err(format!("Tor rendezvous failed: {kind}"));
-                };
-                eprintln!("[TOR-BRIDGE] Rendezvous retry {attempt}: {kind}");
-                tokio::time::sleep(delay).await;
-            }
-        }
-    };
+    let data_stream = connect_with_retry(bounded, || async {
+        client.connect((host.as_str(), port)).await.map_err(|e| e.kind())
+    }).await?;
     let _ = ready.send(());
     eprintln!("[CONNECTED]");
 
@@ -1721,6 +1730,55 @@ mod tests {
         assert_eq!(rendezvous_retry(kind, 12, true), Some(Duration::from_secs(20)));
         assert_eq!(rendezvous_retry(kind, 32, true), None);
         assert_eq!(rendezvous_retry(ErrorKind::Internal, 1, true), None);
+    }
+
+    #[tokio::test]
+    async fn transient_failure_recovers_once_without_redialing() {
+        let mut attempts = 0;
+        let connected = connect_with_retry(true, || {
+            attempts += 1;
+            std::future::ready(match attempts {
+                1 => Err(ErrorKind::TorNetworkTimeout),
+                2 => Ok("stream"),
+                _ => panic!("redial after success"),
+            })
+        }).await;
+        assert_eq!(connected.unwrap(), "stream");
+        assert_eq!(attempts, 2);
+    }
+
+    #[tokio::test]
+    async fn permanent_failure_does_not_retry() {
+        let mut attempts = 0;
+        let result = connect_with_retry(true, || {
+            attempts += 1;
+            assert_eq!(attempts, 1);
+            std::future::ready(Err::<(), _>(ErrorKind::Internal))
+        }).await;
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
+    }
+
+    #[tokio::test]
+    async fn startup_deadline_cancels_backoff_and_stalled_dial() {
+        use std::time::Duration;
+        for stall in [false, true] {
+            let attempts = std::cell::Cell::new(0);
+            let (_ready, rx) = tokio::sync::oneshot::channel();
+            tokio::select! {
+                biased;
+                _ = connect_with_retry(true, || async {
+                    attempts.set(attempts.get() + 1);
+                    if stall {
+                        std::future::pending::<()>().await;
+                    }
+                    Err::<(), _>(ErrorKind::TransientFailure)
+                }) => panic!("unexpected completion"),
+                _ = startup_expired(Some(Duration::from_millis(25)), rx) => (),
+                _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("deadline missed"),
+            }
+            assert_eq!(attempts.get(), 1);
+        }
     }
 
     #[tokio::test]

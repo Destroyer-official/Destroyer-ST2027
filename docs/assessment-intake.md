@@ -27,6 +27,10 @@ The two-console runs used one Windows account, release Rust processes, software 
 
 ## Evidence requested from the laboratory
 
+The 31 December 2026 recovery check matched the historical source manifest and both V13 recovery executables against their recorded SHA-256 values. These executables belong to the later recovery checks. They cannot substitute for the original release, lab and runtime binaries. The original Linux archive and build input bundle were also unavailable. Keep the recovered records separate from any new candidate.
+
+For each new build, retain the exact source revision, source inventory, compiler and build flags, original binaries, test reports and signed release evidence under the laboratory's custody controls. Keep failed attempts alongside successful attempts. Rebuilding from a matching source tree does not recover an original artifact.
+
 | Case | Evidence to return |
 | --- | --- |
 | V04 | Device and provider attestations tied to the exact operation and candidate. |
